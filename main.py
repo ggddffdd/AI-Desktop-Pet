@@ -631,6 +631,24 @@ def main():
             result = f"{result} {note}"
         return result, ("completed" if verified is not False else "unknown")
 
+    def _undo_prompt(name, value):
+        """按能力名生成撤销确认文案；返回 (标题, 正文)，不支持则返回 None。"""
+        if not isinstance(value, dict):
+            return None
+        if name == "create_text_file":
+            return (
+                "撤销创建文件",
+                f"将删除刚才创建的文件：\n\n{value.get('path', '')}\n\n"
+                "只删除内容未被修改的文件。",
+            )
+        if name == "toggle_startup":
+            return (
+                "撤销禁用开机自启",
+                f"将恢复刚才禁用的启动项：\n\n{value.get('name', '')}\n\n"
+                "按原命令和类型写回当前用户的启动清单。",
+            )
+        return None
+
     def undo_last_action():
         nonlocal last_undo
         entry = _load_last_undo()
@@ -638,15 +656,17 @@ def main():
             tray.showMessage("小伴", "没有可撤销的操作。", msecs=4000)
             return
         name, value, _result = entry
-        if name != "create_text_file" or not isinstance(value, dict):
+        if not capabilities.has_undo(name):
             tray.showMessage("小伴", "这类操作暂不支持撤销。", msecs=4000)
             return
+        prompt = _undo_prompt(name, value)
+        if prompt is None:
+            tray.showMessage("小伴", "这类操作暂不支持撤销。", msecs=4000)
+            return
+        title, text = prompt
         box = QMessageBox(None)
-        box.setWindowTitle("撤销创建文件")
-        box.setText(
-            f"将删除刚才创建的文件：\n\n{value.get('path', '')}\n\n"
-            "只删除内容未被修改的文件。"
-        )
+        box.setWindowTitle(title)
+        box.setText(text)
         box.setStandardButtons(
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
         )
@@ -655,7 +675,7 @@ def main():
             return
         try:
             message = capabilities.undo(name, value)
-            chat.log_action("undo:" + name, "撤销创建文件", True, message, status="completed")
+            chat.log_action("undo:" + name, title, True, message, status="completed")
             last_undo = None
             if chat.memory is not None:
                 try:
@@ -666,7 +686,7 @@ def main():
             chat.append_status(message)
         except Exception as exc:
             message = f"撤销失败：{exc}"
-            chat.log_action("undo:" + name, "撤销创建文件", False, message, status="failed")
+            chat.log_action("undo:" + name, title, False, message, status="failed")
             tray.showMessage("小伴", message, msecs=6000)
             chat.append_status(message)
 

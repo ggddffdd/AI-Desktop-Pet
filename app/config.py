@@ -93,6 +93,12 @@ DEFAULTS = {
         "allow_start_menu_apps": True,
         "allow_window_control": True,
         "allow_media_control": True,
+        # 系统维护闭环：有实际副作用的修复默认关，需在设置里显式开启。
+        "allow_end_process": False,
+        "allow_toggle_startup": False,
+        "allow_network_repair": False,
+        # 重建索引只更新本机元数据，无外部副作用，默认开。
+        "allow_rebuild_index": True,
     },
     "reminders": {
         "enabled": True,

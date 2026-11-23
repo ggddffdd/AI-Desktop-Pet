@@ -17,7 +17,7 @@ import urllib.parse
 from dataclasses import dataclass
 from typing import Callable
 
-from . import actions, browser, system_actions
+from . import actions, browser, maintenance, system_actions
 
 
 def _tool(name, description, properties=None, required=None):
@@ -188,6 +188,43 @@ _ACTION_TOOL_SPECS = [
         "confirmation dialog is mandatory. Deletes only regular files older than 7 days inside "
         "the current user's LocalAppData Temp folder, never directories or other locations.",
     ),
+    _tool(
+        "end_process",
+        "End one identified application process by PID and name. First call get_top_processes "
+        "for a real PID; never invent one. Only a fixed allowlist of common desktop apps can be "
+        "ended; system-critical processes, Windows-directory executables and this assistant "
+        "itself are always refused. The exact executable path is rechecked before execution and "
+        "a separate confirmation is mandatory. Never use to close security software.",
+        {
+            "pid": {"type": "integer", "minimum": 1},
+            "name": {"type": "string", "minLength": 1, "maxLength": 120},
+        },
+        ["pid", "name"],
+    ),
+    _tool(
+        "toggle_startup",
+        "Disable one startup entry from the CURRENT USER's registry Run key only. First call "
+        "get_startup_entries to obtain a real entry whose source is exactly '注册表·当前用户·Run'; "
+        "pass that exact name. The original command is saved and can be restored with '撤销上次操作'. "
+        "Registry HKLM, RunOnce and Startup-folder items are refused. Never use for security software.",
+        {"name": {"type": "string", "minLength": 1, "maxLength": 160}},
+        ["name"],
+    ),
+    _tool(
+        "rebuild_index",
+        "Rebuild the local file-metadata index used by search_files. Use when the user reports "
+        "file search being stale, missing recent files, or slow. Read-only on user files: it only "
+        "walks Desktop/Documents/Downloads metadata. Low risk, no confirmation-heavy side effects.",
+    ),
+    _tool(
+        "network_repair",
+        "Run a fixed diagnostic command to repair networking: refresh DNS cache or renew the IP "
+        "lease (which briefly disconnects the network). Use only when the user explicitly reports "
+        "a network problem and asks for a repair. Exact commands are fixed and a separate "
+        "confirmation is mandatory; arbitrary commands are never accepted.",
+        {"action": {"type": "string", "enum": ["flush_dns", "renew_ip"]}},
+        ["action"],
+    ),
 ]
 
 
@@ -226,10 +263,17 @@ _ACTION_META = {
     "type_text": ("high", "input", False),
     "create_text_file": ("high", "file", True),
     "clean_temp_files": ("high", "file", False),
+    "end_process": ("high", "process", False),
+    "toggle_startup": ("high", "startup", True),
+    "rebuild_index": ("normal", "system", False),
+    "network_repair": ("high", "network", False),
 }
 _ACTION_TOOLS_BY_NAME = {item["function"]["name"]: item for item in _ACTION_TOOL_SPECS}
 _BROWSER_ACTIONS = frozenset({"browser_navigate", "browser_click", "browser_fill"})
 _SYSTEM_ACTIONS = frozenset({"clipboard_write", "start_menu_open", "window_control", "media_control"})
+_MAINTENANCE_ACTIONS = frozenset({
+    "end_process", "toggle_startup", "rebuild_index", "network_repair",
+})
 
 
 def _build_capabilities():
@@ -239,8 +283,14 @@ def _build_capabilities():
             engine = browser
         elif name in _SYSTEM_ACTIONS:
             engine = system_actions
+        elif name in _MAINTENANCE_ACTIONS:
+            engine = maintenance
         else:
             engine = actions
+        # 可撤销能力各自提供 undo 实现；create_text_file 历史实现在 actions.py。
+        undo_fn = maintenance.undo if name == "toggle_startup" else (
+            actions.undo if undoable else None
+        )
         result.append(
             Capability(
                 name=name,
@@ -248,7 +298,7 @@ def _build_capabilities():
                 scope_kind=scope_kind,
                 tool=_ACTION_TOOLS_BY_NAME[name],
                 undoable=undoable,
-                undo=actions.undo if undoable else None,
+                undo=undo_fn,
                 validate=engine.validate,
                 revalidate=engine.revalidate,
                 execute=engine.execute,
@@ -276,6 +326,12 @@ class PermissionPolicy:
     allow_start_menu_apps: bool = True
     allow_window_control: bool = True
     allow_media_control: bool = True
+    # 系统维护闭环：默认守规矩。有实际副作用的修复默认关闭，需在设置里显式开。
+    # 重建索引只更新本机元数据，无外部副作用，默认开。
+    allow_end_process: bool = False
+    allow_toggle_startup: bool = False
+    allow_network_repair: bool = False
+    allow_rebuild_index: bool = True
 
     def _check_web_url(self, url):
         host = urllib.parse.urlsplit(str(url or "")).hostname or ""
@@ -304,6 +360,14 @@ class PermissionPolicy:
             raise PermissionDenied("当前权限不允许创建文件")
         if name == "clean_temp_files" and not self.allow_temp_cleanup:
             raise PermissionDenied("当前权限不允许清理临时文件")
+        if name == "end_process" and not self.allow_end_process:
+            raise PermissionDenied("当前权限不允许结束进程")
+        if name == "toggle_startup" and not self.allow_toggle_startup:
+            raise PermissionDenied("当前权限不允许修改启动项")
+        if name == "network_repair" and not self.allow_network_repair:
+            raise PermissionDenied("当前权限不允许执行网络修复")
+        if name == "rebuild_index" and not self.allow_rebuild_index:
+            raise PermissionDenied("当前权限不允许重建文件索引")
 
     def check(self, name, value):
         if name in {"open_app", "focus_app"}:
@@ -364,6 +428,10 @@ def policy_from_config(config):
         allow_start_menu_apps=bool(permissions.get("allow_start_menu_apps", True)),
         allow_window_control=bool(permissions.get("allow_window_control", True)),
         allow_media_control=bool(permissions.get("allow_media_control", True)),
+        allow_end_process=bool(permissions.get("allow_end_process", False)),
+        allow_toggle_startup=bool(permissions.get("allow_toggle_startup", False)),
+        allow_network_repair=bool(permissions.get("allow_network_repair", False)),
+        allow_rebuild_index=bool(permissions.get("allow_rebuild_index", True)),
     )
 
 
@@ -475,6 +543,16 @@ class CapabilityRegistry:
                 return "window:" + str(value.get("action") if isinstance(value, dict) else "unknown")
             if name == "media_control":
                 return "media:current"
+            if name == "end_process":
+                pid = value.get("pid") if isinstance(value, dict) else value
+                return "process:" + str(pid or "unknown")
+            if name == "toggle_startup":
+                entry = value.get("name") if isinstance(value, dict) else value
+                return "startup:" + str(entry or "unknown")
+            if name == "network_repair":
+                return "network:" + str(value if isinstance(value, str) else "repair")
+            if name == "rebuild_index":
+                return "system:index"
             return capability.scope_kind
         except Exception:
             return capability.scope_kind

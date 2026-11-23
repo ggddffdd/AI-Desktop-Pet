@@ -17,6 +17,10 @@ TOGGLE_LABELS = {
     "allow_start_menu_apps": "允许列出并启动开始菜单应用",
     "allow_window_control": "允许控制窗口",
     "allow_media_control": "允许控制媒体播放",
+    "allow_end_process": "允许结束占用进程",
+    "allow_toggle_startup": "允许禁用开机自启",
+    "allow_network_repair": "允许修复网络",
+    "allow_rebuild_index": "允许重建文件索引",
 }
 
 
@@ -57,6 +61,10 @@ def snapshot(permissions):
         "allow_start_menu_apps": bool(permissions.get("allow_start_menu_apps", True)),
         "allow_window_control": bool(permissions.get("allow_window_control", True)),
         "allow_media_control": bool(permissions.get("allow_media_control", True)),
+        "allow_end_process": bool(permissions.get("allow_end_process", False)),
+        "allow_toggle_startup": bool(permissions.get("allow_toggle_startup", False)),
+        "allow_network_repair": bool(permissions.get("allow_network_repair", False)),
+        "allow_rebuild_index": bool(permissions.get("allow_rebuild_index", True)),
     }
 
 

@@ -46,7 +46,11 @@
     "allow_clipboard": true,
     "allow_start_menu_apps": true,
     "allow_window_control": true,
-    "allow_media_control": true
+    "allow_media_control": true,
+    "allow_end_process": false,
+    "allow_toggle_startup": false,
+    "allow_network_repair": false,
+    "allow_rebuild_index": true
   },
   "reminders": {
     "enabled": true,

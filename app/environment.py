@@ -381,6 +381,43 @@ def top_processes(n=5, interval=0.3):
         return []
 
 
+def top_processes_with_pid(n=8, interval=0.3):
+    """CPU 占用最高的 n 个进程，带 PID，供结束进程前精确定位。
+
+    返回 [{"name", "pid", "cpu_percent"}]。与 top_processes 共用采样窗口，
+    但保留 PID——没有真实 PID 就绝不允许结束进程。
+    """
+    if not _WIN:
+        return []
+    try:
+        procs = list(psutil.process_iter(["pid", "name"]))
+        for p in procs:
+            try:
+                p.cpu_percent(interval=None)  # 建立采样基线
+            except Exception:
+                pass
+        time.sleep(interval)
+        scored = []
+        for p in procs:
+            try:
+                name = p.info["name"] or ""
+                if name.lower() in ("system idle process", "idle"):
+                    continue
+                cpu = p.cpu_percent(interval=None)
+                if cpu and cpu > 0:
+                    scored.append({
+                        "name": name,
+                        "pid": int(p.info["pid"]),
+                        "cpu_percent": round(cpu, 1),
+                    })
+            except Exception:
+                continue
+        scored.sort(key=lambda x: x["cpu_percent"], reverse=True)
+        return scored[:n]
+    except Exception:
+        return []
+
+
 def startup_count():
     """Count common Run/RunOnce values and Startup-folder items without reading commands."""
     if not _WIN:

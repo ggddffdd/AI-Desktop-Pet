@@ -498,6 +498,24 @@ class SettingsPanel(QDialog):
                 "清理临时文件、浏览器导航/点击/填表仍必须单独确认；计划批准不能替代确认。"
             )
         )
+
+        form.addRow(self._section("系统维护（诊断 → 修复 → 复测）"))
+        self.allow_end_process_check = QCheckBox("允许结束高占用进程（仍需逐项确认）")
+        form.addRow("", self.allow_end_process_check)
+        self.allow_toggle_startup_check = QCheckBox("允许禁用开机自启（仍需确认，可撤销恢复）")
+        form.addRow("", self.allow_toggle_startup_check)
+        self.allow_network_repair_check = QCheckBox("允许修复网络：刷新 DNS / 重获 IP（仍需确认）")
+        form.addRow("", self.allow_network_repair_check)
+        self.allow_rebuild_index_check = QCheckBox("允许重建文件搜索索引（只更新本机元数据）")
+        form.addRow("", self.allow_rebuild_index_check)
+        form.addRow(
+            self._hint(
+                "默认只开索引重建；有实际副作用的修复需你显式开启，且每次执行前仍单独确认。"
+                "结束进程只限常见应用、逐个核对 PID 和程序路径，系统进程和小伴自己绝不动；"
+                "启动项只限当前用户的注册表 Run 项且可原样恢复；网络修复只用固定命令。"
+                "重装/卸载驱动、改系统服务、写系统目录、关杀毒防火墙等红区操作小伴不会代做，只给手动步骤。"
+            )
+        )
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setWidget(tab)
@@ -742,6 +760,18 @@ class SettingsPanel(QDialog):
         )
         self.allow_temp_cleanup_check.setChecked(
             bool(permissions.get("allow_temp_cleanup", True))
+        )
+        self.allow_end_process_check.setChecked(
+            bool(permissions.get("allow_end_process", False))
+        )
+        self.allow_toggle_startup_check.setChecked(
+            bool(permissions.get("allow_toggle_startup", False))
+        )
+        self.allow_network_repair_check.setChecked(
+            bool(permissions.get("allow_network_repair", False))
+        )
+        self.allow_rebuild_index_check.setChecked(
+            bool(permissions.get("allow_rebuild_index", True))
         )
         self.auto_hide_fullscreen_check.setChecked(
             bool(system.get("auto_hide_fullscreen", True))
@@ -1013,6 +1043,10 @@ class SettingsPanel(QDialog):
             "allow_start_menu_apps": bool(self.allow_start_menu_apps_check.isChecked()),
             "allow_window_control": bool(self.allow_window_control_check.isChecked()),
             "allow_media_control": bool(self.allow_media_control_check.isChecked()),
+            "allow_end_process": bool(self.allow_end_process_check.isChecked()),
+            "allow_toggle_startup": bool(self.allow_toggle_startup_check.isChecked()),
+            "allow_network_repair": bool(self.allow_network_repair_check.isChecked()),
+            "allow_rebuild_index": bool(self.allow_rebuild_index_check.isChecked()),
         }
         data["reminders"] = {
             "enabled": bool(self.reminders_check.isChecked()),
