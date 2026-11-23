@@ -58,8 +58,9 @@ hiddenimports = [
     "pywinauto.application",
     "pywinauto.keyboard",
     "pywinauto.mouse",
-    # app 内部模块：maintenance 由 capabilities 静态 import，显式列出以防漏收
+    # app 内部模块：maintenance / ui_actions 由 capabilities 静态 import，显式列出以防漏收
     "app.maintenance",
+    "app.ui_actions",
     "winsdk",
     "winsdk.windows.globalization",
     "winsdk.windows.graphics.imaging",

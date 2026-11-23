@@ -33,6 +33,7 @@ ACTION_NAMES = {
     "open_app", "focus_app", "adjust_volume", "open_settings", "open_file",
     "type_text", "create_text_file", "clean_temp_files",
     "end_process", "toggle_startup", "rebuild_index", "network_repair",
+    "send_hotkey", "read_ui_tree", "ui_click", "ui_fill", "mouse_click",
 }
 
 # A plan may batch routine navigation/volume steps after one preview. These
@@ -43,6 +44,7 @@ HIGH_RISK_ACTIONS = {
     "browser_navigate", "browser_click", "browser_fill",
     "clipboard_write", "start_menu_open",
     "end_process", "toggle_startup", "network_repair",
+    "send_hotkey", "ui_click", "ui_fill", "mouse_click",
 }
 UNDOABLE_ACTIONS = {"create_text_file"}
 OPENABLE_EXTENSIONS = {

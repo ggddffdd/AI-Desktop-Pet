@@ -50,7 +50,13 @@
     "allow_end_process": false,
     "allow_toggle_startup": false,
     "allow_network_repair": false,
-    "allow_rebuild_index": true
+    "allow_rebuild_index": true,
+    "ui_mode": "confirmed",
+    "allow_send_hotkey": false,
+    "allow_read_ui_tree": true,
+    "allow_ui_click": false,
+    "allow_ui_fill": false,
+    "allow_mouse_click": false
   },
   "reminders": {
     "enabled": true,

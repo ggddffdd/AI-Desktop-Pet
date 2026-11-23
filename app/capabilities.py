@@ -17,7 +17,7 @@ import urllib.parse
 from dataclasses import dataclass
 from typing import Callable
 
-from . import actions, browser, maintenance, system_actions
+from . import actions, browser, maintenance, system_actions, ui_actions
 
 
 def _tool(name, description, properties=None, required=None):
@@ -225,6 +225,83 @@ _ACTION_TOOL_SPECS = [
         {"action": {"type": "string", "enum": ["flush_dns", "renew_ip"]}},
         ["action"],
     ),
+    _tool(
+        "send_hotkey",
+        "Send ONE keyboard shortcut to an explicitly bound target window. First call "
+        "read_ui_tree (or read the foreground window) to confirm the target title. "
+        "Dangerous combinations (Alt+F4, Win+R, Ctrl+Alt+Del, task manager, lock screen) "
+        "are refused outright. Must name the exact target window title; a separate "
+        "confirmation is mandatory and the window is rechecked before execution.",
+        {
+            "keys": {"type": "string", "minLength": 2, "maxLength": 60},
+            "title": {"type": "string", "minLength": 1, "maxLength": 300},
+        },
+        ["keys", "title"],
+    ),
+    _tool(
+        "read_ui_tree",
+        "Read-only: list the UI controls (type, name, auto_id, rectangle) of a target "
+        "window via Windows UI Automation so the assistant can 'see' inside any app. "
+        "Pass a window title, or omit it to read the current foreground window. "
+        "Never writes or clicks. Electron/Chromium apps may expose an incomplete tree.",
+        {"title": {"type": "string", "minLength": 1, "maxLength": 300}},
+        [],
+    ),
+    _tool(
+        "ui_click",
+        "Click ONE located control inside a bound target window. First call read_ui_tree "
+        "to obtain a real locator (auto_id, name or index). Controls whose name contains "
+        "dangerous words (delete/send/pay/uninstall) require separate confirmation even "
+        "inside an approved plan. System dialogs, task manager and command-line windows "
+        "are refused. A screenshot of the target window is kept as audit evidence.",
+        {
+            "title": {"type": "string", "minLength": 1, "maxLength": 300},
+            "locator": {
+                "type": "object",
+                "properties": {
+                    "auto_id": {"type": "string"},
+                    "name": {"type": "string"},
+                    "index": {"type": "integer", "minimum": 0},
+                },
+                "additionalProperties": False,
+            },
+        },
+        ["title", "locator"],
+    ),
+    _tool(
+        "ui_fill",
+        "Type a value into ONE input control inside a bound target window. Password, "
+        "verification-code and payment controls are always refused (UIA IsPassword plus "
+        "name checks). First call read_ui_tree for a real locator. The full target and "
+        "value are shown in a separate confirmation. A screenshot is kept as evidence.",
+        {
+            "title": {"type": "string", "minLength": 1, "maxLength": 300},
+            "locator": {
+                "type": "object",
+                "properties": {
+                    "auto_id": {"type": "string"},
+                    "name": {"type": "string"},
+                    "index": {"type": "integer", "minimum": 0},
+                },
+                "additionalProperties": False,
+            },
+            "value": {"type": "string", "minLength": 1, "maxLength": 20000},
+        },
+        ["title", "locator", "value"],
+    ),
+    _tool(
+        "mouse_click",
+        "Trial-tier ONLY: click at an absolute screen coordinate in a bound window. "
+        "Disabled by default; enable 'coordinate click' in Settings before use. "
+        "Coordinates are fragile across resolutions/themes and can hit the wrong target; "
+        "prefer ui_click. Requires an exact window title and a separate confirmation.",
+        {
+            "title": {"type": "string", "minLength": 1, "maxLength": 300},
+            "x": {"type": "integer", "minimum": 0},
+            "y": {"type": "integer", "minimum": 0},
+        },
+        ["title", "x", "y"],
+    ),
 ]
 
 
@@ -267,12 +344,21 @@ _ACTION_META = {
     "toggle_startup": ("high", "startup", True),
     "rebuild_index": ("normal", "system", False),
     "network_repair": ("high", "network", False),
+    # 软件操作：读树只读且风险低；写操作与坐标点击为高风险。
+    "send_hotkey": ("high", "input", False),
+    "read_ui_tree": ("normal", "window", False),
+    "ui_click": ("high", "input", False),
+    "ui_fill": ("high", "input", False),
+    "mouse_click": ("high", "input", False),
 }
 _ACTION_TOOLS_BY_NAME = {item["function"]["name"]: item for item in _ACTION_TOOL_SPECS}
 _BROWSER_ACTIONS = frozenset({"browser_navigate", "browser_click", "browser_fill"})
 _SYSTEM_ACTIONS = frozenset({"clipboard_write", "start_menu_open", "window_control", "media_control"})
 _MAINTENANCE_ACTIONS = frozenset({
     "end_process", "toggle_startup", "rebuild_index", "network_repair",
+})
+_UI_ACTIONS = frozenset({
+    "send_hotkey", "read_ui_tree", "ui_click", "ui_fill", "mouse_click",
 })
 
 
@@ -285,6 +371,8 @@ def _build_capabilities():
             engine = system_actions
         elif name in _MAINTENANCE_ACTIONS:
             engine = maintenance
+        elif name in _UI_ACTIONS:
+            engine = ui_actions
         else:
             engine = actions
         # 可撤销能力各自提供 undo 实现；create_text_file 历史实现在 actions.py。
@@ -332,6 +420,14 @@ class PermissionPolicy:
     allow_toggle_startup: bool = False
     allow_network_repair: bool = False
     allow_rebuild_index: bool = True
+    # 软件操作：读控件树只读默认开；快捷键/点击/填表/坐标默认关，需显式开启。
+    # ui_mode: off=全关 / confirmed=逐项确认（默认）/ trial=低风险随计划批量。
+    allow_send_hotkey: bool = False
+    allow_read_ui_tree: bool = True
+    allow_ui_click: bool = False
+    allow_ui_fill: bool = False
+    allow_mouse_click: bool = False
+    ui_mode: str = "confirmed"
 
     def _check_web_url(self, url):
         host = urllib.parse.urlsplit(str(url or "")).hostname or ""
@@ -368,6 +464,18 @@ class PermissionPolicy:
             raise PermissionDenied("当前权限不允许执行网络修复")
         if name == "rebuild_index" and not self.allow_rebuild_index:
             raise PermissionDenied("当前权限不允许重建文件索引")
+        # 软件操作：ui_mode=off 一律拒绝；其余按各动作开关。
+        if name in _UI_ACTIONS and self.ui_mode == "off":
+            raise PermissionDenied("软件操作当前已整体关闭")
+        ui_switches = {
+            "send_hotkey": self.allow_send_hotkey,
+            "read_ui_tree": self.allow_read_ui_tree,
+            "ui_click": self.allow_ui_click,
+            "ui_fill": self.allow_ui_fill,
+            "mouse_click": self.allow_mouse_click,
+        }
+        if name in ui_switches and not ui_switches[name]:
+            raise PermissionDenied(f"当前权限不允许执行 {name}")
 
     def check(self, name, value):
         if name in {"open_app", "focus_app"}:
@@ -432,6 +540,12 @@ def policy_from_config(config):
         allow_toggle_startup=bool(permissions.get("allow_toggle_startup", False)),
         allow_network_repair=bool(permissions.get("allow_network_repair", False)),
         allow_rebuild_index=bool(permissions.get("allow_rebuild_index", True)),
+        allow_send_hotkey=bool(permissions.get("allow_send_hotkey", False)),
+        allow_read_ui_tree=bool(permissions.get("allow_read_ui_tree", True)),
+        allow_ui_click=bool(permissions.get("allow_ui_click", False)),
+        allow_ui_fill=bool(permissions.get("allow_ui_fill", False)),
+        allow_mouse_click=bool(permissions.get("allow_mouse_click", False)),
+        ui_mode=str(permissions.get("ui_mode", "confirmed") or "confirmed").strip().lower(),
     )
 
 
@@ -553,6 +667,10 @@ class CapabilityRegistry:
                 return "network:" + str(value if isinstance(value, str) else "repair")
             if name == "rebuild_index":
                 return "system:index"
+            if name in _UI_ACTIONS:
+                if isinstance(value, dict):
+                    return f"window:{value.get('title') or value.get('process') or 'unknown'}"
+                return "window:foreground"
             return capability.scope_kind
         except Exception:
             return capability.scope_kind

@@ -99,6 +99,14 @@ DEFAULTS = {
         "allow_network_repair": False,
         # 重建索引只更新本机元数据，无外部副作用，默认开。
         "allow_rebuild_index": True,
+        # 软件操作（短板①）：读控件树只读默认开；写操作默认关，需显式开启。
+        # ui_mode: off=全关 / confirmed=逐项确认（默认）/ trial=试验档。
+        "ui_mode": "confirmed",
+        "allow_send_hotkey": False,
+        "allow_read_ui_tree": True,
+        "allow_ui_click": False,
+        "allow_ui_fill": False,
+        "allow_mouse_click": False,  # 坐标点击最不稳，默认关
     },
     "reminders": {
         "enabled": True,

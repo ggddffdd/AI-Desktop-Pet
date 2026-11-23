@@ -516,6 +516,32 @@ class SettingsPanel(QDialog):
                 "重装/卸载驱动、改系统服务、写系统目录、关杀毒防火墙等红区操作小伴不会代做，只给手动步骤。"
             )
         )
+
+        form.addRow(self._section("软件操作（快捷键 / 控件 / 点击）"))
+        self.ui_mode_combo = QComboBox()
+        self.ui_mode_combo.addItem("关闭（off）— 全部软件操作停用", "off")
+        self.ui_mode_combo.addItem("逐项确认（confirmed）— 默认", "confirmed")
+        self.ui_mode_combo.addItem("试验档（trial）— 低风险可随计划批量", "trial")
+        form.addRow("操作档位：", self.ui_mode_combo)
+        self.allow_read_ui_tree_check = QCheckBox("允许读取软件控件树（只读，默认开）")
+        form.addRow("", self.allow_read_ui_tree_check)
+        self.allow_send_hotkey_check = QCheckBox("允许向已绑定窗口发送快捷键（仍需确认）")
+        form.addRow("", self.allow_send_hotkey_check)
+        self.allow_ui_click_check = QCheckBox("允许点击软件控件（仍需确认）")
+        form.addRow("", self.allow_ui_click_check)
+        self.allow_ui_fill_check = QCheckBox("允许填写软件输入框（密码/验证码一律拒绝）")
+        form.addRow("", self.allow_ui_fill_check)
+        self.allow_mouse_click_check = QCheckBox("允许坐标点击（试验档，最不稳，默认关）")
+        form.addRow("", self.allow_mouse_click_check)
+        form.addRow(
+            self._hint(
+                "写操作默认全关，需要时显式开启，且每次执行前仍单独确认。"
+                "所有操作都绑定具体窗口并逐项核对：窗口一变就拒绝重弹确认。"
+                "Alt+F4、Win+R、Ctrl+Alt+Del、任务管理器等危险组合直接拒绝；"
+                "删除/发送/支付类按钮强制逐项确认；密码与验证码框永不填写。"
+                "坐标点击只在试验档开放，分辨率一变就可能点错，优先用控件定位。"
+            )
+        )
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setWidget(tab)
@@ -772,6 +798,24 @@ class SettingsPanel(QDialog):
         )
         self.allow_rebuild_index_check.setChecked(
             bool(permissions.get("allow_rebuild_index", True))
+        )
+        ui_mode = str(permissions.get("ui_mode", "confirmed") or "confirmed").strip().lower()
+        mode_index = self.ui_mode_combo.findData(ui_mode)
+        self.ui_mode_combo.setCurrentIndex(mode_index if mode_index >= 0 else 1)
+        self.allow_read_ui_tree_check.setChecked(
+            bool(permissions.get("allow_read_ui_tree", True))
+        )
+        self.allow_send_hotkey_check.setChecked(
+            bool(permissions.get("allow_send_hotkey", False))
+        )
+        self.allow_ui_click_check.setChecked(
+            bool(permissions.get("allow_ui_click", False))
+        )
+        self.allow_ui_fill_check.setChecked(
+            bool(permissions.get("allow_ui_fill", False))
+        )
+        self.allow_mouse_click_check.setChecked(
+            bool(permissions.get("allow_mouse_click", False))
         )
         self.auto_hide_fullscreen_check.setChecked(
             bool(system.get("auto_hide_fullscreen", True))
@@ -1047,6 +1091,12 @@ class SettingsPanel(QDialog):
             "allow_toggle_startup": bool(self.allow_toggle_startup_check.isChecked()),
             "allow_network_repair": bool(self.allow_network_repair_check.isChecked()),
             "allow_rebuild_index": bool(self.allow_rebuild_index_check.isChecked()),
+            "ui_mode": str(self.ui_mode_combo.currentData() or "confirmed"),
+            "allow_read_ui_tree": bool(self.allow_read_ui_tree_check.isChecked()),
+            "allow_send_hotkey": bool(self.allow_send_hotkey_check.isChecked()),
+            "allow_ui_click": bool(self.allow_ui_click_check.isChecked()),
+            "allow_ui_fill": bool(self.allow_ui_fill_check.isChecked()),
+            "allow_mouse_click": bool(self.allow_mouse_click_check.isChecked()),
         }
         data["reminders"] = {
             "enabled": bool(self.reminders_check.isChecked()),

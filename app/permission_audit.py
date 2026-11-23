@@ -21,6 +21,12 @@ TOGGLE_LABELS = {
     "allow_toggle_startup": "允许禁用开机自启",
     "allow_network_repair": "允许修复网络",
     "allow_rebuild_index": "允许重建文件索引",
+    "allow_send_hotkey": "允许发送快捷键",
+    "allow_read_ui_tree": "允许读取软件控件树",
+    "allow_ui_click": "允许点击软件控件",
+    "allow_ui_fill": "允许填写软件输入框",
+    "allow_mouse_click": "允许坐标点击（试验档）",
+    "ui_mode": "软件操作档位",
 }
 
 
@@ -65,6 +71,12 @@ def snapshot(permissions):
         "allow_toggle_startup": bool(permissions.get("allow_toggle_startup", False)),
         "allow_network_repair": bool(permissions.get("allow_network_repair", False)),
         "allow_rebuild_index": bool(permissions.get("allow_rebuild_index", True)),
+        "allow_send_hotkey": bool(permissions.get("allow_send_hotkey", False)),
+        "allow_read_ui_tree": bool(permissions.get("allow_read_ui_tree", True)),
+        "allow_ui_click": bool(permissions.get("allow_ui_click", False)),
+        "allow_ui_fill": bool(permissions.get("allow_ui_fill", False)),
+        "allow_mouse_click": bool(permissions.get("allow_mouse_click", False)),
+        "ui_mode": str(permissions.get("ui_mode", "confirmed") or "confirmed").strip().lower(),
     }
 
 
@@ -87,7 +99,10 @@ def diff(old_permissions, new_permissions):
     changes.extend(_diff_list("应用", old["apps"], new["apps"]))
     changes.extend(_diff_list("网站", old["web_domains"], new["web_domains"]))
     for key, label in TOGGLE_LABELS.items():
-        if bool(old[key]) != bool(new[key]):
+        if key == "ui_mode":
+            if str(old[key]) != str(new[key]):
+                changes.append(f"{label}：{new[key]}")
+        elif bool(old[key]) != bool(new[key]):
             changes.append(f"{label}：{'开' if new[key] else '关'}")
     return changes
 
