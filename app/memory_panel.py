@@ -1,0 +1,248 @@
+"""记忆窗口：查看/删除较早对话摘要和长期用户画像。
+
+记忆只存在本机 memory.db；这里不提供“信任提升”，删除也不会影响工具授权。
+"""
+import time
+
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QDialog,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QLineEdit,
+    QMessageBox,
+    QPushButton,
+    QTableWidget,
+    QTableWidgetItem,
+    QTextEdit,
+    QVBoxLayout,
+    QWidget,
+)
+
+
+class MemoryPanel(QDialog):
+    def __init__(self, chat, parent=None):
+        super().__init__(parent)
+        self.chat = chat
+        self.setWindowTitle("小伴 · 记忆")
+        self.setWindowFlags(
+            Qt.WindowType.Window
+            | Qt.WindowType.WindowTitleHint
+            | Qt.WindowType.WindowCloseButtonHint
+            | Qt.WindowType.WindowMinimizeButtonHint
+        )
+        self.setWindowModality(Qt.WindowModality.NonModal)
+        self.setMinimumSize(600, 520)
+        self.resize(680, 600)
+        self._build()
+        self.refresh()
+
+    def _store(self):
+        return getattr(self.chat, "memory", None)
+
+    def _build(self):
+        root = QVBoxLayout(self)
+        root.setContentsMargins(22, 18, 22, 16)
+        root.setSpacing(10)
+
+        title = QLabel("记忆与用户画像")
+        title.setStyleSheet("font-size: 20px; font-weight: 600;")
+        root.addWidget(title)
+        subtitle = QLabel("内容存储在本机 memory.db；使用时会作为上下文发送给模型。")
+        subtitle.setStyleSheet("color: #777;")
+        root.addWidget(subtitle)
+
+        summary_row = QHBoxLayout()
+        summary_label = QLabel("较早对话摘要")
+        summary_label.setStyleSheet("font-weight: 600;")
+        summary_row.addWidget(summary_label)
+        summary_row.addStretch(1)
+        refresh = QPushButton("刷新")
+        refresh.clicked.connect(self.refresh)
+        summary_row.addWidget(refresh)
+        clear_summary = QPushButton("清空摘要")
+        clear_summary.clicked.connect(self._clear_summary)
+        summary_row.addWidget(clear_summary)
+        root.addLayout(summary_row)
+
+        self.summary_edit = QTextEdit()
+        self.summary_edit.setReadOnly(True)
+        self.summary_edit.setFixedHeight(105)
+        self.summary_edit.setPlaceholderText("暂无摘要；对话变长后会自动整理较早内容。")
+        root.addWidget(self.summary_edit)
+
+        facts_label = QLabel("长期记忆 / 用户画像")
+        facts_label.setStyleSheet("font-weight: 600; margin-top: 4px;")
+        root.addWidget(facts_label)
+
+        self.table = QTableWidget(0, 3)
+        self.table.setHorizontalHeaderLabels(["标签", "内容", "更新时间"])
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.verticalHeader().setVisible(False)
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        root.addWidget(self.table, 1)
+
+        form = QHBoxLayout()
+        self.key_edit = QLineEdit()
+        self.key_edit.setPlaceholderText("标签，如：称呼")
+        self.key_edit.setMaximumWidth(180)
+        self.value_edit = QLineEdit()
+        self.value_edit.setPlaceholderText("要长期记住的内容")
+        form.addWidget(self.key_edit)
+        form.addWidget(self.value_edit, 1)
+        add = QPushButton("保存记忆")
+        add.clicked.connect(self._add_fact)
+        form.addWidget(add)
+        root.addLayout(form)
+
+        actions = QHBoxLayout()
+        self.status = QLabel("")
+        self.status.setStyleSheet("color: #777;")
+        actions.addWidget(self.status, 1)
+        delete = QPushButton("删除选中")
+        delete.clicked.connect(self._delete_selected)
+        actions.addWidget(delete)
+        clear_all = QPushButton("清空全部记忆")
+        clear_all.clicked.connect(self._clear_all)
+        actions.addWidget(clear_all)
+        close = QPushButton("关闭")
+        close.clicked.connect(self.accept)
+        actions.addWidget(close)
+        root.addLayout(actions)
+
+        self._controls = [
+            self.summary_edit, self.table, self.key_edit, self.value_edit,
+            add, delete, clear_all, clear_summary, refresh,
+        ]
+
+    def _set_available(self, available):
+        for widget in self._controls:
+            widget.setEnabled(bool(available))
+
+    def refresh(self):
+        store = self._store()
+        if store is None:
+            self._set_available(False)
+            self.summary_edit.setPlainText("记忆库当前不可用。")
+            self.table.setRowCount(0)
+            self.status.setText("无法打开本地记忆库。")
+            return
+        self._set_available(True)
+        try:
+            summary = store.get_summary().get("summary", "")
+            self.summary_edit.setPlainText(
+                summary or "暂无摘要；对话变长后会自动整理较早内容。"
+            )
+            rows = store.fact_rows()
+        except Exception as exc:
+            self.summary_edit.setPlainText(f"读取失败：{exc}")
+            self.table.setRowCount(0)
+            return
+
+        self.table.setRowCount(len(rows))
+        for row_index, row in enumerate(rows):
+            key = str(row.get("key", ""))
+            key_item = QTableWidgetItem(key)
+            key_item.setData(Qt.ItemDataRole.UserRole, key)
+            self.table.setItem(row_index, 0, key_item)
+            self.table.setItem(row_index, 1, QTableWidgetItem(str(row.get("value", ""))))
+            updated = float(row.get("updated_at", 0) or 0)
+            stamp = time.strftime("%m-%d %H:%M", time.localtime(updated)) if updated else ""
+            self.table.setItem(row_index, 2, QTableWidgetItem(stamp))
+        if not rows:
+            self.status.setText("暂无长期记忆。可以说“记住这个”，或在下方手动添加。")
+        else:
+            self.status.setText(f"共 {len(rows)} 条长期记忆。")
+
+    def open_panel(self):
+        self.refresh()
+        self.show()
+        self.raise_()
+        self.activateWindow()
+
+    def _selected_key(self):
+        row = self.table.currentRow()
+        if row < 0:
+            return ""
+        item = self.table.item(row, 0)
+        return str(item.data(Qt.ItemDataRole.UserRole) or "") if item else ""
+
+    def _add_fact(self):
+        store = self._store()
+        if store is None:
+            return
+        key = self.key_edit.text().strip()
+        value = self.value_edit.text().strip()
+        if not key or not value:
+            QMessageBox.warning(self, "保存记忆", "标签和内容都不能为空。")
+            return
+        try:
+            store.set_fact(key, value)
+        except Exception as exc:
+            QMessageBox.warning(self, "保存记忆", f"保存失败：{exc}")
+            return
+        self.key_edit.clear()
+        self.value_edit.clear()
+        self.refresh()
+        self.status.setText("已保存这条长期记忆。")
+
+    def _delete_selected(self):
+        store = self._store()
+        key = self._selected_key()
+        if store is None or not key:
+            self.status.setText("请先选中一条记忆。")
+            return
+        answer = QMessageBox.question(
+            self,
+            "删除记忆",
+            f"删除长期记忆“{key}”？",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        store.delete_fact(key)
+        self.refresh()
+        self.status.setText("已删除。")
+
+    def _clear_summary(self):
+        store = self._store()
+        if store is None:
+            return
+        answer = QMessageBox.question(
+            self,
+            "清空摘要",
+            "清空当前会话的较早对话摘要？长期记忆不会被删除。",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        store.clear_summary()
+        self.refresh()
+        self.status.setText("已清空当前会话摘要。")
+
+    def _clear_all(self):
+        store = self._store()
+        if store is None:
+            return
+        answer = QMessageBox.question(
+            self,
+            "清空全部记忆",
+            "清空全部长期记忆和当前会话摘要？此操作不可撤销。",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        store.clear_facts()
+        store.clear_summary()
+        self.refresh()
+        self.status.setText("已清空全部记忆。")

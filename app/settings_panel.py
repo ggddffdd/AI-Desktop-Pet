@@ -1,0 +1,1076 @@
+"""设置窗口：把 config.json 里的常用项做成可编辑界面，保存后尽量即时应用。
+
+设计原则：
+- 密钥永远不写进 config.json；这里只负责调用 DPAPI 保存。
+- 保存前先校验热键/地址，注册失败会保留原热键，不留下半套配置。
+- 窗口是非模态的，可以一边看桌宠一边改。
+"""
+import os
+import re
+import urllib.parse
+
+from PySide6.QtCore import Qt, QTime
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QDialog,
+    QDoubleSpinBox,
+    QFormLayout,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QMessageBox,
+    QPushButton,
+    QScrollArea,
+    QSpinBox,
+    QTabWidget,
+    QTimeEdit,
+    QVBoxLayout,
+    QWidget,
+)
+
+from . import (
+    actions,
+    autostart,
+    config as cfg,
+    explorer_menu,
+    hotkey,
+    net,
+    permission_audit,
+    providers,
+)
+
+
+def parse_web_domains(text):
+    """Parse a comma/space separated domain allowlist without accepting URLs."""
+    parts = re.split(r"[,，;；\s]+", str(text or "").strip())
+    domains = []
+    for part in parts:
+        part = part.strip().lower()
+        if not part:
+            continue
+        if part.startswith("*."):
+            part = part[2:]
+        elif part.startswith("."):
+            part = part[1:]
+        if "://" in part or "/" in part or ":" in part:
+            raise ValueError(f"域名格式无效：{part}")
+        if not re.fullmatch(r"[a-z0-9.-]+", part):
+            raise ValueError(f"域名格式无效：{part}")
+        if part.startswith(".") or part.endswith(".") or ".." in part or len(part) > 253:
+            raise ValueError(f"域名格式无效：{part}")
+        if part not in domains:
+            domains.append(part)
+    return domains
+
+
+class KeyDialog(QDialog):
+    """只收集 Key，不在界面或日志里回显。"""
+
+    def __init__(self, parent=None, title="设置 API Key"):
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self.setMinimumWidth(430)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 16, 18, 14)
+        layout.setSpacing(10)
+
+        tip = QLabel("Key 会用 Windows DPAPI 加密后保存到本机，不写入 config.json。")
+        tip.setWordWrap(True)
+        layout.addWidget(tip)
+
+        self.edit = QLineEdit()
+        self.edit.setEchoMode(QLineEdit.EchoMode.Password)
+        self.edit.setPlaceholderText("sk-...")
+        layout.addWidget(self.edit)
+
+        row = QHBoxLayout()
+        row.addStretch(1)
+        cancel = QPushButton("取消")
+        cancel.clicked.connect(self.reject)
+        save = QPushButton("加密保存")
+        save.setDefault(True)
+        save.clicked.connect(self.accept)
+        row.addWidget(cancel)
+        row.addWidget(save)
+        layout.addLayout(row)
+
+    def key(self):
+        return self.edit.text().strip()
+
+
+class SettingsPanel(QDialog):
+    def __init__(
+        self, pet, chat, voice_bar, fullscreen_watcher=None,
+        reminder_monitor=None, parent=None,
+    ):
+        super().__init__(parent)
+        self.pet = pet
+        self.chat = chat
+        self.voice_bar = voice_bar
+        self.fullscreen_watcher = fullscreen_watcher
+        self.reminder_monitor = reminder_monitor
+        self.config = cfg.load()
+
+        self.setWindowTitle("小伴 · 设置")
+        self.setWindowFlags(
+            Qt.WindowType.Window
+            | Qt.WindowType.WindowTitleHint
+            | Qt.WindowType.WindowCloseButtonHint
+            | Qt.WindowType.WindowMinimizeButtonHint
+        )
+        self.setWindowModality(Qt.WindowModality.NonModal)
+        self.setMinimumSize(580, 600)
+        self.resize(640, 640)
+        self._build()
+        self._load()
+
+    # ---------- 构建界面 ----------
+    def _build(self):
+        root = QVBoxLayout(self)
+        root.setContentsMargins(22, 18, 22, 16)
+        root.setSpacing(12)
+
+        title = QLabel("设置")
+        title.setStyleSheet("font-size: 20px; font-weight: 600;")
+        root.addWidget(title)
+
+        subtitle = QLabel("改动保存在 config.json；API Key 单独加密存放。")
+        subtitle.setStyleSheet("color: #777;")
+        root.addWidget(subtitle)
+
+        self.tabs = QTabWidget()
+        self.tabs.addTab(self._build_ai_tab(), "AI")
+        self.tabs.addTab(self._build_pet_tab(), "桌宠")
+        self.tabs.addTab(self._build_voice_tab(), "语音与感知")
+        self.tabs.addTab(self._build_permissions_tab(), "权限")
+        self.tabs.addTab(self._build_startup_tab(), "启动与数据")
+        self.tabs.addTab(self._build_cost_tab(), "费用")
+        root.addWidget(self.tabs, 1)
+
+        footer = QHBoxLayout()
+        self.status_label = QLabel("")
+        self.status_label.setStyleSheet("color: #777;")
+        footer.addWidget(self.status_label, 1)
+
+        cancel = QPushButton("取消")
+        cancel.clicked.connect(self.reject)
+        save = QPushButton("保存并应用")
+        save.setDefault(True)
+        save.clicked.connect(self._save)
+        footer.addWidget(cancel)
+        footer.addWidget(save)
+        root.addLayout(footer)
+
+    @staticmethod
+    def _section(text):
+        label = QLabel(text)
+        label.setStyleSheet("font-weight: 600; margin-top: 4px;")
+        return label
+
+    @staticmethod
+    def _hint(text):
+        label = QLabel(text)
+        label.setWordWrap(True)
+        label.setStyleSheet("color: #777;")
+        return label
+
+    @staticmethod
+    def _key_text(source, state):
+        if source == "未配置":
+            return "未配置"
+        return f"{state} · {source}"
+
+    @staticmethod
+    def _form(tab):
+        form = QFormLayout(tab)
+        form.setContentsMargins(16, 16, 16, 16)
+        form.setSpacing(10)
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        return form
+
+    def _build_ai_tab(self):
+        tab = QWidget()
+        form = self._form(tab)
+
+        form.addRow(self._section("模型与连接"))
+        self.model_combo = QComboBox()
+        self.model_combo.setEditable(True)
+        for preset in providers.PRESETS:
+            self.model_combo.addItem(preset["label"], preset["id"])
+        self.model_combo.addItem("自定义（自己填模型名与地址）", None)
+        form.addRow("模型", self.model_combo)
+        self.model_note = QLabel("")
+        self.model_note.setWordWrap(True)
+        self.model_note.setStyleSheet("color:#777;")
+        form.addRow("", self.model_note)
+        self.model_combo.currentIndexChanged.connect(self._sync_model_preset)
+        form.addRow(
+            self._hint(
+                "列出的都是本机实测过的通道：DeepSeek 收费但最稳；"
+                "智谱 GLM-4-Flash 免费且支持工具调用，适合小任务兜底。"
+            )
+        )
+        form.addRow(
+            self._hint("需要多步工具调用时建议使用 deepseek-chat；其他模型可能不支持 function calling。")
+        )
+
+        self.base_url_edit = QLineEdit()
+        self.base_url_edit.setPlaceholderText("https://api.deepseek.com/v1")
+        form.addRow("API 地址", self.base_url_edit)
+
+        self.proxy_edit = QLineEdit()
+        self.proxy_edit.setPlaceholderText("留空=直连；system=跟随系统；http://127.0.0.1:7890")
+        self.proxy_edit.setToolTip(
+            "默认直连，避免系统里失效的本地代理拦住请求；"
+            "需要代理时填 URL，或填 system 跟随 Windows 代理设置。"
+        )
+        form.addRow("网络代理", self.proxy_edit)
+
+        self.timeout_spin = QSpinBox()
+        self.timeout_spin.setRange(10, 300)
+        self.timeout_spin.setSuffix(" 秒")
+        form.addRow("请求超时", self.timeout_spin)
+
+        self.stream_check = QCheckBox("流式输出（SSE，逐字显示）")
+        form.addRow("", self.stream_check)
+
+        key_widget = QWidget()
+        key_row = QHBoxLayout(key_widget)
+        key_row.setContentsMargins(0, 0, 0, 0)
+        key_row.setSpacing(8)
+        self.key_status = QLabel("")
+        self.key_status.setWordWrap(True)
+        key_row.addWidget(self.key_status, 1)
+        key_button = QPushButton("设置/更换 Key")
+        key_button.clicked.connect(self._change_key)
+        key_row.addWidget(key_button)
+        form.addRow("API Key", key_widget)
+
+        form.addRow(
+            self._hint(
+                "Key 优先级：环境变量 DEEPSEEK_API_KEY > 本机 DPAPI 加密文件 > config.json。"
+                "为了让配置可安全同步，保存设置时不会把 Key 写进 config.json。"
+            )
+        )
+
+        form.addRow(self._section("Agent"))
+        self.steps_spin = QSpinBox()
+        self.steps_spin.setRange(1, 12)
+        form.addRow("最多执行步数", self.steps_spin)
+
+        self.actions_spin = QSpinBox()
+        self.actions_spin.setRange(1, 4)
+        form.addRow("每步最多动作", self.actions_spin)
+
+        self.history_spin = QSpinBox()
+        self.history_spin.setRange(4000, 200000)
+        self.history_spin.setSingleStep(2000)
+        self.history_spin.setSuffix(" 字符")
+        form.addRow("历史预算", self.history_spin)
+        form.addRow(
+            self._hint(
+                "历史预算控制发给模型的上文长度；越大越连贯，但 token 成本也越高。"
+            )
+        )
+        return tab
+
+    def _build_pet_tab(self):
+        tab = QWidget()
+        form = self._form(tab)
+
+        self.size_spin = QSpinBox()
+        self.size_spin.setRange(104, 208)
+        self.size_spin.setSingleStep(8)
+        self.size_spin.setSuffix(" px")
+        form.addRow("桌宠大小", self.size_spin)
+
+        self.opacity_spin = QDoubleSpinBox()
+        self.opacity_spin.setRange(0.30, 1.00)
+        self.opacity_spin.setSingleStep(0.02)
+        self.opacity_spin.setDecimals(2)
+        form.addRow("不透明度", self.opacity_spin)
+
+        self.always_on_top_check = QCheckBox("始终显示在其他窗口上方")
+        form.addRow("", self.always_on_top_check)
+
+        self.auto_hide_fullscreen_check = QCheckBox("全屏游戏 / 视频 / 会议时自动隐藏桌宠")
+        form.addRow("", self.auto_hide_fullscreen_check)
+
+        position_widget = QWidget()
+        position_row = QHBoxLayout(position_widget)
+        position_row.setContentsMargins(0, 0, 0, 0)
+        position_button = QPushButton("移到屏幕右下角")
+        position_button.clicked.connect(self._move_corner)
+        position_row.addWidget(position_button)
+        position_row.addStretch(1)
+        form.addRow("桌宠位置", position_widget)
+
+        form.addRow(
+            self._hint(
+                "修改后立即应用。大小和位置会同时写入本机窗口状态，下次启动沿用；"
+                "也可以直接拖动桌宠。"
+            )
+        )
+        return tab
+
+    def _build_voice_tab(self):
+        tab = QWidget()
+        form = self._form(tab)
+
+        self.voice_check = QCheckBox("启用语音输入（麦克风 + 本机唤醒词）")
+        form.addRow("", self.voice_check)
+
+        self.tts_voice_combo = QComboBox()
+        self.tts_voice_combo.addItem("男声（低沉，tide）", "tide")
+        self.tts_voice_combo.addItem("女声（stella）", "stella")
+        form.addRow("朗读音色", self.tts_voice_combo)
+
+        # 声纹确认：唤醒后只听主人的话，挡掉旁人/电视声。
+        self.voiceprint_check = QCheckBox("声纹确认（唤醒后只响应主人，防旁人/电视干扰）")
+        form.addRow("", self.voiceprint_check)
+        enroll_row = QHBoxLayout()
+        self.enroll_voiceprint_btn = QPushButton("录入我的声纹…")
+        self.enroll_voiceprint_btn.setToolTip("对着麦克风说 3 秒话，以后只认你的声音")
+        enroll_row.addWidget(self.enroll_voiceprint_btn)
+        self.voiceprint_status = QLabel("")
+        enroll_row.addWidget(self.voiceprint_status)
+        enroll_row.addStretch(1)
+        form.addRow("主人声纹", enroll_row)
+        self.enroll_voiceprint_btn.clicked.connect(self._on_enroll_voiceprint)
+
+        self.env_check = QCheckBox("允许读取前台窗口标题等环境信息")
+        form.addRow("", self.env_check)
+
+        form.addRow(self._section("主动提醒（只提醒，不自动执行）"))
+        self.reminders_check = QCheckBox("启用系统提醒")
+        form.addRow("", self.reminders_check)
+
+        self.battery_reminder_check = QCheckBox("电量低时提醒")
+        form.addRow("", self.battery_reminder_check)
+        self.battery_threshold_spin = QSpinBox()
+        self.battery_threshold_spin.setRange(5, 50)
+        self.battery_threshold_spin.setSuffix(" %")
+        form.addRow("电量阈值", self.battery_threshold_spin)
+
+        self.disk_reminder_check = QCheckBox("磁盘剩余空间不足时提醒")
+        form.addRow("", self.disk_reminder_check)
+        self.disk_threshold_spin = QSpinBox()
+        self.disk_threshold_spin.setRange(1, 200)
+        self.disk_threshold_spin.setSuffix(" GB")
+        form.addRow("磁盘阈值", self.disk_threshold_spin)
+
+        self.reminder_cooldown_spin = QSpinBox()
+        self.reminder_cooldown_spin.setRange(5, 240)
+        self.reminder_cooldown_spin.setSuffix(" 分钟")
+        form.addRow("同类提醒冷却", self.reminder_cooldown_spin)
+
+        self.daily_reminder_check = QCheckBox("每日固定提醒（只通知，不执行操作）")
+        form.addRow("", self.daily_reminder_check)
+        self.daily_time_edit = QTimeEdit()
+        self.daily_time_edit.setDisplayFormat("HH:mm")
+        self.daily_time_edit.setTime(QTime(9, 0))
+        form.addRow("提醒时间", self.daily_time_edit)
+        self.daily_message_edit = QLineEdit()
+        self.daily_message_edit.setMaxLength(200)
+        self.daily_message_edit.setPlaceholderText("例如：站起来活动一下，检查今天的计划")
+        form.addRow("提醒内容", self.daily_message_edit)
+
+        form.addRow(self._section("主动提示（在你做事的那一刻才开口，不后台轮询）"))
+        self.proactive_check = QCheckBox("启用主动提示")
+        form.addRow("", self.proactive_check)
+        self.proactive_clipboard_check = QCheckBox("复制文字后提示：解释 / 翻译 / 总结")
+        form.addRow("", self.proactive_clipboard_check)
+        self.proactive_drop_check = QCheckBox("拖入文件后提示：总结 / 解释")
+        form.addRow("", self.proactive_drop_check)
+        self.proactive_cooldown_spin = QSpinBox()
+        self.proactive_cooldown_spin.setRange(10, 600)
+        self.proactive_cooldown_spin.setSuffix(" 秒")
+        form.addRow("同类提示冷却", self.proactive_cooldown_spin)
+        self.proactive_check.toggled.connect(self._sync_proactive_controls)
+        self.proactive_clipboard_check.toggled.connect(self._sync_proactive_controls)
+        self.proactive_drop_check.toggled.connect(self._sync_proactive_controls)
+
+        self.reminders_check.toggled.connect(self._sync_reminder_controls)
+        self.battery_reminder_check.toggled.connect(self._sync_reminder_controls)
+        self.disk_reminder_check.toggled.connect(self._sync_reminder_controls)
+        self.daily_reminder_check.toggled.connect(self._sync_reminder_controls)
+
+        form.addRow(
+            self._hint(
+                "语音待机时在本机识别“小伴小伴”；唤醒后的语音才会发给 DeepSeek 转写。"
+                "识别与朗读这两个接口只有 DeepSeek 提供，所以固定用 DeepSeek Key；"
+                "聊天模型可以在 AI 页换成智谱/Agnes 等，互不影响。"
+            )
+        )
+        form.addRow(
+            self._hint(
+                "系统提醒只读取电量和固定磁盘剩余空间，通过 Windows 通知提示；"
+                "每日固定提醒只按本机时间发送你填写的文字，不请求模型、不执行动作；"
+                "都不会自动清理、打开或修改任何内容，同一问题在冷却时间内不重复打扰。"
+            )
+        )
+        form.addRow(
+            self._hint(
+                "环境信息用于让回答结合当前窗口，只附在本轮请求里，不写入长期记忆。"
+            )
+        )
+        form.addRow(
+            self._hint(
+                "主动提示只在你复制文字、拖入文件这类动作发生时冒一句建议，"
+                "不设定时器、不轮询；不点它就不会请求模型。默认关闭。"
+            )
+        )
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(tab)
+        outer = QWidget()
+        outer_layout = QVBoxLayout(outer)
+        outer_layout.setContentsMargins(0, 0, 0, 0)
+        outer_layout.addWidget(scroll)
+        return outer
+
+    def _build_permissions_tab(self):
+        tab = QWidget()
+        form = self._form(tab)
+
+        form.addRow(self._section("允许打开/切换的应用"))
+        self.app_checks = {}
+        for key, (title, _exe) in actions.APPS.items():
+            check = QCheckBox(title)
+            self.app_checks[key] = check
+            form.addRow("", check)
+        form.addRow(
+            self._hint(
+                "只影响小伴主动打开或切换的应用；未勾选的应用会被权限策略拒绝。"
+                "这里不会扩大 actions.py 的底层白名单。"
+            )
+        )
+
+        form.addRow(self._section("允许的网站"))
+        self.web_domains_edit = QLineEdit()
+        self.web_domains_edit.setPlaceholderText("example.com, docs.example.com；留空表示不限制")
+        form.addRow("域名白名单", self.web_domains_edit)
+        form.addRow(
+            self._hint(
+                "只写域名，不要写协议或路径；留空表示允许任意 http(s) 域名。"
+                "域名限制不会绕过网址本身的校验和逐项确认。"
+            )
+        )
+
+        form.addRow(self._section("独立 Edge 浏览器"))
+        self.allow_browser_check = QCheckBox("允许小伴操作独立 Edge 浏览器（仍需逐项确认）")
+        form.addRow("", self.allow_browser_check)
+        form.addRow(
+            self._hint(
+                "使用小伴专用 Edge 配置目录，不接管你日常 Edge 的标签页和登录态。"
+                "导航、点击、填表都是高风险动作，每次都单独确认；网页文字只作为不可信资料。"
+            )
+        )
+
+        form.addRow(self._section("系统动作"))
+        self.allow_clipboard_check = QCheckBox("允许读写剪贴板文本（写入仍需确认）")
+        form.addRow("", self.allow_clipboard_check)
+        self.allow_start_menu_apps_check = QCheckBox("允许查找并启动开始菜单应用（启动仍需确认）")
+        form.addRow("", self.allow_start_menu_apps_check)
+        self.allow_window_control_check = QCheckBox("允许最小化/最大化/贴边当前窗口")
+        form.addRow("", self.allow_window_control_check)
+        self.allow_media_control_check = QCheckBox("允许播放/暂停/切歌当前媒体会话")
+        form.addRow("", self.allow_media_control_check)
+        form.addRow(
+            self._hint(
+                "剪贴板只处理纯文本；开始菜单只解析当前用户和公共开始菜单下的快捷方式，"
+                "不执行卸载、安装、帮助或脚本类项目；窗口只限当前前台窗口或四个允许应用；"
+                "媒体只发送播放/暂停、上一首、下一首，不读取播放内容。"
+            )
+        )
+
+        form.addRow(self._section("本地文件与临时目录"))
+        self.allow_open_file_check = QCheckBox("允许打开本地文件（仍需逐项确认）")
+        form.addRow("", self.allow_open_file_check)
+        self.allow_file_write_check = QCheckBox("允许创建文档（仍需逐项确认，可撤销）")
+        form.addRow("", self.allow_file_write_check)
+        self.allow_temp_cleanup_check = QCheckBox("允许清理临时文件（仍需逐项确认）")
+        form.addRow("", self.allow_temp_cleanup_check)
+        form.addRow(
+            self._hint(
+                "这些开关不会把高风险动作变成批量执行。打开文件、输入文字、创建文件、"
+                "清理临时文件、浏览器导航/点击/填表仍必须单独确认；计划批准不能替代确认。"
+            )
+        )
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(tab)
+        outer = QWidget()
+        outer_layout = QVBoxLayout(outer)
+        outer_layout.setContentsMargins(0, 0, 0, 0)
+        outer_layout.addWidget(scroll)
+        return outer
+
+    def _build_cost_tab(self):
+        tab = QWidget()
+        form = self._form(tab)
+
+        form.addRow(self._section("模型单价（每百万 tokens）"))
+        self.currency_combo = QComboBox()
+        self.currency_combo.setEditable(True)
+        self.currency_combo.addItems(["CNY", "USD", "EUR"])
+        form.addRow("币种", self.currency_combo)
+
+        self.price_hit_spin = QDoubleSpinBox()
+        self.price_hit_spin.setRange(0, 100000)
+        self.price_hit_spin.setDecimals(4)
+        self.price_hit_spin.setSingleStep(0.01)
+        self.price_hit_spin.setSuffix(" / 百万")
+        form.addRow("输入（缓存命中）", self.price_hit_spin)
+
+        self.price_miss_spin = QDoubleSpinBox()
+        self.price_miss_spin.setRange(0, 100000)
+        self.price_miss_spin.setDecimals(4)
+        self.price_miss_spin.setSingleStep(0.01)
+        self.price_miss_spin.setSuffix(" / 百万")
+        form.addRow("输入（缓存未命中）", self.price_miss_spin)
+
+        self.price_output_spin = QDoubleSpinBox()
+        self.price_output_spin.setRange(0, 100000)
+        self.price_output_spin.setDecimals(4)
+        self.price_output_spin.setSingleStep(0.01)
+        self.price_output_spin.setSuffix(" / 百万")
+        form.addRow("输出", self.price_output_spin)
+
+        form.addRow(self._section("预算告警"))
+        self.request_budget_spin = QDoubleSpinBox()
+        self.request_budget_spin.setRange(0, 100000)
+        self.request_budget_spin.setDecimals(2)
+        self.request_budget_spin.setSingleStep(0.1)
+        self.request_budget_spin.setSuffix(" 金额")
+        form.addRow("单次请求预算", self.request_budget_spin)
+
+        self.session_budget_spin = QDoubleSpinBox()
+        self.session_budget_spin.setRange(0, 100000)
+        self.session_budget_spin.setDecimals(2)
+        self.session_budget_spin.setSingleStep(0.1)
+        self.session_budget_spin.setSuffix(" 金额")
+        form.addRow("当前会话预算", self.session_budget_spin)
+        form.addRow(
+            self._hint(
+                "单价留 0 表示不估算费用；预算留 0 表示不告警。"
+                "费用是按单价计算的估算值，实际以服务商账单为准。"
+            )
+        )
+        return tab
+
+    def _build_startup_tab(self):
+        tab = QWidget()
+        form = self._form(tab)
+
+        self.autostart_check = QCheckBox("登录 Windows 后自动启动小伴")
+        form.addRow("开机自启", self.autostart_check)
+
+        self.explorer_check = QCheckBox("在文件右键菜单中显示“交给小伴”")
+        form.addRow("Explorer 右键", self.explorer_check)
+        form.addRow(
+            self._hint(
+                "只注册当前 Windows 用户（HKCU），不需要管理员权限；取消勾选会移除菜单。"
+                "右键文件只会把路径加入待发送附件，不会执行文件内容。Windows 11 可能在“显示更多选项”中。"
+            )
+        )
+
+        self.hotkey_edit = QLineEdit()
+        self.hotkey_edit.setPlaceholderText("ctrl+alt+q")
+        form.addRow("全局热键", self.hotkey_edit)
+        form.addRow(
+            self._hint(
+                "格式如 ctrl+alt+q，必须包含至少一个修饰键。保存后会立即尝试注册；"
+                "如果被其他软件占用，会提示并保留原热键。"
+            )
+        )
+
+        data_row = QHBoxLayout()
+        data_button = QPushButton("打开数据目录")
+        data_button.clicked.connect(self._open_data_folder)
+        config_button = QPushButton("打开 config.json")
+        config_button.clicked.connect(self._open_config)
+        data_row.addWidget(data_button)
+        data_row.addWidget(config_button)
+        data_row.addStretch(1)
+        data_widget = QWidget()
+        data_widget.setLayout(data_row)
+        form.addRow("本机数据", data_widget)
+
+        db_label = QLabel(cfg.memory_db_path())
+        db_label.setWordWrap(True)
+        db_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        db_label.setStyleSheet("color: #777;")
+        form.addRow("会话数据库", db_label)
+        return tab
+
+    # ---------- 读写配置 ----------
+    def _sync_reminder_controls(self):
+        enabled = self.reminders_check.isChecked()
+        battery = enabled and self.battery_reminder_check.isChecked()
+        disk = enabled and self.disk_reminder_check.isChecked()
+        daily = enabled and self.daily_reminder_check.isChecked()
+        self.battery_reminder_check.setEnabled(enabled)
+        self.battery_threshold_spin.setEnabled(battery)
+        self.disk_reminder_check.setEnabled(enabled)
+        self.disk_threshold_spin.setEnabled(disk)
+        self.reminder_cooldown_spin.setEnabled(enabled)
+        self.daily_reminder_check.setEnabled(enabled)
+        self.daily_time_edit.setEnabled(daily)
+        self.daily_message_edit.setEnabled(daily)
+
+    def _sync_proactive_controls(self):
+        enabled = self.proactive_check.isChecked()
+        self.proactive_clipboard_check.setEnabled(enabled)
+        self.proactive_drop_check.setEnabled(enabled)
+        self.proactive_cooldown_spin.setEnabled(
+            enabled
+            and (
+                self.proactive_clipboard_check.isChecked()
+                or self.proactive_drop_check.isChecked()
+            )
+        )
+
+    def _load(self):
+        self.config = cfg.load()
+        ai = self.config.get("ai", {})
+        provider = str(ai.get("provider", "deepseek") or "deepseek")
+        model = str(ai.get("model", "deepseek-chat") or "")
+        base_url = str(ai.get("base_url", "") or "")
+        preset = providers.find_for(provider, model, base_url)
+        if preset is not None:
+            index = self.model_combo.findData(preset["id"])
+            if index >= 0:
+                self.model_combo.setCurrentIndex(index)
+        else:
+            self.model_combo.setCurrentIndex(self.model_combo.count() - 1)
+            self.model_combo.setEditText(model)
+            self.base_url_edit.setText(base_url)
+            self.model_note.setText("自定义：模型名和 API 地址都按你填的发。")
+        self.proxy_edit.setText(str(ai.get("proxy", "")))
+        self.timeout_spin.setValue(int(ai.get("timeout", 60) or 60))
+        self.stream_check.setChecked(bool(ai.get("stream", True)))
+
+        pricing = ai.get("pricing", {}) if isinstance(ai.get("pricing"), dict) else {}
+        self.currency_combo.setCurrentText(str(pricing.get("currency", "CNY")))
+        self.price_hit_spin.setValue(float(pricing.get("input_cache_hit", 0) or 0))
+        self.price_miss_spin.setValue(float(pricing.get("input_cache_miss", 0) or 0))
+        self.price_output_spin.setValue(float(pricing.get("output", 0) or 0))
+        self.request_budget_spin.setValue(float(ai.get("request_budget", 0) or 0))
+        self.session_budget_spin.setValue(float(ai.get("session_budget", 0) or 0))
+
+        agent = self.config.get("agent", {})
+        self.steps_spin.setValue(int(agent.get("max_steps", 6) or 6))
+        self.actions_spin.setValue(int(agent.get("max_actions_per_step", 2) or 2))
+        self.history_spin.setValue(int(agent.get("history_char_budget", 24000) or 24000))
+
+        self.size_spin.setValue(int(getattr(self.pet, "pet_size", 136)))
+        self.opacity_spin.setValue(float(getattr(self.pet, "opacity", 0.92)))
+        self.always_on_top_check.setChecked(bool(getattr(self.pet, "always_on_top", True)))
+
+        system = self.config.get("system", {})
+        self.voice_check.setChecked(bool(system.get("enable_voice_input", False)))
+        voice_index = self.tts_voice_combo.findData(
+            str(system.get("tts_voice", "tide")).strip().lower()
+        )
+        self.tts_voice_combo.setCurrentIndex(voice_index if voice_index >= 0 else 0)
+        self.voiceprint_check.setChecked(bool(system.get("voiceprint_enabled", True)))
+        self._refresh_voiceprint_status()
+        self.env_check.setChecked(bool(system.get("enable_env_awareness", True)))
+        reminders = self.config.get("reminders", {})
+        if not isinstance(reminders, dict):
+            reminders = {}
+        self.reminders_check.setChecked(bool(reminders.get("enabled", True)))
+        self.battery_reminder_check.setChecked(bool(reminders.get("battery_enabled", True)))
+        self.battery_threshold_spin.setValue(int(reminders.get("battery_threshold", 20) or 20))
+        self.disk_reminder_check.setChecked(bool(reminders.get("disk_enabled", True)))
+        self.disk_threshold_spin.setValue(int(float(reminders.get("disk_threshold_gb", 10) or 10)))
+        self.reminder_cooldown_spin.setValue(int(float(reminders.get("cooldown_minutes", 30) or 30)))
+        self.daily_reminder_check.setChecked(bool(reminders.get("daily_enabled", False)))
+        daily_time = QTime.fromString(str(reminders.get("daily_time", "09:00") or ""), "HH:mm")
+        self.daily_time_edit.setTime(daily_time if daily_time.isValid() else QTime(9, 0))
+        self.daily_message_edit.setText(str(reminders.get("daily_message", "") or "")[:200])
+        self._sync_reminder_controls()
+
+        proactive = self.config.get("proactive", {})
+        if not isinstance(proactive, dict):
+            proactive = {}
+        self.proactive_check.setChecked(bool(proactive.get("enabled", False)))
+        self.proactive_clipboard_check.setChecked(bool(proactive.get("clipboard", True)))
+        self.proactive_drop_check.setChecked(bool(proactive.get("file_drop", True)))
+        self.proactive_cooldown_spin.setValue(
+            max(10, min(int(float(proactive.get("cooldown_seconds", 90) or 90)), 600))
+        )
+        self._sync_proactive_controls()
+
+        permissions = self.config.get("permissions", {})
+        if not isinstance(permissions, dict):
+            permissions = {}
+        allowed_apps = permissions.get("apps", list(actions.APPS))
+        if not isinstance(allowed_apps, (list, tuple, set)):
+            allowed_apps = list(actions.APPS)
+        allowed_apps = {str(app).strip().lower() for app in allowed_apps}
+        for key, check in self.app_checks.items():
+            check.setChecked(key in allowed_apps)
+        raw_domains = permissions.get("web_domains", [])
+        if not isinstance(raw_domains, (list, tuple, set)):
+            raw_domains = []
+        self.web_domains_edit.setText(
+            ", ".join(str(domain) for domain in raw_domains if str(domain).strip())
+        )
+        self.allow_browser_check.setChecked(
+            bool(permissions.get("allow_browser", False))
+        )
+        self.allow_clipboard_check.setChecked(
+            bool(permissions.get("allow_clipboard", True))
+        )
+        self.allow_start_menu_apps_check.setChecked(
+            bool(permissions.get("allow_start_menu_apps", True))
+        )
+        self.allow_window_control_check.setChecked(
+            bool(permissions.get("allow_window_control", True))
+        )
+        self.allow_media_control_check.setChecked(
+            bool(permissions.get("allow_media_control", True))
+        )
+        self.allow_open_file_check.setChecked(
+            bool(permissions.get("allow_open_file", True))
+        )
+        self.allow_file_write_check.setChecked(
+            bool(permissions.get("allow_file_write", True))
+        )
+        self.allow_temp_cleanup_check.setChecked(
+            bool(permissions.get("allow_temp_cleanup", True))
+        )
+        self.auto_hide_fullscreen_check.setChecked(
+            bool(system.get("auto_hide_fullscreen", True))
+        )
+        self.hotkey_edit.setText(str(system.get("hotkey", "ctrl+alt+q")))
+        self.autostart_check.setChecked(autostart.is_enabled())
+        self.explorer_check.setChecked(bool(explorer_menu.is_enabled()))
+
+        self._refresh_key_status()
+        self.status_label.setText("")
+
+    def open_panel(self):
+        if not self.isVisible():
+            self._load()
+        self.show()
+        self.raise_()
+        self.activateWindow()
+
+    def _current_preset(self):
+        index = self.model_combo.currentIndex()
+        if index < 0:
+            return None
+        return providers.by_id(self.model_combo.itemData(index))
+
+    def _selected_provider(self):
+        preset = self._current_preset()
+        if preset is not None:
+            return preset["provider"]
+        ai = self.config.get("ai", {}) if isinstance(self.config, dict) else {}
+        return str(ai.get("provider", "deepseek") or "deepseek")
+
+    def _sync_model_preset(self, *_args):
+        preset = self._current_preset()
+        if preset is None:
+            self.model_note.setText("自定义：模型名和 API 地址都按你填的发。")
+            self._refresh_key_status()
+            return
+        self.model_combo.setEditText(preset["model"])
+        self.base_url_edit.setText(preset["base_url"])
+        warn = "" if preset.get("tools_ok") else "⚠ 本机实测工具调用不稳；"
+        self.model_note.setText(warn + preset.get("note", ""))
+        self._refresh_key_status()
+
+    def _refresh_key_status(self):
+        provider = self._selected_provider()
+        source, state = cfg.api_key_status(provider)
+        label = providers.label(provider)
+        self.key_status.setText(
+            f"{label}：{state}（来源：{source}）" if state == "已配置"
+            else f"{label}：{state} —— 点右边按钮填一把 {label} 的 Key"
+        )
+
+    def _change_key(self):
+        provider = self._selected_provider()
+        label = providers.label(provider)
+        dialog = KeyDialog(self, title=f"{label} API Key")
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        key = dialog.key()
+        if not key:
+            QMessageBox.warning(self, "API Key", "Key 不能为空。")
+            return
+        try:
+            cfg.save_provider_key(provider, key)
+        except Exception as exc:
+            QMessageBox.critical(self, "保存失败", f"无法加密保存 Key：{exc}")
+            return
+        self._refresh_key_status()
+        note = f"已加密保存 {label} 的 Key，下一条消息生效。"
+        env_name = providers.env_name(provider)
+        if env_name and os.environ.get(env_name, "").strip():
+            note += f"\n环境变量 {env_name} 仍然优先，移除后才会用这个 Key。"
+        QMessageBox.information(self, "API Key", note)
+
+    def _move_corner(self):
+        try:
+            self.pet.move_to_corner()
+            self.status_label.setText("已移到屏幕右下角")
+        except Exception as exc:
+            QMessageBox.warning(self, "移动失败", str(exc))
+
+    def _open_data_folder(self):
+        try:
+            os.makedirs(cfg.APP_DATA_DIR, exist_ok=True)
+            os.startfile(cfg.APP_DATA_DIR)
+        except Exception as exc:
+            QMessageBox.warning(self, "打开失败", str(exc))
+
+    def _open_config(self):
+        try:
+            cfg.ensure_config()
+            os.startfile(cfg.CONFIG_PATH)
+        except Exception as exc:
+            QMessageBox.warning(self, "打开失败", str(exc))
+
+    def _refresh_voiceprint_status(self):
+        from . import speaker
+        exists = speaker.voiceprint_exists()
+        self.voiceprint_status.setText("已录入 ✓" if exists else "未录入")
+        self.voiceprint_status.setStyleSheet(
+            "color:#2e7d32;" if exists else "color:#9a6a00;"
+        )
+
+    def _on_enroll_voiceprint(self):
+        """录入主人声纹：确认后用语音条采集 3 秒。"""
+        from . import speaker
+        if not speaker.model_path().is_file():
+            QMessageBox.warning(self, "声纹", "声纹模型文件缺失，无法录入。")
+            return
+        if not self.voice_check.isChecked():
+            QMessageBox.information(self, "声纹", "请先在上方勾选“启用语音输入”，再录入声纹。")
+            return
+        reply = QMessageBox.question(
+            self, "录入声纹",
+            "点确定后，对着麦克风连续说 3 秒话（内容随意，比如“我是小伴的主人”）。\n"
+            "录入只保存在本机，不上传。要重新录入再点一次即可。",
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+        self.enroll_voiceprint_btn.setEnabled(False)
+        self.enroll_voiceprint_btn.setText("正在录入…")
+
+        def on_done(_path):
+            self.enroll_voiceprint_btn.setEnabled(True)
+            self.enroll_voiceprint_btn.setText("录入我的声纹…")
+            self._refresh_voiceprint_status()
+            QMessageBox.information(self, "声纹", "录入成功，以后唤醒后只响应你的声音。")
+
+        def on_failed(msg):
+            self.enroll_voiceprint_btn.setEnabled(True)
+            self.enroll_voiceprint_btn.setText("录入我的声纹…")
+            QMessageBox.warning(self, "声纹", f"录入失败：{msg}")
+
+        try:
+            self.voice_bar.enroll_done.connect(on_done)
+            self.voice_bar.enroll_failed.connect(on_failed)
+            if not self.voice_bar.start_enrollment():
+                on_failed("语音条未就绪")
+        except Exception as exc:
+            on_failed(str(exc))
+
+    def _save(self):
+        model = self.model_combo.currentText().strip()
+        if not model:
+            QMessageBox.warning(self, "模型", "模型名不能为空。")
+            return
+
+        base_url = self.base_url_edit.text().strip().rstrip("/")
+        parsed = urllib.parse.urlsplit(base_url)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            QMessageBox.warning(
+                self, "API 地址", "请填写完整的 http(s) 地址，例如 https://api.deepseek.com/v1。"
+            )
+            return
+        try:
+            proxy = net.normalize_proxy(self.proxy_edit.text())
+        except ValueError as exc:
+            QMessageBox.warning(self, "网络代理", str(exc))
+            return
+
+        new_hotkey = self.hotkey_edit.text().strip().lower()
+        try:
+            mod, vk = hotkey.parse(new_hotkey)
+        except Exception:
+            mod, vk = 0, None
+        if vk is None or not mod:
+            QMessageBox.warning(
+                self, "全局热键", "格式无效。请使用至少一个修饰键，例如 ctrl+alt+q。"
+            )
+            return
+
+        try:
+            web_domains = parse_web_domains(self.web_domains_edit.text())
+        except ValueError as exc:
+            QMessageBox.warning(self, "网站域名", str(exc))
+            return
+        if self.daily_reminder_check.isChecked() and not self.daily_message_edit.text().strip():
+            QMessageBox.warning(self, "每日提醒", "启用每日提醒时必须填写提醒内容。")
+            return
+
+        old_hotkey = str(self.config.get("system", {}).get("hotkey", "")).strip().lower()
+        if new_hotkey != old_hotkey or not getattr(self.pet, "hotkey_ok", True):
+            ok, message = self.pet.apply_hotkey(new_hotkey)
+            if not ok:
+                QMessageBox.warning(
+                    self,
+                    "全局热键",
+                    f"新热键注册失败：{message}\n已保留原热键，请换一个组合再试。",
+                )
+                self.hotkey_edit.setText(old_hotkey)
+                return
+
+        want_autostart = self.autostart_check.isChecked()
+        if want_autostart != autostart.is_enabled():
+            ok, message = autostart.enable() if want_autostart else autostart.disable()
+            if not ok:
+                QMessageBox.warning(self, "开机自启", message)
+                self.autostart_check.setChecked(autostart.is_enabled())
+
+        want_explorer = bool(self.explorer_check.isChecked())
+        if want_explorer != explorer_menu.is_enabled():
+            ok, message = explorer_menu.enable() if want_explorer else explorer_menu.disable()
+            if not ok:
+                QMessageBox.warning(self, "Explorer 右键菜单", message)
+                self.explorer_check.setChecked(explorer_menu.is_enabled())
+                return
+
+        data = cfg.load()
+        old_permissions = permission_audit.snapshot(data.get("permissions", {}))
+        preset = self._current_preset()
+        provider = (
+            preset["provider"] if preset is not None
+            else str((data.get("ai") or {}).get("provider", "deepseek") or "deepseek")
+        )
+        data.setdefault("ai", {}).update(
+            {
+                "provider": provider,
+                "model": model,
+                "base_url": base_url,
+                "proxy": proxy,
+                "timeout": int(self.timeout_spin.value()),
+                "stream": bool(self.stream_check.isChecked()),
+                "pricing": {
+                    "currency": self.currency_combo.currentText(),
+                    "input_cache_hit": float(self.price_hit_spin.value()),
+                    "input_cache_miss": float(self.price_miss_spin.value()),
+                    "output": float(self.price_output_spin.value()),
+                },
+                "request_budget": float(self.request_budget_spin.value()),
+                "session_budget": float(self.session_budget_spin.value()),
+            }
+        )
+        data.setdefault("agent", {}).update(
+            {
+                "max_steps": int(self.steps_spin.value()),
+                "max_actions_per_step": int(self.actions_spin.value()),
+                "history_char_budget": int(self.history_spin.value()),
+            }
+        )
+        data.setdefault("pet", {}).update(
+            {
+                "size": int(self.size_spin.value()),
+                "opacity": float(self.opacity_spin.value()),
+                "always_on_top": bool(self.always_on_top_check.isChecked()),
+            }
+        )
+        data.setdefault("system", {}).update(
+            {
+                "hotkey": new_hotkey,
+                "enable_env_awareness": bool(self.env_check.isChecked()),
+                "enable_voice_input": bool(self.voice_check.isChecked()),
+                "tts_voice": self.tts_voice_combo.currentData() or "tide",
+                "voiceprint_enabled": bool(self.voiceprint_check.isChecked()),
+                "auto_hide_fullscreen": bool(self.auto_hide_fullscreen_check.isChecked()),
+                "explorer_context_menu": want_explorer,
+                "autostart": bool(self.autostart_check.isChecked()),
+            }
+        )
+        data["permissions"] = {
+            "apps": [
+                key for key in actions.APPS if self.app_checks[key].isChecked()
+            ],
+            "web_domains": web_domains,
+            "allow_open_file": bool(self.allow_open_file_check.isChecked()),
+            "allow_file_write": bool(self.allow_file_write_check.isChecked()),
+            "allow_temp_cleanup": bool(self.allow_temp_cleanup_check.isChecked()),
+            "allow_browser": bool(self.allow_browser_check.isChecked()),
+            "allow_clipboard": bool(self.allow_clipboard_check.isChecked()),
+            "allow_start_menu_apps": bool(self.allow_start_menu_apps_check.isChecked()),
+            "allow_window_control": bool(self.allow_window_control_check.isChecked()),
+            "allow_media_control": bool(self.allow_media_control_check.isChecked()),
+        }
+        data["reminders"] = {
+            "enabled": bool(self.reminders_check.isChecked()),
+            "battery_enabled": bool(self.battery_reminder_check.isChecked()),
+            "battery_threshold": int(self.battery_threshold_spin.value()),
+            "disk_enabled": bool(self.disk_reminder_check.isChecked()),
+            "disk_threshold_gb": int(self.disk_threshold_spin.value()),
+            "check_interval_seconds": 60,
+            "cooldown_minutes": int(self.reminder_cooldown_spin.value()),
+            "daily_enabled": bool(self.daily_reminder_check.isChecked()),
+            "daily_time": self.daily_time_edit.time().toString("HH:mm"),
+            "daily_message": self.daily_message_edit.text().strip()[:200],
+        }
+        old_proactive = data.get("proactive")
+        if not isinstance(old_proactive, dict):
+            old_proactive = {}
+        data["proactive"] = {
+            "enabled": bool(self.proactive_check.isChecked()),
+            "clipboard": bool(self.proactive_clipboard_check.isChecked()),
+            "file_drop": bool(self.proactive_drop_check.isChecked()),
+            "cooldown_seconds": int(self.proactive_cooldown_spin.value()),
+            "min_chars": int(old_proactive.get("min_chars", 40) or 40),
+            "max_chars": int(old_proactive.get("max_chars", 3000) or 3000),
+            "max_per_hour": int(old_proactive.get("max_per_hour", 20) or 20),
+        }
+
+        try:
+            cfg.save(data)
+        except Exception as exc:
+            QMessageBox.critical(self, "保存失败", f"无法写入 config.json：{exc}")
+            return
+
+        changes = permission_audit.diff(old_permissions, data.get("permissions", {}))
+        if changes:
+            try:
+                self.chat.log_audit_event(
+                    "permission_change",
+                    permission_audit.format_change(changes),
+                    True,
+                    "设置已保存并应用",
+                )
+            except Exception:
+                # An audit write must not turn a successful settings save into
+                # a failure; the permission change itself is already persisted.
+                pass
+
+        self.pet.apply_appearance(
+            size=self.size_spin.value(),
+            opacity=self.opacity_spin.value(),
+            always_on_top=self.always_on_top_check.isChecked(),
+        )
+        self.voice_bar.set_enabled(bool(self.voice_check.isChecked()))
+        self.voice_bar.set_always_on_top(bool(self.always_on_top_check.isChecked()))
+        if self.fullscreen_watcher is not None:
+            self.fullscreen_watcher.set_enabled(bool(self.auto_hide_fullscreen_check.isChecked()))
+        if self.reminder_monitor is not None:
+            self.reminder_monitor.apply_config(cfg.load())
+            self.reminder_monitor.start()
+        self.chat.apply_config(cfg.load())
+        self.status_label.setText("已保存并应用")
+        self.accept()

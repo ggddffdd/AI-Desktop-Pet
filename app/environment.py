@@ -1,0 +1,654 @@
+"""环境感知：精准读取系统状态，注入 AI 对话上下文。
+
+这是"深度融合 Windows / 把电脑打造成 AI 电脑"的核心基础之一——
+让 AI 实时知道用户此刻在用什么、电脑忙不忙、内存够不够。
+
+设计原则：
+- 数据要准：CPU 用真实时间窗口采样，不用 interval=None 的失真值。
+- 只按明确请求读取系统状态、自启项摘要和精简故障事件；不执行启动项、不读完整命令参数/事件日志。仅在用户明确请求页面理解时捕获前台窗口，不记录键盘；清理扫描限定用户临时目录并等待确认。
+- 全程容错：任何读取失败都降级，绝不让环境感知拖垮对话。
+"""
+import base64
+import datetime
+import io
+import ipaddress
+import os
+import platform
+import stat
+import time
+
+try:
+    import win32gui
+    import win32process
+    import psutil
+    _WIN = True
+except ImportError:
+    _WIN = False
+
+_cleanup_preview = None
+
+
+def _temp_candidates(min_age_days=7, limit=10000):
+    """Collect old regular files from the current user's LocalAppData Temp only."""
+    profile = os.path.realpath(os.path.expanduser("~"))
+    local_app_data = os.environ.get("LOCALAPPDATA")
+    if not local_app_data:
+        raise RuntimeError("无法确认当前用户的本地应用数据目录")
+    requested_root = os.path.abspath(os.path.join(local_app_data, "Temp"))
+    root_info = os.lstat(requested_root)
+    reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+    if os.path.islink(requested_root) or getattr(root_info, "st_file_attributes", 0) & reparse_flag:
+        raise RuntimeError("用户临时目录是链接或重解析点，已拒绝扫描")
+    root = os.path.realpath(requested_root)
+    try:
+        if os.path.commonpath((profile, root)).casefold() != profile.casefold() or root.casefold() == profile.casefold():
+            raise RuntimeError("临时目录不在当前用户目录中，已拒绝扫描")
+    except ValueError as exc:
+        raise RuntimeError("临时目录不在当前用户目录中，已拒绝扫描") from exc
+    if not os.path.isdir(root) or os.path.islink(root):
+        raise RuntimeError("当前用户临时目录不存在或不是普通目录")
+
+    cutoff = time.time() - min_age_days * 86400
+    candidates = []
+    truncated = False
+    for current, dirs, files in os.walk(root, topdown=True, followlinks=False):
+        safe_dirs = []
+        for name in dirs:
+            path = os.path.join(current, name)
+            try:
+                info = os.lstat(path)
+                if not os.path.islink(path) and not (getattr(info, "st_file_attributes", 0) & reparse_flag):
+                    safe_dirs.append(name)
+            except OSError:
+                continue
+        dirs[:] = sorted(safe_dirs, key=str.casefold)
+        files.sort(key=str.casefold)
+        for name in files:
+            path = os.path.join(current, name)
+            try:
+                info = os.lstat(path)
+                if not stat.S_ISREG(info.st_mode) or os.path.islink(path):
+                    continue
+                if getattr(info, "st_file_attributes", 0) & reparse_flag or info.st_mtime > cutoff:
+                    continue
+                candidates.append({
+                    "path": path,
+                    "size": info.st_size,
+                    "mtime_ns": info.st_mtime_ns,
+                    "device": info.st_dev,
+                    "file_id": info.st_ino,
+                })
+                if len(candidates) >= limit:
+                    truncated = True
+                    break
+            except OSError:
+                continue
+        if truncated:
+            break
+    return root, candidates, truncated
+
+
+def scan_temp_cleanup():
+    """Preview cleanup candidates without exposing paths or deleting anything."""
+    global _cleanup_preview
+    root, candidates, truncated = _temp_candidates()
+    _cleanup_preview = {
+        "root": root,
+        "files": candidates,
+        "scanned_at": time.monotonic(),
+        "truncated": truncated,
+    }
+    return {
+        "scope": "当前 Windows 用户的 LocalAppData\\Temp",
+        "age_threshold_days": 7,
+        "candidate_file_count": len(candidates),
+        "candidate_size_mb": round(sum(item["size"] for item in candidates) / (1024 ** 2), 1),
+        "scan_truncated": truncated,
+        "note": "只统计超过 7 天的普通文件；不会触碰下载、文档、系统目录、链接或目录，也没有删除任何内容。",
+    }
+
+
+def confirmed_temp_cleanup_manifest():
+    """Return a recent scan manifest; execution rechecks each file before deletion."""
+    preview = _cleanup_preview
+    if not preview or time.monotonic() - preview["scanned_at"] > 300:
+        raise RuntimeError("请先重新扫描临时文件，再请求清理")
+    if preview["truncated"]:
+        raise RuntimeError("候选文件超过安全扫描上限；本次不执行批量清理")
+    return {"root": preview["root"], "files": list(preview["files"])}
+
+
+def foreground_info():
+    """返回 (窗口标题, 进程名)。只读取公开信息，不抓屏、不记录输入。"""
+    if not _WIN:
+        return "", ""
+    title, proc_name = "", ""
+    try:
+        hwnd = win32gui.GetForegroundWindow()
+        title = win32gui.GetWindowText(hwnd) or ""
+        _, pid = win32process.GetWindowThreadProcessId(hwnd)
+        if pid:
+            try:
+                proc_name = psutil.Process(pid).name()
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                pass
+    except Exception:
+        pass
+    return title, proc_name
+
+
+def _capture_window_data_url(hwnd):
+    """Capture the foreground client's visible pixels in memory, masking our overlays."""
+    from PIL import ImageDraw, ImageGrab
+
+    client = win32gui.GetClientRect(hwnd)
+    left, top = win32gui.ClientToScreen(hwnd, (client[0], client[1]))
+    right, bottom = win32gui.ClientToScreen(hwnd, (client[2], client[3]))
+    if right <= left or bottom <= top:
+        raise RuntimeError("前台窗口没有可截图的可见区域")
+    image = ImageGrab.grab(bbox=(left, top, right, bottom), all_screens=True).convert("RGB")
+
+    overlays = []
+    own_pid = os.getpid()
+    def collect_overlay(candidate, _):
+        try:
+            if candidate != hwnd and win32gui.IsWindowVisible(candidate):
+                _, candidate_pid = win32process.GetWindowThreadProcessId(candidate)
+                if candidate_pid == own_pid:
+                    overlays.append(win32gui.GetWindowRect(candidate))
+        except Exception:
+            pass
+        return True
+    win32gui.EnumWindows(collect_overlay, None)
+    painter = ImageDraw.Draw(image)
+    for x1, y1, x2, y2 in overlays:
+        x1, y1 = max(x1, left), max(y1, top)
+        x2, y2 = min(x2, right), min(y2, bottom)
+        if x2 > x1 and y2 > y1:
+            painter.rectangle((x1 - left, y1 - top, x2 - left, y2 - top), fill=(48, 48, 52))
+
+    image.thumbnail((2048, 2048))
+    buffer = io.BytesIO()
+    image.save(buffer, format="JPEG", quality=82, optimize=True)
+    return "data:image/jpeg;base64," + base64.b64encode(buffer.getvalue()).decode("ascii")
+
+
+def active_window_text(limit=12000):
+    """Read accessible, non-editable text from the foreground app via Windows UIA."""
+    import os
+    import pythoncom
+
+    pythoncom.CoInitialize()
+    try:
+        from pywinauto import Desktop
+
+        if not _WIN:
+            raise RuntimeError("Windows UI Automation 当前不可用")
+        hwnd = win32gui.GetForegroundWindow()
+        if not hwnd or not win32gui.IsWindow(hwnd):
+            raise RuntimeError("没有可读取的前台窗口，请先让目标应用处于前台")
+        _, foreground_pid = win32process.GetWindowThreadProcessId(hwnd)
+        if foreground_pid == os.getpid():
+            raise RuntimeError("当前前台是小伴窗口，请先切换到需要分析的应用")
+        desktop = Desktop(backend="uia")
+        last_error = None
+        window = None
+        for _ in range(3):
+            try:
+                window = desktop.window(handle=hwnd).wrapper_object()
+                break
+            except Exception as exc:
+                last_error = exc
+                time.sleep(0.12)
+        if window is None:
+            raise RuntimeError("前台应用暂时拒绝 Windows UI Automation 读取，请保持目标窗口在前台后重试") from last_error
+        info = window.element_info
+        title = (window.window_text() or "").strip()[:300]
+        if not title:
+            raise RuntimeError("当前活动窗口没有可读取的标题")
+
+        readable_types = {
+            "Document", "Text", "Hyperlink", "ListItem", "TreeItem",
+            "DataItem", "TabItem", "Button", "MenuItem", "CheckBox",
+            "RadioButton", "StatusBar",
+        }
+        collected = []
+        seen = set()
+        semantic_controls = 0
+        try:
+            controls = window.descendants(depth=10)
+        except Exception:
+            # Some Electron/Chromium UIA providers fail while enumerating the tree.
+            # Keep the title and continue to the screenshot fallback below.
+            controls = []
+        for control in controls[:350]:
+            try:
+                element = control.element_info
+                control_type = element.control_type
+                if control_type not in readable_types or not element.visible:
+                    continue
+                text = element.rich_text if control_type == "Document" else element.name
+                text = " ".join((text or "").split())
+                if not text or text in seen:
+                    continue
+                seen.add(text)
+                collected.append(text)
+                if control_type in {"Document", "Text", "Hyperlink", "ListItem", "TreeItem", "DataItem"}:
+                    semantic_controls += 1
+                if sum(len(item) + 1 for item in collected) >= limit:
+                    break
+            except Exception:
+                continue
+
+        content = "\n".join(collected)[:limit]
+        result = {
+            "window_title": title,
+            "process_name": foreground_info()[1],
+            "accessible_text": content or "（UI Automation 未提供可读正文）",
+            "truncated": sum(len(item) + 1 for item in collected) > limit,
+        }
+        if len(content) < 1200 or semantic_controls < 3:
+            result["visual_note"] = "可访问正文不足，已附加前台窗口可见截图供视觉分析。"
+            try:
+                result["_vision_image_url"] = _capture_window_data_url(hwnd)
+            except Exception as exc:
+                result["visual_note"] = f"截图后备读取失败：{type(exc).__name__}；已返回当前可读取的界面文字。"
+        return result
+    finally:
+        pythoncom.CoUninitialize()
+
+
+def cpu_usage(interval=0.5):
+    """全系统 CPU 占用率（0-100 的整数）。
+
+    关键：psutil.cpu_percent(interval=None) 第一次调用返回 0.0（失真），
+    且返回的是"自上次调用以来"的值——每次对话才调一次时完全不准。
+    这里用 interval=0.5 做一次真实采样，拿到的是这 0.5 秒窗口的真实占用。
+    """
+    if not _WIN:
+        return None
+    try:
+        return int(round(psutil.cpu_percent(interval=interval)))
+    except Exception:
+        return None
+
+
+def cpu_detail(interval=0.5):
+    """返回 (总占用%, 逻辑核心数)。一次采样同时拿两个值。"""
+    if not _WIN:
+        return None, None
+    try:
+        total = int(round(psutil.cpu_percent(interval=interval)))
+        return total, psutil.cpu_count(logical=True)
+    except Exception:
+        return None, None
+
+
+def memory_usage():
+    """返回 dict：物理内存占用率、已用 GB、总量 GB。"""
+    if not _WIN:
+        return None
+    try:
+        vm = psutil.virtual_memory()
+        return {
+            "percent": int(round(vm.percent)),
+            "used_gb": round(vm.used / (1024 ** 3), 1),
+            "total_gb": round(vm.total / (1024 ** 3), 1),
+        }
+    except Exception:
+        return None
+
+
+def uptime():
+    """系统开机时长，返回 'X天Y小时' 形式。"""
+    if not _WIN:
+        return None
+    try:
+        secs = int(time.time() - psutil.boot_time())
+        days, rem = divmod(secs, 86400)
+        hours, _ = divmod(rem, 3600)
+        if days:
+            return f"{days}天{hours}小时"
+        return f"{hours}小时{rem // 60 % 60}分"
+    except Exception:
+        return None
+
+
+def disk_info():
+    """各磁盘分区占用率（只统计本地固定盘）。返回 [(盘符, 占用%, 已用GB, 总量GB)]。"""
+    if not _WIN:
+        return []
+    out = []
+    try:
+        for part in psutil.disk_partitions():
+            if "fixed" not in part.opts.lower():
+                continue
+            try:
+                u = psutil.disk_usage(part.mountpoint)
+                out.append((
+                    part.device.rstrip("\\"),
+                    int(round(u.percent)),
+                    round(u.used / (1024 ** 3), 1),
+                    round(u.total / (1024 ** 3), 1),
+                ))
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return out
+
+
+def process_count():
+    """当前运行的进程总数。"""
+    if not _WIN:
+        return None
+    try:
+        return len(psutil.pids())
+    except Exception:
+        return None
+
+
+def top_processes(n=5, interval=0.3):
+    """CPU 占用最高的 n 个进程，返回 [(名字, CPU%)]。
+    用短窗口采样，避免体检时卡顿太久。
+    """
+    if not _WIN:
+        return []
+    try:
+        procs = list(psutil.process_iter(["pid", "name"]))
+        for p in procs:
+            try:
+                p.cpu_percent(interval=None)  # 建立采样基线
+            except Exception:
+                pass
+        import time
+        time.sleep(interval)
+        scored = []
+        for p in procs:
+            try:
+                name = p.info["name"] or ""
+                # 排除系统空闲进程和自身——它们不代表真实负载
+                if name.lower() in ("system idle process", "idle"):
+                    continue
+                cpu = p.cpu_percent(interval=None)
+                if cpu and cpu > 0:
+                    scored.append((name, round(cpu, 1)))
+            except Exception:
+                continue
+        scored.sort(key=lambda x: x[1], reverse=True)
+        return scored[:n]
+    except Exception:
+        return []
+
+
+def startup_count():
+    """Count common Run/RunOnce values and Startup-folder items without reading commands."""
+    if not _WIN:
+        return None
+    try:
+        import winreg
+        count = 0
+        for root in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+            for sub in (
+                r"Software\Microsoft\Windows\CurrentVersion\Run",
+                r"Software\Microsoft\Windows\CurrentVersion\RunOnce",
+            ):
+                try:
+                    with winreg.OpenKey(root, sub) as k:
+                        count += winreg.QueryInfoKey(k)[1]
+                except Exception:
+                    continue
+        for folder in (
+            os.path.join(os.environ.get("APPDATA", ""), r"Microsoft\Windows\Start Menu\Programs\Startup"),
+            os.path.join(os.environ.get("PROGRAMDATA", ""), r"Microsoft\Windows\Start Menu\Programs\Startup"),
+        ):
+            try:
+                count += sum(1 for _ in os.scandir(folder))
+            except OSError:
+                continue
+        return count
+    except Exception:
+        return None
+
+
+def startup_entries(limit=100):
+    """Read startup registrations without executing or changing them."""
+    if not _WIN:
+        return []
+    import re
+    import winreg
+
+    entries = []
+
+    def add(name, command, source):
+        command = str(command or "").strip()
+        match = re.match(r'^"([^"]+)"|^(\S+)', command)
+        executable = (match.group(1) or match.group(2)) if match else ""
+        executable = os.path.basename(os.path.expandvars(executable).strip('"'))
+        entries.append({"name": str(name)[:160], "source": source, "executable": executable[:160]})
+
+    for root, root_name in ((winreg.HKEY_CURRENT_USER, "当前用户"), (winreg.HKEY_LOCAL_MACHINE, "本机")):
+        for subkey, kind in (
+            (r"Software\Microsoft\Windows\CurrentVersion\Run", "Run"),
+            (r"Software\Microsoft\Windows\CurrentVersion\RunOnce", "RunOnce"),
+        ):
+            try:
+                with winreg.OpenKey(root, subkey, 0, winreg.KEY_READ) as key:
+                    index = 0
+                    while len(entries) < limit:
+                        try:
+                            name, command, _value_type = winreg.EnumValue(key, index)
+                        except OSError:
+                            break
+                        index += 1
+                        add(name, command, f"注册表·{root_name}·{kind}")
+            except OSError:
+                continue
+
+    startup_dirs = (
+        (os.path.join(os.environ.get("APPDATA", ""), r"Microsoft\Windows\Start Menu\Programs\Startup"), "启动文件夹·当前用户"),
+        (os.path.join(os.environ.get("PROGRAMDATA", ""), r"Microsoft\Windows\Start Menu\Programs\Startup"), "启动文件夹·所有用户"),
+    )
+    for folder, source in startup_dirs:
+        if not folder or not os.path.isdir(folder):
+            continue
+        try:
+            for name in os.listdir(folder):
+                if len(entries) >= limit:
+                    break
+                entries.append({"name": name[:160], "source": source, "executable": "（快捷方式/文件）"})
+        except OSError:
+            continue
+    return entries[:limit]
+
+
+def network_status():
+    """Return active adapters, cumulative traffic and a short-window rate sample."""
+    if not _WIN:
+        return None
+    try:
+        before = psutil.net_io_counters(pernic=True) or {}
+        sample_seconds = 0.5
+        time.sleep(sample_seconds)
+        after = psutil.net_io_counters(pernic=True) or {}
+        sent = received = sent_delta = received_delta = 0
+        active = []
+        stats_by_name = psutil.net_if_stats()
+        for name, addrs in psutil.net_if_addrs().items():
+            stats = stats_by_name.get(name)
+            if not stats or not stats.isup:
+                continue
+            has_routable_address = False
+            for address in addrs:
+                try:
+                    parsed = ipaddress.ip_address(address.address.split("%")[0])
+                except ValueError:
+                    continue
+                if not parsed.is_loopback and not parsed.is_link_local and not parsed.is_unspecified:
+                    has_routable_address = True
+                    break
+            if not has_routable_address:
+                continue
+            active.append(name)
+            old, new = before.get(name), after.get(name)
+            if old is None or new is None:
+                continue
+            sent += new.bytes_sent
+            received += new.bytes_recv
+            sent_delta += max(0, new.bytes_sent - old.bytes_sent)
+            received_delta += max(0, new.bytes_recv - old.bytes_recv)
+        return {
+            "active_nics": active[:5],
+            "up_mb": round(sent / (1024 ** 2), 1),
+            "down_mb": round(received / (1024 ** 2), 1),
+            "upload_kb_per_s": round(sent_delta / sample_seconds / 1024, 1),
+            "download_kb_per_s": round(received_delta / sample_seconds / 1024, 1),
+            "sample_seconds": sample_seconds,
+        }
+    except Exception:
+        return None
+
+
+def recent_fault_events(hours=168, limit=15):
+    """Read a small, privacy-minimized set of recent crash/power events."""
+    if not _WIN:
+        return {"events": [], "unavailable": True}
+    try:
+        import win32evtlog
+    except ImportError:
+        return {"events": [], "unavailable": True, "reason": "Windows Event Log API unavailable"}
+
+    cutoff = time.time() - hours * 3600
+    results = []
+    logs_read = []
+    logs_unavailable = []
+    log_specs = {
+        "Application": {1000, 1002},  # Application Error / Application Hang
+        "System": {41, 6008, 1001},  # unexpected power loss / shutdown / bugcheck
+    }
+    flags = win32evtlog.EVENTLOG_BACKWARDS_READ | win32evtlog.EVENTLOG_SEQUENTIAL_READ
+    for log_name, event_ids in log_specs.items():
+        try:
+            handle = win32evtlog.OpenEventLog(None, log_name)
+        except Exception as exc:
+            logs_unavailable.append({"log": log_name, "error_type": type(exc).__name__})
+            continue
+        logs_read.append(log_name)
+        try:
+            scanned = 0
+            log_results = 0
+            while scanned < 5000 and log_results < limit:
+                records = win32evtlog.ReadEventLog(handle, flags, 0)
+                if not records:
+                    break
+                stop_log = False
+                for event in records:
+                    scanned += 1
+                    try:
+                        event_time = event.TimeGenerated.timestamp()
+                    except Exception:
+                        continue
+                    if event_time < cutoff:
+                        stop_log = True
+                        break
+                    event_id = event.EventID & 0xFFFF
+                    if event_id not in event_ids:
+                        continue
+                    item = {
+                        "log": log_name,
+                        "source": str(event.SourceName)[:100],
+                        "event_id": event_id,
+                        "time": event.TimeGenerated.strftime("%Y-%m-%d %H:%M:%S"),
+                    }
+                    inserts = list(event.StringInserts or [])
+                    if log_name == "Application" and inserts:
+                        item["application"] = os.path.basename(str(inserts[0]).strip())[:160]
+                        if event_id == 1000 and len(inserts) > 6:
+                            item["fault_module"] = os.path.basename(str(inserts[3]).strip())[:160]
+                            item["exception_code"] = str(inserts[6])[:32]
+                    results.append(item)
+                    log_results += 1
+                    if log_results >= limit:
+                        break
+                if stop_log:
+                    break
+        except Exception as exc:
+            logs_unavailable.append({"log": log_name, "error_type": type(exc).__name__})
+            continue
+        finally:
+            try:
+                win32evtlog.CloseEventLog(handle)
+            except Exception:
+                pass
+    results.sort(key=lambda item: item["time"], reverse=True)
+    return {
+        "lookback_hours": hours,
+        "events": results[:limit],
+        "logs_read": logs_read,
+        "logs_unavailable": logs_unavailable,
+        "note": "仅读取最近的应用崩溃/无响应与系统意外关机事件；不读取事件全文、用户路径或其他日志内容。",
+    }
+
+
+def card_snapshot(interval=0.5, with_top=False):
+    """一次采齐卡片面板常显数据，返回 dict。
+
+    关键：CPU 采样只做一次，所有卡片共用，避免多卡片重复采样卡顿。
+    with_top=True 才跑全量进程采样（慢，只在"系统体检"卡片点击时用）。
+    """
+    cpu, cores = cpu_detail(interval)
+    mem = memory_usage()
+    data = {
+        "cpu": cpu,
+        "cores": cores,
+        "mem": mem,
+        "disks": disk_info(),
+        "processes": process_count(),
+        "startup": startup_count(),
+        "network": network_status(),
+        "uptime": uptime(),
+    }
+    if with_top:
+        data["top"] = top_processes(5, interval=0.25)
+    return data
+
+
+def snapshot(cpu_interval=0.5):
+    """生成一段精准、可拼进对话上下文的环境快照文本。
+
+    cpu_interval 可调小以降低常驻轮询的耗电；默认 0.5 秒适合按需调用。
+    """
+    now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+    title, proc_name = foreground_info()
+    cpu, cores = cpu_detail(cpu_interval)
+    mem = memory_usage()
+    up = uptime()
+
+    lines = [
+        f"当前时间：{now}",
+        f"操作系统：{platform.system()} {platform.release()}",
+    ]
+    # 前台窗口：进程名 + 标题，让 AI 明确知道用户在用什么
+    if proc_name and title:
+        lines.append(f"用户当前程序：{proc_name}（窗口：{title}）")
+    elif proc_name:
+        lines.append(f"用户当前程序：{proc_name}")
+    elif title:
+        lines.append(f"用户当前窗口：{title}")
+
+    # CPU：真实采样值 + 核心数
+    if cpu is not None:
+        core_txt = f"，{cores} 逻辑核" if cores else ""
+        lines.append(f"CPU 占用：{cpu}%{core_txt}")
+
+    # 内存：占用率 + 已用/总量
+    if mem:
+        lines.append(
+            f"内存占用：{mem['percent']}%（已用 {mem['used_gb']} / {mem['total_gb']} GB）"
+        )
+
+    # 开机时长
+    if up:
+        lines.append(f"开机已运行：{up}")
+
+    return "\n".join(lines)

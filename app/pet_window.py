@@ -1,0 +1,365 @@
+"""桌宠窗口：透明无边框、置顶、可拖动、可点击、可拖放文件、全局热键唤起。
+
+这是"深度融合 Windows"的主界面：
+- 无边框透明，趴在桌面上，不占任务栏
+- 鼠标拖动移动位置
+- 单击弹出功能菜单，双击打开对话
+- 拖文件到身上 → 交给 AI 分析
+- Ctrl+Alt+Q 全局唤起对话
+"""
+import os
+import ctypes
+from ctypes import wintypes
+
+from PySide6.QtCore import Qt, QTimer, Signal, QSettings
+from PySide6.QtGui import QCursor, QPainter
+from PySide6.QtWidgets import QWidget, QMenu, QApplication
+
+from . import hotkey, environment
+from .pet_sprite import draw, supports_animation
+
+# nativeEvent 需要的 MSG 结构
+class MSG(ctypes.Structure):
+    _fields_ = [
+        ("hwnd", wintypes.HWND),
+        ("message", wintypes.UINT),
+        ("wParam", wintypes.WPARAM),
+        ("lParam", wintypes.LPARAM),
+        ("time", wintypes.DWORD),
+        ("pt_x", wintypes.LONG),
+        ("pt_y", wintypes.LONG),
+    ]
+
+
+class PetWindow(QWidget):
+    chat_requested = Signal(str)
+    region_requested = Signal()
+    region_ocr_requested = Signal()
+    panel_requested = Signal(int, int)  # 单击：请求弹出卡片面板，带屏幕坐标
+    hotkey_pressed = Signal()
+    selection_hotkey_pressed = Signal()
+    memory_requested = Signal()
+    audit_requested = Signal()
+    tasks_requested = Signal()
+    settings_requested = Signal()
+    undo_requested = Signal()
+    projects_requested = Signal()
+    file_dropped = Signal(list)
+    quit_requested = Signal()
+    moved = Signal()
+
+    def __init__(self, config):
+        super().__init__()
+        self.config = config
+        pet_cfg = config.get("pet", {})
+        self.settings = QSettings("AI Desktop Pet", "Xiaoban")
+        self.pet_size = int(self.settings.value("pet/size", pet_cfg.get("size", 136)))
+        self.pet_size = max(104, min(208, self.pet_size))
+        self.opacity = float(pet_cfg.get("opacity", 0.92))
+        self.always_on_top = bool(pet_cfg.get("always_on_top", True))
+        self.pet_name = pet_cfg.get("current", "xuegao")
+        self.state = "idle"
+        self._happy_until = 0
+        self._wave_until = 0
+        self._last_active = 0
+        self._has_wave = supports_animation(self.pet_name, "wave")
+        self._has_sleep = supports_animation(self.pet_name, "sleep")
+        self.blink = False
+        self.t = 0
+        self._drag_pos = None
+        self._press_pos = None
+        self._click_timer = QTimer(self)
+        self._click_timer.setSingleShot(True)
+        self._click_timer.setInterval(QApplication.doubleClickInterval())
+        self._click_timer.timeout.connect(self._on_click)
+
+        self.setWindowTitle("AI Desktop Pet")
+        flags = Qt.FramelessWindowHint | Qt.Tool
+        if self.always_on_top:
+            flags |= Qt.WindowStaysOnTopHint
+        self.setWindowFlags(flags)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setWindowOpacity(self.opacity)
+        self.setFixedSize(self.pet_size, self.pet_size)
+        self.setAcceptDrops(True)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+        # 恢复上次位置；位置无效或首次运行时放在鼠标所在屏幕的右下角。
+        start = self.settings.value("pet/pos")
+        placed = False
+        try:
+            if start is not None and any(
+                screen.availableGeometry().contains(start) for screen in QApplication.screens()
+            ):
+                self.move(start)
+                placed = True
+        except Exception:
+            placed = False
+        if not placed:
+            screen = QApplication.screenAt(QCursor.pos()) or QApplication.primaryScreen()
+            bounds = screen.availableGeometry()
+            self.move(
+                bounds.right() - self.pet_size - 40,
+                bounds.bottom() - self.pet_size - 60,
+            )
+
+        self.setMouseTracking(True)
+
+        # 动画定时器：呼吸、眨眼和交互姿态
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self._tick)
+        self.timer.start(40)
+
+        # 注册全局热键
+        hk = config.get("system", {}).get("hotkey", "ctrl+alt+q")
+        ok, msg = hotkey.register(self.winId(), hk)
+        self.hotkey_str = hk
+        self.hotkey_ok = ok
+        self.hotkey_info = msg
+
+        selection_preferred = str(config.get("system", {}).get(
+            "selection_hotkey", "ctrl+alt+space"
+        ) or "ctrl+alt+space").strip()
+        selection_hk, selection_ok, selection_msg = hotkey.register_with_fallback(
+            self.winId(),
+            selection_preferred,
+            "ctrl+alt+s",
+            hotkey.SELECTION_HOTKEY_ID,
+        )
+        self.selection_hotkey_preferred = selection_preferred
+        self.selection_hotkey_str = selection_hk
+        self.selection_hotkey_ok = selection_ok
+        self.selection_hotkey_info = selection_msg
+        self.selection_hotkey_fallback = bool(
+            selection_ok and selection_hk.lower() != selection_preferred.lower()
+        )
+
+    # ---------- 绘制 ----------
+    def _tick(self):
+        self.t += 1
+        # 每约 4 秒眨一次眼，持续 4 帧（仅 SVG 使用；GIF 自己眨眼）
+        phase = self.t % 100
+        self.blink = 96 <= phase <= 100
+        if self.state == "happy" and self.t >= self._happy_until:
+            self.state = "hover" if self.underMouse() else "idle"
+        elif self.state == "wave" and self.t >= self._wave_until:
+            self.state = "hover" if self.underMouse() else "idle"
+        elif (self.state == "idle" and self._has_sleep
+              and self.t - self._last_active >= 25 * 60 * 5):
+            self.state = "sleep"
+        self.update()
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        draw(p, self.pet_size, self.state, self.blink, self.t, self.pet_name)
+        p.end()
+
+    # ---------- 拖动 / 点击 ----------
+    def mousePressEvent(self, event):
+        self._last_active = self.t
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._drag_pos = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+            self._press_pos = event.globalPosition().toPoint()
+            self.state = "pressed"
+            self.update()
+            event.accept()
+
+    def mouseMoveEvent(self, event):
+        self._last_active = self.t
+        if self.state == "sleep":
+            self._wake_pet()
+        if self._drag_pos is not None and event.buttons() & Qt.MouseButton.LeftButton:
+            self.move(event.globalPosition().toPoint() - self._drag_pos)
+
+    def mouseReleaseEvent(self, event):
+        self._last_active = self.t
+        if event.button() == Qt.MouseButton.LeftButton and self._press_pos is not None:
+            moved = (event.globalPosition().toPoint() - self._press_pos).manhattanLength()
+            if moved < 5:
+                self._click_timer.start()
+            elif self.state == "pressed":
+                self.state = "idle"
+        self._drag_pos = None
+        self._press_pos = None
+        self._save_pos()
+
+    def moveEvent(self, event):
+        super().moveEvent(event)
+        self.moved.emit()
+
+    def enterEvent(self, event):
+        super().enterEvent(event)
+        self._last_active = self.t
+        if self.state in ("idle", "sleep"):
+            if self._has_wave:
+                self.state = "wave"
+                self._wave_until = self.t + 75
+            else:
+                self.state = "hover"
+
+    def leaveEvent(self, event):
+        super().leaveEvent(event)
+        if self.state in ("hover", "pressed", "wave", "sleep") and self._drag_pos is None:
+            self.state = "idle"
+
+    def mouseDoubleClickEvent(self, event):
+        self._last_active = self.t
+        self._click_timer.stop()
+        self._set_happy()
+        self.chat_requested.emit("")
+        event.accept()
+
+    def wheelEvent(self, event):
+        self._last_active = self.t
+        delta = event.angleDelta().y()
+        if not delta:
+            event.ignore()
+            return
+        old_size = self.pet_size
+        self.pet_size = max(104, min(208, old_size + (8 if delta > 0 else -8)))
+        if self.pet_size != old_size:
+            center = self.frameGeometry().center()
+            self.setFixedSize(self.pet_size, self.pet_size)
+            self.move(center.x() - self.pet_size // 2, center.y() - self.pet_size // 2)
+            self.settings.setValue("pet/size", self.pet_size)
+            self._save_pos()
+            self.moved.emit()
+        event.accept()
+
+    def contextMenuEvent(self, event):
+        self._last_active = self.t
+        self._show_menu(event.globalPos())
+
+    def _on_click(self):
+        # 单击 = 弹出卡片面板（电脑管家入口）
+        self._last_active = self.t
+        self._set_happy()
+        pos = self.mapToGlobal(self.rect().center())
+        self.panel_requested.emit(pos.x(), pos.y())
+
+    def _show_menu(self, pos):
+        menu = QMenu(self)
+        menu.addAction("🖥️  电脑管家面板", lambda: self.panel_requested.emit(
+            self.mapToGlobal(self.rect().center()).x(),
+            self.mapToGlobal(self.rect().center()).y(),
+        ))
+        menu.addAction("💬  AI 对话", lambda: self.chat_requested.emit(""))
+        menu.addAction("📷  截屏问答", self.region_requested.emit)
+        menu.addAction("🔎  截屏 OCR（本地）", self.region_ocr_requested.emit)
+        menu.addAction("🐾  摸摸雪糕", self._play_happy)
+        menu.addSeparator()
+        menu.addAction("🧠  记忆", self.memory_requested.emit)
+        menu.addAction("📁  项目", self.projects_requested.emit)
+        menu.addAction("📋  操作审计", self.audit_requested.emit)
+        menu.addAction("🗂️  任务记录", self.tasks_requested.emit)
+        menu.addAction("⚙️  设置", self.settings_requested.emit)
+        menu.addAction("↩️  撤销上次操作", self.undo_requested.emit)
+        menu.addSeparator()
+        menu.addAction("❌  退出", self.quit_requested.emit)
+        menu.exec(pos)
+
+    def _save_pos(self):
+        try:
+            self.settings.setValue("pet/pos", self.pos())
+        except Exception:
+            pass
+
+    def apply_appearance(self, size=None, opacity=None, always_on_top=None):
+        """Apply settings changes while the pet is running."""
+        if size is not None:
+            size = max(104, min(208, int(size)))
+            if size != self.pet_size:
+                center = self.frameGeometry().center()
+                self.pet_size = size
+                self.setFixedSize(size, size)
+                self.move(center.x() - size // 2, center.y() - size // 2)
+                self.settings.setValue("pet/size", size)
+                self._save_pos()
+                self.moved.emit()
+        if opacity is not None:
+            self.opacity = max(0.3, min(1.0, float(opacity)))
+            self.setWindowOpacity(self.opacity)
+        self.update()
+        if always_on_top is not None and bool(always_on_top) != self.always_on_top:
+            was_visible = self.isVisible()
+            self.always_on_top = bool(always_on_top)
+            self.setWindowFlag(Qt.WindowStaysOnTopHint, self.always_on_top)
+            if was_visible:
+                self.show()
+
+    def move_to_corner(self):
+        """Move the pet to the bottom-right of the screen under the cursor."""
+        screen = QApplication.screenAt(QCursor.pos()) or QApplication.primaryScreen()
+        if screen is None:
+            return
+        bounds = screen.availableGeometry()
+        self.move(
+            bounds.right() - self.pet_size - 40,
+            bounds.bottom() - self.pet_size - 60,
+        )
+        self._save_pos()
+        self.moved.emit()
+
+    def apply_hotkey(self, hotkey_str):
+        """Try a new global hotkey; restore the old one if registration fails."""
+        hotkey_str = str(hotkey_str or "").strip()
+        if not hotkey_str:
+            return False, "热键不能为空"
+        old = getattr(self, "hotkey_str", "")
+        ok, msg = hotkey.register(self.winId(), hotkey_str)
+        if ok:
+            self.hotkey_str = hotkey_str
+            self.hotkey_ok = True
+            self.hotkey_info = msg
+            return True, msg
+        if old:
+            hotkey.register(self.winId(), old)
+        return False, msg
+
+    def _play_happy(self):
+        self._set_happy()
+
+    def _set_happy(self):
+        self._last_active = self.t
+        self.state = "happy"
+        self._happy_until = self.t + 65
+        self.update()
+
+    def _wake_pet(self):
+        """Wake from sleep and, when available, play the greeting wave."""
+        self._last_active = self.t
+        if self._has_wave:
+            self.state = "wave"
+            self._wave_until = self.t + 75
+        else:
+            self.state = "hover" if self.underMouse() else "idle"
+
+    # ---------- 拖放文件 ----------
+    def dragEnterEvent(self, event):
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+
+    def dropEvent(self, event):
+        paths = [u.toLocalFile() for u in event.mimeData().urls() if u.toLocalFile()]
+        if paths:
+            self._last_active = self.t
+            self._set_happy()
+            self.file_dropped.emit(paths)
+
+    # ---------- 全局热键 ----------
+    def nativeEvent(self, eventType, message):
+        if hotkey.is_windows_native_event(eventType) and ctypes.sizeof(MSG) >= 24:
+            msg = MSG.from_address(int(message))
+            if hotkey.is_hotkey_message(msg, hotkey.HOTKEY_ID):
+                self.hotkey_pressed.emit()
+                return True, 0
+            if hotkey.is_hotkey_message(msg, hotkey.SELECTION_HOTKEY_ID):
+                self.selection_hotkey_pressed.emit()
+                return True, 0
+        return super().nativeEvent(eventType, message)
+
+    def closeEvent(self, event):
+        self._save_pos()
+        hotkey.unregister(self.winId(), hotkey.HOTKEY_ID)
+        hotkey.unregister(self.winId(), hotkey.SELECTION_HOTKEY_ID)
+        super().closeEvent(event)

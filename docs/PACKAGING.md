@@ -1,0 +1,59 @@
+# Windows 打包与首启
+
+## 构建
+
+要求：Windows 10/11 x64、Python 3.12，先安装 `requirements-build.txt`（包含运行依赖和 PyInstaller）。
+
+```powershell
+cd D:\AI-Desktop-Pet
+.\build.ps1
+```
+
+等价的底层命令：
+
+```powershell
+python -m PyInstaller --noconfirm --clean packaging\AI-Desktop-Pet.spec
+```
+
+产物：
+
+- `dist\AI-Desktop-Pet\AI-Desktop-Pet.exe`
+- `dist\AI-Desktop-Pet\_internal\`（PySide6、pywin32、PyMuPDF、sherpa-onnx、`pets/`、`models/`）
+- `dist\AI-Desktop-Pet-0.2.0-win64.zip`（由 `build.ps1` 生成）
+
+本次实测：onedir，445 个文件，约 306.7 MB；裁剪掉未使用的 torch/pandas/scipy/numba 等后从 1.4 GB 降下来。启动入口是窗口程序，不弹控制台。zip 约 129.2 MB，SHA256 以实际分发文件为准。
+
+## 运行布局
+
+打包后：
+
+| 内容 | 位置 |
+| --- | --- |
+| 程序与只读资源 | `dist\AI-Desktop-Pet\` 及 `_internal\` |
+| `config.json` | exe 同目录；首次启动从 `_internal\config.example.json` 生成 |
+| API Key | `%LOCALAPPDATA%\AI-Desktop-Pet\key.dat`，Windows DPAPI 加密 |
+| 记忆/任务/审计 | `%LOCALAPPDATA%\AI-Desktop-Pet\memory.db` |
+| 文件索引 | `%LOCALAPPDATA%\AI-Desktop-Pet\files.db` |
+| Edge 浏览器配置 | `%LOCALAPPDATA%\AI-Desktop-Pet\edge-profile` |
+
+`config.json` 不写明文 Key；配置保存时会清空 `ai.api_key`。打包目录需要可写，否则首启无法生成配置；程序不会自动提升管理员权限。
+
+## 首启向导
+
+只有本次启动新建了 `config.json` 才显示「第一次见面 · 小伴」：
+
+- 说明本地能力、独立权限和高风险确认边界；
+- 可填写 DeepSeek API Key，保存走 DPAPI；也可以留空，先使用本地功能；
+- 不自动打开应用、不写文件、不请求模型；
+- 窗口按主屏可用区域居中，避免落到屏幕外；「稍后设置」可跳过。
+
+配置 schema 当前为 2。`config.load()` 会把旧配置合并到默认结构并补 `schema_version`，未知字段保留；设置页保存时落盘。旧 `tasks` / `task_actions` 会补 `resume_choice` / `plan_step`，已用真实 `memory.db` 副本验证（见 `BASELINE.md`）。
+
+## 已知限制
+
+- 没有安装器、卸载器、代码签名或自动更新；zip 解压即用，SmartScreen 可能提示未知发布者。
+- 首启向导已真实启动并截图检查；按钮逻辑由 Qt offscreen 单测覆盖，尚未做真实鼠标点击验收。
+- 浏览器依赖本机 Edge；不打包 Chromium。端口 9223 被占用会明确报错，不接管日常 Edge。
+- 本地 OCR 依赖 Windows 语言包；tesseract 是可选回退，不随包附带。
+- 50 条真实任务评测已逐条尝试（1-10 为基线，11-50 于 2026-11-23 晚执行）；当前合并统计 36 PASS / 8 PARTIAL / 1 FAIL / 5 BLOCKED，尚未达到 50/50。另有 21 条安全回归自动化和 275 项自动化测试，详见 `EVALUATION.md` 与 `BASELINE.md`。
+- 未做安装包签名、杀毒误报、低配机启动耗时和副屏窗口位置的系统验收。

@@ -1,0 +1,60 @@
+# ===== 敏感数据（绝不上传）=====
+# 本地配置含个人信息（邮箱/用户名/自定义热键/路径）
+config.json
+# DPAPI 加密的 API Key（虽然加密，也不进仓库）
+key.dat
+*.key
+# 声纹属于生物特征，绝对不上传
+voiceprint.json
+*voiceprint*.json
+# 运行时数据库（含对话记忆、文件索引、任务记录）
+*.db
+*.db-shm
+*.db-wal
+# 崩溃日志（可能含本机路径/错误堆栈）
+crash.log
+*.log
+
+# ===== 运行时/用户数据目录 =====
+edge-profile/
+incoming/
+pages/
+output/
+cdp_edge_profile/
+temp/
+
+# ===== 构建产物（体积大、可重建）=====
+dist/
+build/
+*.spec.bak
+*.zip
+*.exe
+
+# ===== 备份目录（可能含旧版 config/key）=====
+.backup*/
+*_bak/
+*.bak
+*.bak-*
+*-bak-*/
+.bak-*/
+*.py.bak
+
+# ===== Python 缓存 =====
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.coverage
+
+# ===== 虚拟环境 =====
+.venv/
+venv/
+env/
+
+# ===== 编辑器/系统 =====
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db

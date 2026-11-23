@@ -1,0 +1,291 @@
+import json
+import os
+import tempfile
+import unittest
+from unittest.mock import patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtWidgets import QApplication, QDialog
+from PySide6.QtCore import QTime
+
+from app import autostart, config as cfg
+from app.settings_panel import SettingsPanel, parse_web_domains
+
+
+class _Pet:
+    pet_size = 136
+    opacity = 0.92
+    always_on_top = True
+    hotkey_ok = True
+
+    def apply_hotkey(self, value):
+        self.hotkey = value
+        return True, "已注册"
+
+    def apply_appearance(self, **kwargs):
+        self.appearance = kwargs
+
+
+class _Chat:
+    def __init__(self):
+        self.audit_events = []
+
+    def apply_config(self, value):
+        self.config = value
+
+    def log_audit_event(self, action, detail="", approved=False, result=""):
+        self.audit_events.append((action, detail, approved, result))
+        return True
+
+
+class _Voice:
+    def set_enabled(self, value):
+        self.enabled = value
+
+    def set_always_on_top(self, value):
+        self.always_on_top = bool(value)
+
+
+class _Watcher:
+    def __init__(self):
+        self.enabled = True
+
+    def set_enabled(self, value):
+        self.enabled = bool(value)
+
+
+class SettingsPanelTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+        cls.app.setQuitOnLastWindowClosed(False)
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.old_paths = (cfg.CONFIG_PATH, cfg.APP_DATA_DIR, cfg.KEY_FILE, cfg.MEMORY_DB)
+        cfg.CONFIG_PATH = os.path.join(self.tmp.name, "config.json")
+        cfg.APP_DATA_DIR = self.tmp.name
+        cfg.KEY_FILE = os.path.join(self.tmp.name, "key.dat")
+        cfg.MEMORY_DB = os.path.join(self.tmp.name, "memory.db")
+        self.pet = _Pet()
+        self.chat = _Chat()
+        self.voice = _Voice()
+        self.watcher = _Watcher()
+        # Registry state is covered separately; keep this test independent of
+        # whatever is currently installed on the developer's machine.
+        with patch("app.settings_panel.explorer_menu.is_enabled", return_value=False):
+            self.panel = SettingsPanel(
+                self.pet, self.chat, self.voice, fullscreen_watcher=self.watcher
+            )
+
+    def tearDown(self):
+        self.panel.deleteLater()
+        self.app.processEvents()
+        cfg.CONFIG_PATH, cfg.APP_DATA_DIR, cfg.KEY_FILE, cfg.MEMORY_DB = self.old_paths
+        self.tmp.cleanup()
+
+    def test_loads_current_values(self):
+        self.assertEqual(self.panel.tabs.count(), 6)
+        self.assertEqual(self.panel.model_combo.currentText(), "deepseek-chat")
+        self.assertEqual(self.panel.size_spin.value(), 136)
+        self.assertTrue(self.panel.stream_check.isChecked())
+        self.assertEqual(self.panel.proxy_edit.text(), "")
+        self.assertEqual(self.panel.hotkey_edit.text(), "ctrl+alt+q")
+        self.assertTrue(self.panel.auto_hide_fullscreen_check.isChecked())
+
+    def test_save_applies_and_never_writes_api_key(self):
+        self.panel.opacity_spin.setValue(0.88)
+        self.panel.size_spin.setValue(144)
+        self.panel.always_on_top_check.setChecked(False)
+        self.panel.voice_check.setChecked(True)
+        self.panel.env_check.setChecked(False)
+        self.panel.proxy_edit.setText("system")
+        self.panel.auto_hide_fullscreen_check.setChecked(False)
+        self.panel.currency_combo.setCurrentText("CNY")
+        self.panel.price_hit_spin.setValue(0.02)
+        self.panel.price_miss_spin.setValue(1.0)
+        self.panel.price_output_spin.setValue(4.0)
+        self.panel.request_budget_spin.setValue(0.1)
+        self.panel.session_budget_spin.setValue(2.0)
+        # Do not touch the real registry from a unit test.
+        self.panel.autostart_check.setChecked(autostart.is_enabled())
+        with patch("app.settings_panel.explorer_menu.is_enabled", return_value=False):
+            self.panel._save()
+
+        self.assertEqual(self.panel.result(), QDialog.DialogCode.Accepted)
+        self.assertEqual(self.pet.appearance["size"], 144)
+        self.assertAlmostEqual(self.pet.appearance["opacity"], 0.88, places=2)
+        self.assertFalse(self.pet.appearance["always_on_top"])
+        self.assertTrue(self.voice.enabled)
+        self.assertFalse(self.voice.always_on_top)
+        self.assertEqual(self.chat.config["pet"]["size"], 144)
+        self.assertFalse(
+            any(event[0] == "permission_change" for event in self.chat.audit_events)
+        )
+
+        with open(cfg.CONFIG_PATH, "r", encoding="utf-8") as f:
+            saved = json.load(f)
+        self.assertEqual(saved["ai"]["api_key"], "")
+        self.assertEqual(saved["pet"]["size"], 144)
+        self.assertAlmostEqual(saved["pet"]["opacity"], 0.88, places=2)
+        self.assertFalse(saved["pet"]["always_on_top"])
+        self.assertTrue(saved["system"]["enable_voice_input"])
+        self.assertEqual(saved["system"]["tts_voice"], "tide")
+        self.assertFalse(saved["system"]["enable_env_awareness"])
+        self.assertEqual(saved["ai"]["proxy"], "system")
+        self.assertEqual(saved["ai"]["pricing"]["currency"], "CNY")
+        self.assertAlmostEqual(saved["ai"]["pricing"]["input_cache_miss"], 1.0)
+        self.assertAlmostEqual(saved["ai"]["request_budget"], 0.1)
+        self.assertIn("stream", saved["ai"])
+        self.assertFalse(saved["system"]["auto_hide_fullscreen"])
+        self.assertFalse(saved["system"]["explorer_context_menu"])
+        self.assertFalse(self.watcher.enabled)
+
+    def test_reminder_settings_save_and_control_enabled_state(self):
+        self.panel.reminders_check.setChecked(True)
+        self.panel.battery_threshold_spin.setValue(25)
+        self.panel.disk_reminder_check.setChecked(False)
+        self.panel.disk_threshold_spin.setValue(20)
+        self.panel.reminder_cooldown_spin.setValue(45)
+        self.assertFalse(self.panel.disk_threshold_spin.isEnabled())
+        with patch("app.settings_panel.explorer_menu.is_enabled", return_value=False):
+            self.panel._save()
+        with open(cfg.CONFIG_PATH, "r", encoding="utf-8") as f:
+            saved = json.load(f)
+        self.assertTrue(saved["reminders"]["enabled"])
+        self.assertEqual(saved["reminders"]["battery_threshold"], 25)
+        self.assertFalse(saved["reminders"]["disk_enabled"])
+        self.assertEqual(saved["reminders"]["disk_threshold_gb"], 20)
+        self.assertEqual(saved["reminders"]["cooldown_minutes"], 45)
+
+    def test_explorer_toggle_registers_and_saves(self):
+        with patch("app.settings_panel.explorer_menu.is_enabled", return_value=False):
+            with patch(
+                "app.settings_panel.explorer_menu.enable", return_value=(True, "ok")
+            ) as enable:
+                self.panel.explorer_check.setChecked(True)
+                self.panel._save()
+        enable.assert_called_once()
+        with open(cfg.CONFIG_PATH, "r", encoding="utf-8") as f:
+            saved = json.load(f)
+        self.assertTrue(saved["system"]["explorer_context_menu"])
+
+    def test_permissions_load_and_save(self):
+        self.assertEqual(self.panel.tabs.count(), 6)
+        self.assertTrue(self.panel.app_checks["notepad"].isChecked())
+        self.assertTrue(self.panel.app_checks["calculator"].isChecked())
+        self.assertTrue(self.panel.allow_open_file_check.isChecked())
+        # 浏览器权限默认必须关闭（安全基线），旧版判据断言的是缺省开启
+        self.assertFalse(self.panel.allow_browser_check.isChecked())
+        self.assertTrue(self.panel.allow_clipboard_check.isChecked())
+        self.assertTrue(self.panel.allow_start_menu_apps_check.isChecked())
+        self.assertTrue(self.panel.allow_window_control_check.isChecked())
+        self.assertTrue(self.panel.allow_media_control_check.isChecked())
+        self.assertFalse(self.panel.daily_reminder_check.isChecked())
+        self.assertEqual(self.panel.daily_time_edit.time().toString("HH:mm"), "09:00")
+
+        for key, check in self.panel.app_checks.items():
+            check.setChecked(key == "notepad")
+        self.panel.web_domains_edit.setText(" Example.com, *.docs.example.com ")
+        self.panel.allow_open_file_check.setChecked(False)
+        self.panel.allow_file_write_check.setChecked(False)
+        self.panel.allow_temp_cleanup_check.setChecked(False)
+        self.panel.allow_browser_check.setChecked(True)  # 验证仍可显式开启并持久化
+        self.panel.allow_clipboard_check.setChecked(False)
+        self.panel.allow_start_menu_apps_check.setChecked(False)
+        self.panel.allow_window_control_check.setChecked(False)
+        self.panel.allow_media_control_check.setChecked(False)
+        self.panel.daily_reminder_check.setChecked(True)
+        self.panel.daily_time_edit.setTime(QTime(8, 30))
+        self.panel.daily_message_edit.setText("查看今日计划")
+        with patch("app.settings_panel.explorer_menu.is_enabled", return_value=False):
+            self.panel._save()
+
+        with open(cfg.CONFIG_PATH, "r", encoding="utf-8") as f:
+            saved = json.load(f)
+        self.assertEqual(saved["permissions"]["apps"], ["notepad"])
+        self.assertEqual(
+            saved["permissions"]["web_domains"],
+            ["example.com", "docs.example.com"],
+        )
+        self.assertFalse(saved["permissions"]["allow_open_file"])
+        self.assertFalse(saved["permissions"]["allow_file_write"])
+        self.assertFalse(saved["permissions"]["allow_temp_cleanup"])
+        self.assertTrue(saved["permissions"]["allow_browser"])
+        self.assertFalse(saved["permissions"]["allow_clipboard"])
+        self.assertFalse(saved["permissions"]["allow_start_menu_apps"])
+        self.assertFalse(saved["permissions"]["allow_window_control"])
+        self.assertFalse(saved["permissions"]["allow_media_control"])
+        self.assertTrue(saved["reminders"]["daily_enabled"])
+        self.assertEqual(saved["reminders"]["daily_time"], "08:30")
+        self.assertEqual(saved["reminders"]["daily_message"], "查看今日计划")
+        # SettingsPanel applies the freshly loaded config to the chat panel.
+        self.assertEqual(self.chat.config["permissions"]["apps"], ["notepad"])
+        permission_events = [
+            event for event in self.chat.audit_events
+            if event[0] == "permission_change"
+        ]
+        self.assertEqual(len(permission_events), 1)
+        self.assertIn("应用移除", permission_events[0][1])
+        self.assertIn("允许打开本地文件：关", permission_events[0][1])
+        self.assertIn("允许操作独立 Edge 浏览器：开", permission_events[0][1])
+        self.assertIn("允许读写剪贴板：关", permission_events[0][1])
+        self.assertIn("允许列出并启动开始菜单应用：关", permission_events[0][1])
+        self.assertIn("允许控制窗口：关", permission_events[0][1])
+        self.assertIn("允许控制媒体播放：关", permission_events[0][1])
+
+    def test_invalid_web_domain_prevents_save(self):
+        self.panel.web_domains_edit.setText("https://example.com/path")
+        with patch("app.settings_panel.QMessageBox.warning") as warning:
+            self.panel._save()
+        warning.assert_called_once()
+        self.assertFalse(os.path.exists(cfg.CONFIG_PATH))
+
+    def test_parse_web_domains_rejects_urls_and_paths(self):
+        self.assertEqual(
+            parse_web_domains("Example.com, *.docs.example.com；foo.example.com"),
+            ["example.com", "docs.example.com", "foo.example.com"],
+        )
+        for invalid in ("https://example.com", "example.com/path", "example.com:443", "bad..com"):
+            with self.assertRaises(ValueError):
+                parse_web_domains(invalid)
+
+    def test_hotkey_conflict_does_not_save_partial_settings(self):
+        old_hotkey = self.panel.hotkey_edit.text()
+        self.panel.hotkey_edit.setText("ctrl+alt+w")
+        self.pet.apply_hotkey = lambda value: (False, "已被其他软件占用")
+
+        with patch("app.settings_panel.QMessageBox.warning") as warning:
+            self.panel._save()
+
+        warning.assert_called_once()
+        self.assertEqual(self.panel.hotkey_edit.text(), old_hotkey)
+        self.assertFalse(os.path.exists(cfg.CONFIG_PATH))
+
+
+    def test_proactive_controls_follow_master_switch(self):
+        self.panel.proactive_check.setChecked(False)
+        self.assertFalse(self.panel.proactive_clipboard_check.isEnabled())
+        self.assertFalse(self.panel.proactive_drop_check.isEnabled())
+        self.panel.proactive_check.setChecked(True)
+        self.assertTrue(self.panel.proactive_clipboard_check.isEnabled())
+        self.assertTrue(self.panel.proactive_drop_check.isEnabled())
+
+    def test_proactive_settings_roundtrip(self):
+        self.panel.proactive_check.setChecked(True)
+        self.panel.proactive_clipboard_check.setChecked(False)
+        self.panel.proactive_cooldown_spin.setValue(120)
+        self.panel.autostart_check.setChecked(autostart.is_enabled())
+        with patch("app.settings_panel.explorer_menu.is_enabled", return_value=False):
+            self.panel._save()
+        with open(cfg.CONFIG_PATH, encoding="utf-8") as handle:
+            data = json.load(handle)
+        self.assertTrue(data["proactive"]["enabled"])
+        self.assertFalse(data["proactive"]["clipboard"])
+        self.assertTrue(data["proactive"]["file_drop"])
+        self.assertEqual(data["proactive"]["cooldown_seconds"], 120)
+
+
+if __name__ == "__main__":
+    unittest.main()

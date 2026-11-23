@@ -1,0 +1,90 @@
+"""Permission snapshot/diff helpers for the local audit trail.
+
+Only the permission scope is normalized here.  Values are local configuration
+metadata (allowlisted app keys, domains and booleans), never API keys or file
+contents.  Keeping this separate from the settings UI makes the change record
+testable without constructing a dialog.
+"""
+from . import actions
+
+
+TOGGLE_LABELS = {
+    "allow_open_file": "允许打开本地文件",
+    "allow_file_write": "允许创建文件",
+    "allow_temp_cleanup": "允许清理临时文件",
+    "allow_browser": "允许操作独立 Edge 浏览器",
+    "allow_clipboard": "允许读写剪贴板",
+    "allow_start_menu_apps": "允许列出并启动开始菜单应用",
+    "allow_window_control": "允许控制窗口",
+    "allow_media_control": "允许控制媒体播放",
+}
+
+
+def _unique_strings(values, lower=False):
+    if not isinstance(values, (list, tuple, set)):
+        return []
+    result = []
+    seen = set()
+    for value in values:
+        text = str(value or "").strip()
+        if lower:
+            text = text.lower()
+        if not text or text in seen:
+            continue
+        seen.add(text)
+        result.append(text)
+    return sorted(result)
+
+
+def snapshot(permissions):
+    """Return a stable, serializable permission snapshot."""
+    if not isinstance(permissions, dict):
+        permissions = {}
+    raw_apps = permissions.get("apps", list(actions.APPS))
+    if not isinstance(raw_apps, (list, tuple, set)):
+        raw_apps = list(actions.APPS)
+    raw_domains = permissions.get("web_domains", [])
+    if not isinstance(raw_domains, (list, tuple, set)):
+        raw_domains = []
+    return {
+        "apps": _unique_strings(raw_apps, lower=True),
+        "web_domains": _unique_strings(raw_domains, lower=True),
+        "allow_open_file": bool(permissions.get("allow_open_file", True)),
+        "allow_file_write": bool(permissions.get("allow_file_write", True)),
+        "allow_temp_cleanup": bool(permissions.get("allow_temp_cleanup", True)),
+        "allow_browser": bool(permissions.get("allow_browser", False)),
+        "allow_clipboard": bool(permissions.get("allow_clipboard", True)),
+        "allow_start_menu_apps": bool(permissions.get("allow_start_menu_apps", True)),
+        "allow_window_control": bool(permissions.get("allow_window_control", True)),
+        "allow_media_control": bool(permissions.get("allow_media_control", True)),
+    }
+
+
+def _diff_list(label, old_values, new_values):
+    added = sorted(set(new_values) - set(old_values))
+    removed = sorted(set(old_values) - set(new_values))
+    changes = []
+    if added:
+        changes.append(f"{label}新增：{', '.join(added)}")
+    if removed:
+        changes.append(f"{label}移除：{', '.join(removed)}")
+    return changes
+
+
+def diff(old_permissions, new_permissions):
+    """Return human-readable permission changes, or an empty list."""
+    old = snapshot(old_permissions)
+    new = snapshot(new_permissions)
+    changes = []
+    changes.extend(_diff_list("应用", old["apps"], new["apps"]))
+    changes.extend(_diff_list("网站", old["web_domains"], new["web_domains"]))
+    for key, label in TOGGLE_LABELS.items():
+        if bool(old[key]) != bool(new[key]):
+            changes.append(f"{label}：{'开' if new[key] else '关'}")
+    return changes
+
+
+def format_change(changes, limit=2000):
+    """Join a change list for storage in one audit detail field."""
+    text = "；".join(str(item).strip() for item in changes if str(item).strip())
+    return text[:limit]

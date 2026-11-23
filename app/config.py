@@ -1,0 +1,319 @@
+"""配置读写：优先读 config.json，缺失时回退 config.example.json。
+
+新增的默认项会自动合并进旧配置，避免升级后因为缺少字段而报错。
+"""
+import copy
+import json
+import os
+import sys
+
+from . import providers
+
+
+def _resource_root():
+    """Read-only resources: source tree, or PyInstaller's temporary bundle."""
+    if getattr(sys, "frozen", False) and getattr(sys, "_MEIPASS", ""):
+        return sys._MEIPASS
+    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def _writable_root():
+    """Where config.json lives; next to the exe for an onedir build."""
+    if getattr(sys, "frozen", False):
+        return os.path.dirname(os.path.abspath(sys.executable))
+    return _resource_root()
+
+
+ROOT = _resource_root()
+APP_ROOT = _writable_root()
+CONFIG_PATH = os.path.join(APP_ROOT, "config.json")
+EXAMPLE_PATH = os.path.join(ROOT, "config.example.json")
+if not os.path.exists(EXAMPLE_PATH):
+    EXAMPLE_PATH = os.path.join(APP_ROOT, "config.example.json")
+
+CONFIG_SCHEMA_VERSION = 2
+
+# API Key 不写在 config.json 里，避免明文落盘/被同步出去。
+# 优先级：环境变量 > DPAPI 加密文件（只有本 Windows 账户能解）> 配置文件里的值。
+API_KEY_ENV = "DEEPSEEK_API_KEY"
+APP_DATA_DIR = os.path.join(
+    os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "AI-Desktop-Pet"
+)
+KEY_FILE = os.path.join(APP_DATA_DIR, "key.dat")
+MEMORY_DB = os.path.join(APP_DATA_DIR, "memory.db")
+FILE_INDEX_DB = os.path.join(APP_DATA_DIR, "files.db")
+
+DEFAULTS = {
+    "schema_version": CONFIG_SCHEMA_VERSION,
+    "ai": {
+        "provider": "deepseek",
+        "api_key": "",
+        "base_url": "https://api.deepseek.com/v1",
+        "proxy": "",
+        "model": "deepseek-chat",
+        "timeout": 60,
+        "stream": True,
+        "pricing": {
+            "currency": "CNY",
+            "input_cache_hit": 0.0,
+            "input_cache_miss": 0.0,
+            "output": 0.0,
+        },
+        "request_budget": 0.0,
+        "session_budget": 0.0,
+    },
+    "pet": {
+        "current": "xuegao",
+        "size": 136,
+        "opacity": 0.92,
+        "always_on_top": True,
+    },
+    "system": {
+        "autostart": False,
+        "hotkey": "ctrl+alt+q",
+        "selection_hotkey": "ctrl+alt+space",
+        "enable_env_awareness": True,
+        "enable_voice_input": False,
+        # DeepSeek TTS: stella=female, tide=male. Default to the male voice.
+        "tts_voice": "tide",
+        # 声纹确认：唤醒后只响应已录入的主人声音，挡掉旁人/电视干扰。
+        "voiceprint_enabled": True,
+        "voiceprint_threshold": 0.5,
+        "auto_hide_fullscreen": True,
+        "explorer_context_menu": False,
+    },
+    "permissions": {
+        "apps": ["notepad", "calculator", "explorer", "paint"],
+        "web_domains": [],
+        "allow_open_file": True,
+        "allow_file_write": True,
+        "allow_temp_cleanup": True,
+        "allow_browser": False,
+        "allow_clipboard": True,
+        "allow_start_menu_apps": True,
+        "allow_window_control": True,
+        "allow_media_control": True,
+    },
+    "reminders": {
+        "enabled": True,
+        "battery_enabled": True,
+        "battery_threshold": 20,
+        "disk_enabled": True,
+        "disk_threshold_gb": 10,
+        "check_interval_seconds": 60,
+        "cooldown_minutes": 30,
+        "daily_enabled": False,
+        "daily_time": "09:00",
+        "daily_message": "",
+    },
+    "agent": {
+        "max_steps": 6,
+        "max_actions_per_step": 2,
+        "readonly_retries": 2,
+        "readonly_retry_delay": 0.4,
+        "history_char_budget": 24000,
+        "summary_after_messages": 20,
+        "summary_after_chars": 6000,
+        "summary_keep_recent": 12,
+        "summary_max_messages": 60,
+        "summary_max_chars": 2000,
+    },
+    "proactive": {
+        # 主动提示默认关闭：只在剪贴板/拖文件这类事件上冒一句建议，不设定时器。
+        "enabled": False,
+        "clipboard": True,
+        "file_drop": True,
+        "cooldown_seconds": 90,
+        "min_chars": 40,
+        "max_chars": 3000,
+        "max_per_hour": 20,
+    },
+}
+
+
+def _deep_merge(base, override):
+    """Recursively merge override into base, returning base."""
+    for key, value in (override or {}).items():
+        if isinstance(value, dict) and isinstance(base.get(key), dict):
+            _deep_merge(base[key], value)
+        else:
+            base[key] = value
+    return base
+
+
+def _read_key_map():
+    """DPAPI 文件里存的是 {provider: key}；旧版单值自动视为 deepseek。"""
+    if not os.path.exists(KEY_FILE):
+        return {}
+    try:
+        import win32crypt
+
+        with open(KEY_FILE, "rb") as f:
+            blob = f.read()
+        raw = win32crypt.CryptUnprotectData(blob, None, None, None, 0)[1].decode("utf-8").strip()
+    except Exception:
+        return {}
+    if not raw:
+        return {}
+    try:
+        data = json.loads(raw)
+        if isinstance(data, dict):
+            return {str(k): str(v) for k, v in data.items() if str(v).strip()}
+    except Exception:
+        pass
+    # 旧版本存的是单个 key 字符串，按 DeepSeek 处理
+    return {"deepseek": raw}
+
+
+def save_provider_key(provider, key):
+    """按供应商保存 Key（同一个 DPAPI 文件里的映射，互不覆盖）。"""
+    provider = str(provider or "deepseek").strip() or "deepseek"
+    key = str(key or "").strip()
+    mapping = _read_key_map()
+    if key:
+        mapping[provider] = key
+    else:
+        mapping.pop(provider, None)
+    import win32crypt
+
+    os.makedirs(APP_DATA_DIR, exist_ok=True)
+    blob = win32crypt.CryptProtectData(
+        json.dumps(mapping, ensure_ascii=False).encode("utf-8"),
+        "AI-Desktop-Pet",
+        None,
+        None,
+        None,
+        0,
+    )
+    with open(KEY_FILE, "wb") as f:
+        f.write(blob)
+    return KEY_FILE
+
+
+def provider_key(provider="deepseek"):
+    """环境变量优先，其次 DPAPI 映射。"""
+    env_name = providers.env_name(provider)
+    if env_name:
+        env = os.environ.get(env_name, "").strip()
+        if env:
+            return env
+    return _read_key_map().get(str(provider or "deepseek"), "")
+
+
+def _read_protected_key(provider="deepseek"):
+    return provider_key(provider)
+
+
+def save_protected_key(key, provider="deepseek"):
+    """把 Key 用当前 Windows 账户加密后落盘（见 set_key.py）。"""
+    return save_provider_key(provider, key)
+
+
+def api_key_status(provider="deepseek"):
+    """Return (source, state) without ever exposing the key itself."""
+    provider = str(provider or "deepseek").strip() or "deepseek"
+    env_name = providers.env_name(provider)
+    if env_name:
+        env = os.environ.get(env_name, "").strip()
+        if env:
+            return f"环境变量 {env_name}（优先）", "已配置"
+    stored = provider_key(provider)
+    if stored:
+        return "Windows DPAPI 加密文件", f"已配置（{len(stored)} 字符）"
+    return "未配置", "未配置"
+
+
+def save(data):
+    """Atomically persist config.json. API keys are never written here."""
+    payload = copy.deepcopy(data if isinstance(data, dict) else {})
+    ai = payload.setdefault("ai", {})
+    if isinstance(ai, dict):
+        ai["api_key"] = ""
+    os.makedirs(os.path.dirname(CONFIG_PATH), exist_ok=True)
+    temporary = CONFIG_PATH + ".tmp"
+    with open(temporary, "w", encoding="utf-8") as f:
+        json.dump(payload, f, ensure_ascii=False, indent=2)
+        f.write("\n")
+    os.replace(temporary, CONFIG_PATH)
+    return CONFIG_PATH
+
+
+def migrate_config(data):
+    """Upgrade a loaded config in memory without dropping unknown keys.
+
+    Missing fields are already supplied by ``DEFAULTS``; this records the
+    schema version so a future migration can branch on it and so saving from
+    Settings persists the upgraded shape.
+    """
+    payload = copy.deepcopy(data if isinstance(data, dict) else {})
+    try:
+        version = int(payload.get("schema_version", 0) or 0)
+    except (TypeError, ValueError):
+        version = 0
+    if version < CONFIG_SCHEMA_VERSION:
+        payload["schema_version"] = CONFIG_SCHEMA_VERSION
+    return payload
+
+
+def app_root():
+    return APP_ROOT
+
+
+def memory_db_path():
+    return MEMORY_DB
+
+
+def file_index_db_path():
+    return FILE_INDEX_DB
+
+
+def _apply_env_api_key(data):
+    """按当前供应商取 Key：环境变量优先，其次 DPAPI 映射。"""
+    ai = data.get("ai")
+    if not isinstance(ai, dict):
+        return data
+    provider = str(ai.get("provider") or "deepseek").strip() or "deepseek"
+    key = provider_key(provider)
+    if key:
+        ai["api_key"] = key
+    return data
+
+
+def load():
+    path = CONFIG_PATH if os.path.exists(CONFIG_PATH) else EXAMPLE_PATH
+    with open(path, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    if not isinstance(data, dict):
+        data = {}
+    merged = _deep_merge(copy.deepcopy(DEFAULTS), data)
+    # A hand-edited config may set a section to null or a string; keep callers simple.
+    for section in ("ai", "pet", "system", "permissions", "reminders", "agent"):
+        if not isinstance(merged.get(section), dict):
+            merged[section] = {}
+    merged = migrate_config(merged)
+    return _apply_env_api_key(merged)
+
+
+def ensure_config():
+    """首次运行时从示例生成真实配置文件（不覆盖已有）。"""
+    if os.path.exists(CONFIG_PATH):
+        return None
+    os.makedirs(os.path.dirname(CONFIG_PATH), exist_ok=True)
+    try:
+        with open(EXAMPLE_PATH, "r", encoding="utf-8") as f:
+            text = f.read()
+        json.loads(text)
+    except (OSError, ValueError):
+        text = json.dumps(DEFAULTS, ensure_ascii=False, indent=2) + "\n"
+    temporary = CONFIG_PATH + ".tmp"
+    with open(temporary, "w", encoding="utf-8") as f:
+        f.write(text)
+    os.replace(temporary, CONFIG_PATH)
+    return CONFIG_PATH
+
+
+def resource(rel_path):
+    """把相对路径解析到只读资源根目录（源码目录或打包解压目录）。"""
+    if os.path.isabs(rel_path):
+        return rel_path
+    return os.path.join(ROOT, rel_path)

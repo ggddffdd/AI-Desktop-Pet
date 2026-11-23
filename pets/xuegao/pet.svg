@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="fur" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#F5BD72"/><stop offset="1" stop-color="#D9813F"/></linearGradient>
+    <linearGradient id="cream" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#FFF9EC"/><stop offset="1" stop-color="#F4E5CC"/></linearGradient>
+    <filter id="shadow" x="-.2" y="-.2" width="1.4" height="1.5"><feGaussianBlur stdDeviation="5"/></filter>
+  </defs>
+  <ellipse cx="128" cy="229" rx="77" ry="12" fill="#493A31" opacity=".15" filter="url(#shadow)"/>
+  <!-- curled tail -->
+  <path d="M185 166c33-5 42-31 25-42-12-8-23 2-17 12" fill="none" stroke="#D9813F" stroke-width="18" stroke-linecap="round"/>
+  <!-- loaf body and paws -->
+  <path d="M55 168c3-32 31-53 73-53s70 21 73 53l-8 45c-2 11-14 18-27 16l-12-3H99l-12 3c-13 2-25-5-27-16z" fill="url(#fur)"/>
+  <path d="M81 179c12-18 27-27 47-27s35 9 47 27l-7 34H88z" fill="url(#cream)"/>
+  <path d="M90 205v18m76-18v18" stroke="#D6B894" stroke-width="5" stroke-linecap="round" opacity=".7"/>
+  <!-- ears -->
+  <path d="M62 85 47 25c-2-9 8-15 16-9l39 34zm132 0 15-60c2-9-8-15-16-9l-39 34z" fill="#B96739"/>
+  <path d="m65 70-8-33 25 22zm126 0 8-33-25 22z" fill="#ECA77B"/>
+  <!-- head -->
+  <path d="M42 110c0-43 35-73 86-73s86 30 86 73c0 45-37 74-86 74s-86-29-86-74z" fill="url(#fur)"/>
+  <!-- blaze and muzzle -->
+  <path d="M116 42h24c-4 21-6 38-4 54l-8 13-8-13c2-16 0-34-4-54z" fill="#FFF5E4"/>
+  <ellipse cx="128" cy="129" rx="59" ry="40" fill="url(#cream)"/>
+  <ellipse cx="91" cy="128" rx="10" ry="7" fill="#E99A91" opacity=".42"/>
+  <ellipse cx="165" cy="128" rx="10" ry="7" fill="#E99A91" opacity=".42"/>
+  <!-- bright, friendly eyes -->
+  <ellipse cx="94" cy="101" rx="7" ry="10" fill="#352925"/><ellipse cx="162" cy="101" rx="7" ry="10" fill="#352925"/>
+  <circle cx="96" cy="98" r="2.5" fill="#fff"/><circle cx="164" cy="98" r="2.5" fill="#fff"/>
+  <path d="M119 119q9-8 18 0l-9 8z" fill="#49332E"/>
+  <path d="M128 127v8m0 0q-10 11-19 1m19-1q10 11 19 1" fill="none" stroke="#49332E" stroke-width="3.5" stroke-linecap="round"/>
+  <!-- small blue collar tag -->
+  <path d="M96 171q32 16 64 0" fill="none" stroke="#6F9EBB" stroke-width="7" stroke-linecap="round"/>
+  <path d="m128 176 8 8-8 13-8-13z" fill="#F4D16D" stroke="#fff4d2" stroke-width="2"/>
+</svg>

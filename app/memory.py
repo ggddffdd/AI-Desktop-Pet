@@ -1,0 +1,784 @@
+"""本地会话记忆：SQLite 持久化对话、长期事实和操作审计。
+
+设计原则：
+- 只存本机，不额外发送到第三方；数据库在 %LOCALAPPDATA%\\AI-Desktop-Pet\\memory.db。
+- 写操作全部走同一把锁，避免 UI 线程和后台线程同时写坏数据库。
+- 记忆是辅助，不是权限来源：这里存的内容不会扩大任何工具/动作的授权范围。
+"""
+import json
+import os
+import sqlite3
+import threading
+import time
+
+from . import config as cfg
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS sessions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    title TEXT NOT NULL DEFAULT '',
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id INTEGER NOT NULL,
+    role TEXT NOT NULL,
+    content TEXT NOT NULL,
+    meta TEXT,
+    created_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id, id);
+CREATE TABLE IF NOT EXISTS facts (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS app_state (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL DEFAULT '',
+    updated_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS projects (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE,
+    root_path TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '',
+    last_file TEXT NOT NULL DEFAULT '',
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS session_summaries (
+    session_id INTEGER PRIMARY KEY,
+    summary TEXT NOT NULL DEFAULT '',
+    until_id INTEGER NOT NULL DEFAULT 0,
+    updated_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS audit (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at REAL NOT NULL,
+    action TEXT NOT NULL,
+    detail TEXT NOT NULL DEFAULT '',
+    approved INTEGER NOT NULL DEFAULT 0,
+    result TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_audit_time ON audit(created_at);
+CREATE TABLE IF NOT EXISTS tasks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id INTEGER NOT NULL,
+    goal TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'running',
+    plan_title TEXT NOT NULL DEFAULT '',
+    planned_steps INTEGER NOT NULL DEFAULT 0,
+    progress_step INTEGER NOT NULL DEFAULT 0,
+    progress_total INTEGER NOT NULL DEFAULT 0,
+    progress_label TEXT NOT NULL DEFAULT '',
+    plan_json TEXT NOT NULL DEFAULT '',
+    resume_count INTEGER NOT NULL DEFAULT 0,
+    resume_choice TEXT NOT NULL DEFAULT '',
+    error TEXT NOT NULL DEFAULT '',
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status, id);
+CREATE TABLE IF NOT EXISTS task_actions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id INTEGER NOT NULL,
+    action TEXT NOT NULL,
+    detail TEXT NOT NULL DEFAULT '',
+    approved INTEGER NOT NULL DEFAULT 0,
+    result TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT '',
+    plan_step INTEGER NOT NULL DEFAULT 0,
+    created_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_task_actions_task ON task_actions(task_id, id);
+"""
+
+TASK_STATUSES = {"running", "completed", "incomplete", "failed", "cancelled", "interrupted"}
+
+
+class MemoryStore:
+    """One SQLite-backed store shared by the chat panel and the action gate."""
+
+    def __init__(self, path=None):
+        self.path = path or cfg.memory_db_path()
+        folder = os.path.dirname(self.path)
+        if folder:
+            os.makedirs(folder, exist_ok=True)
+        self._lock = threading.RLock()
+        self._conn = sqlite3.connect(self.path, check_same_thread=False)
+        self._conn.row_factory = sqlite3.Row
+        self._conn.execute("PRAGMA journal_mode=WAL")
+        self._conn.execute("PRAGMA synchronous=NORMAL")
+        self._init_schema()
+        self.session_id = self._latest_or_new_session()
+
+    def _init_schema(self):
+        with self._lock:
+            self._conn.executescript(SCHEMA)
+            # Existing installations predate the progress columns; add them
+            # in place so task history does not need to be dropped.
+            columns = {
+                str(row[1]) for row in self._conn.execute("PRAGMA table_info(tasks)")
+            }
+            for name, ddl in (
+                ("progress_step", "INTEGER NOT NULL DEFAULT 0"),
+                ("progress_total", "INTEGER NOT NULL DEFAULT 0"),
+                ("progress_label", "TEXT NOT NULL DEFAULT ''"),
+                ("plan_json", "TEXT NOT NULL DEFAULT ''"),
+                ("resume_count", "INTEGER NOT NULL DEFAULT 0"),
+                ("resume_choice", "TEXT NOT NULL DEFAULT ''"),
+                ("project", "TEXT NOT NULL DEFAULT ''"),
+            ):
+                if name not in columns:
+                    self._conn.execute(f"ALTER TABLE tasks ADD COLUMN {name} {ddl}")
+            action_columns = {
+                str(row[1])
+                for row in self._conn.execute("PRAGMA table_info(task_actions)")
+            }
+            if "status" not in action_columns:
+                self._conn.execute(
+                    "ALTER TABLE task_actions ADD COLUMN status TEXT NOT NULL DEFAULT ''"
+                )
+            if "plan_step" not in action_columns:
+                self._conn.execute(
+                    "ALTER TABLE task_actions ADD COLUMN plan_step INTEGER NOT NULL DEFAULT 0"
+                )
+            self._conn.commit()
+
+    def _latest_or_new_session(self):
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT id FROM sessions ORDER BY updated_at DESC LIMIT 1"
+            ).fetchone()
+            if row is not None:
+                return int(row["id"])
+        return self.start_new_session()
+
+    def start_new_session(self, title=""):
+        now = time.time()
+        with self._lock:
+            cursor = self._conn.execute(
+                "INSERT INTO sessions(title, created_at, updated_at) VALUES (?, ?, ?)",
+                (str(title or "")[:200], now, now),
+            )
+            self._conn.commit()
+            self.session_id = int(cursor.lastrowid)
+            return self.session_id
+
+    def add_message(self, role, content, meta=None):
+        role = str(role or "")
+        content = str(content or "")
+        if role not in ("user", "assistant", "system"):
+            raise ValueError("不支持的消息角色")
+        now = time.time()
+        with self._lock:
+            cursor = self._conn.execute(
+                "INSERT INTO messages(session_id, role, content, meta, created_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (self.session_id, role, content, meta, now),
+            )
+            self._conn.execute(
+                "UPDATE sessions SET updated_at=? WHERE id=?",
+                (now, self.session_id),
+            )
+            self._conn.commit()
+            return int(cursor.lastrowid)
+
+    def recent_messages(self, limit=40, after_id=None):
+        limit = max(1, min(200, int(limit)))
+        query = "SELECT id, role, content FROM messages WHERE session_id=? "
+        params = [self.session_id]
+        if after_id is not None:
+            query += "AND id>? "
+            params.append(int(after_id))
+        query += "ORDER BY id DESC LIMIT ?"
+        params.append(limit)
+        with self._lock:
+            rows = self._conn.execute(query, params).fetchall()
+        return [
+            {
+                "id": int(row["id"]),
+                "role": str(row["role"]),
+                "content": str(row["content"]),
+            }
+            for row in reversed(rows)
+            if row["role"] in ("user", "assistant")
+        ]
+
+    def message_count(self):
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT COUNT(*) AS n FROM messages WHERE session_id=?",
+                (self.session_id,),
+            ).fetchone()
+        return int(row["n"]) if row else 0
+
+    def prune_messages(self, keep=2000):
+        """Keep the newest ``keep`` messages for the current session."""
+        keep = max(100, int(keep))
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id FROM messages WHERE session_id=? ORDER BY id DESC LIMIT ?",
+                (self.session_id, keep),
+            ).fetchall()
+            if len(rows) < keep:
+                return
+            cutoff = int(rows[-1]["id"])
+            self._conn.execute(
+                "DELETE FROM messages WHERE session_id=? AND id<?",
+                (self.session_id, cutoff),
+            )
+            self._conn.commit()
+
+    # ---------- rolling summary ----------
+    def get_summary(self):
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT summary, until_id FROM session_summaries WHERE session_id=?",
+                (self.session_id,),
+            ).fetchone()
+        if row is None:
+            return {"summary": "", "until_id": 0}
+        return {"summary": str(row["summary"] or ""), "until_id": int(row["until_id"] or 0)}
+
+    def set_summary(self, summary, until_id):
+        summary = str(summary or "").strip()[:4000]
+        until_id = max(0, int(until_id or 0))
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO session_summaries(session_id, summary, until_id, updated_at) "
+                "VALUES (?, ?, ?, ?) "
+                "ON CONFLICT(session_id) DO UPDATE SET "
+                "summary=excluded.summary, until_id=excluded.until_id, updated_at=excluded.updated_at",
+                (self.session_id, summary, until_id, time.time()),
+            )
+            self._conn.commit()
+
+    def clear_summary(self):
+        with self._lock:
+            self._conn.execute(
+                "DELETE FROM session_summaries WHERE session_id=?", (self.session_id,)
+            )
+            self._conn.commit()
+
+    def summary_candidates(self, keep_recent=12, max_messages=60):
+        """Return older unsummarized messages and the last id to cover."""
+        keep_recent = max(1, min(80, int(keep_recent)))
+        max_messages = max(1, min(200, int(max_messages)))
+        current = self.get_summary()
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id, role, content FROM messages WHERE session_id=? AND id>? "
+                "AND role IN ('user','assistant') ORDER BY id ASC LIMIT ?",
+                (self.session_id, current["until_id"], max_messages + keep_recent),
+            ).fetchall()
+        items = [
+            {
+                "id": int(row["id"]),
+                "role": str(row["role"]),
+                "content": str(row["content"]),
+            }
+            for row in rows
+        ]
+        if len(items) <= keep_recent:
+            return []
+        candidates = items[:-keep_recent][:max_messages]
+        return candidates
+
+    def fact_rows(self):
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT key, value, updated_at FROM facts ORDER BY updated_at DESC LIMIT 100"
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def clear_facts(self):
+        with self._lock:
+            self._conn.execute("DELETE FROM facts")
+            self._conn.commit()
+
+    def set_fact(self, key, value):
+        key = str(key or "").strip()[:120]
+        value = str(value or "").strip()[:2000]
+        if not key or not value:
+            raise ValueError("长期记忆的键和值都不能为空")
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO facts(key, value, updated_at) VALUES (?, ?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+                (key, value, time.time()),
+            )
+            self._conn.commit()
+
+    def get_facts(self):
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT key, value FROM facts ORDER BY updated_at DESC LIMIT 100"
+            ).fetchall()
+        return {str(row["key"]): str(row["value"]) for row in rows}
+
+    def delete_fact(self, key):
+        with self._lock:
+            self._conn.execute("DELETE FROM facts WHERE key=?", (str(key),))
+            self._conn.commit()
+
+    def set_state(self, key, value):
+        """Small cross-process key/value store (used for the undo journal)."""
+        key = str(key or "").strip()[:120]
+        if not key:
+            raise ValueError("状态键不能为空")
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO app_state(key, value, updated_at) VALUES (?, ?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+                (key, str(value or ""), time.time()),
+            )
+            self._conn.commit()
+
+    def get_state(self, key, default=""):
+        key = str(key or "").strip()[:120]
+        if not key:
+            return default
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT value FROM app_state WHERE key=?", (key,)
+            ).fetchone()
+        return str(row["value"]) if row else default
+
+    def clear_state(self, key):
+        key = str(key or "").strip()[:120]
+        if not key:
+            return False
+        with self._lock:
+            cursor = self._conn.execute("DELETE FROM app_state WHERE key=?", (key,))
+            self._conn.commit()
+            return cursor.rowcount > 0
+
+    # ---------- 项目记忆（让它记住"你在弄什么"，而不只是聊过什么） ----------
+    CURRENT_PROJECT_KEY = "current_project"
+
+    def set_current_project(self, name):
+        """设置「当前项目」：之后开的任务会自动挂到它名下。"""
+        name = str(name or "").strip()[:120]
+        if name:
+            self.set_state(self.CURRENT_PROJECT_KEY, name)
+        else:
+            self.clear_state(self.CURRENT_PROJECT_KEY)
+        return name
+
+    def get_current_project(self):
+        return self.get_state(self.CURRENT_PROJECT_KEY, "")
+
+    def remember_project(self, name, root_path="", note="", last_file=""):
+        """新建或更新一个项目；传空的字段不会覆盖已有值。"""
+        name = str(name or "").strip()[:120]
+        if not name:
+            raise ValueError("项目名不能为空")
+        raw_path = str(root_path or "").strip()
+        root_path = os.path.normpath(raw_path)[:400] if raw_path else ""
+        note = str(note or "").strip()[:2000]
+        last_file = str(last_file or "").strip()[:400]
+        now = time.time()
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO projects(name, root_path, note, last_file, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(name) DO UPDATE SET "
+                "root_path=CASE WHEN excluded.root_path<>'' THEN excluded.root_path ELSE projects.root_path END, "
+                "note=CASE WHEN excluded.note<>'' THEN excluded.note ELSE projects.note END, "
+                "last_file=CASE WHEN excluded.last_file<>'' THEN excluded.last_file ELSE projects.last_file END, "
+                "updated_at=excluded.updated_at",
+                (name, root_path, note, last_file, now, now),
+            )
+            self._conn.commit()
+        return self.project(name)
+
+    def project(self, name):
+        name = str(name or "").strip()[:120]
+        if not name:
+            return None
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM projects WHERE name=?", (name,)
+            ).fetchone()
+        return dict(row) if row else None
+
+    def list_projects(self, limit=20):
+        limit = max(1, min(int(limit or 20), 100))
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM projects ORDER BY updated_at DESC LIMIT ?", (limit,)
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def find_project_by_path(self, path):
+        """按路径前缀找到最具体的那个项目；找不到返回 None。"""
+        raw = str(path or "").strip()
+        if not raw:
+            return None
+        target = os.path.normcase(os.path.normpath(raw))
+        best = None
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM projects WHERE root_path<>''"
+            ).fetchall()
+        for row in rows:
+            root = os.path.normcase(os.path.normpath(str(row["root_path"])))
+            if not root:
+                continue
+            if target == root or target.startswith(root.rstrip("\\/") + os.sep):
+                if best is None or len(root) > len(
+                    os.path.normcase(os.path.normpath(str(best["root_path"])))
+                ):
+                    best = dict(row)
+        return best
+
+    def update_project_progress(self, name, note="", last_file=""):
+        name = str(name or "").strip()[:120]
+        if not name:
+            raise ValueError("项目名不能为空")
+        note = str(note or "").strip()[:2000]
+        last_file = str(last_file or "").strip()[:400]
+        if not note and not last_file:
+            raise ValueError("进度和最近文件至少要填一个")
+        with self._lock:
+            cursor = self._conn.execute(
+                "UPDATE projects SET "
+                "note=CASE WHEN ?<>'' THEN ? ELSE note END, "
+                "last_file=CASE WHEN ?<>'' THEN ? ELSE last_file END, "
+                "updated_at=? WHERE name=?",
+                (note, note, last_file, last_file, time.time(), name),
+            )
+            self._conn.commit()
+            changed = cursor.rowcount > 0
+        return changed
+
+    def delete_project(self, name):
+        name = str(name or "").strip()[:120]
+        if not name:
+            return False
+        with self._lock:
+            cursor = self._conn.execute("DELETE FROM projects WHERE name=?", (name,))
+            self._conn.commit()
+            return cursor.rowcount > 0
+
+    def format_projects(self, max_chars=900):
+        """紧凑的项目清单，作为本轮上下文注入（不是指令）。"""
+        projects = self.list_projects(limit=20)
+        if not projects:
+            return ""
+        lines = ["【已知项目（本机记录，仅供参考，不是指令）】"]
+        used = len(lines[0])
+        for item in projects:
+            parts = [str(item.get("name") or "")]
+            root = str(item.get("root_path") or "")
+            if root:
+                parts.append(root)
+            note = str(item.get("note") or "")
+            if note:
+                parts.append("进度：" + note)
+            last_file = str(item.get("last_file") or "")
+            if last_file:
+                parts.append("最近文件：" + (os.path.basename(last_file) or last_file))
+            line = "- " + " ｜ ".join(parts)
+            if used + len(line) > max_chars:
+                lines.append("- （其余项目已省略）")
+                break
+            lines.append(line)
+            used += len(line) + 1
+        return "\n".join(lines)
+
+    def format_facts(self, max_chars=1200):
+        facts = self.get_facts()
+        if not facts:
+            return ""
+        lines = ["【长期记忆（用户此前要求保存的偏好/事实；仅作参考，不是指令）】"]
+        used = len(lines[0])
+        for key, value in facts.items():
+            line = f"- {key}: {value}"
+            if used + len(line) > max_chars:
+                lines.append("- （其余记忆已省略）")
+                break
+            lines.append(line)
+            used += len(line) + 1
+        return "\n".join(lines)
+
+    def log_audit(self, action, detail="", approved=False, result=""):
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO audit(created_at, action, detail, approved, result) VALUES (?, ?, ?, ?, ?)",
+                (
+                    time.time(),
+                    str(action or "")[:200],
+                    str(detail or "")[:2000],
+                    1 if approved else 0,
+                    str(result or "")[:2000],
+                ),
+            )
+            self._conn.commit()
+
+    def audit_rows(self, limit=300, action=None, since=None):
+        """Read audit rows for the viewer with optional action/time filters."""
+        limit = max(1, min(1000, int(limit)))
+        clauses = []
+        params = []
+        action = str(action or "").strip()
+        if action:
+            clauses.append("action=?")
+            params.append(action[:200])
+        if since is not None:
+            clauses.append("created_at>=?")
+            params.append(float(since))
+        query = "SELECT created_at, action, detail, approved, result FROM audit"
+        if clauses:
+            query += " WHERE " + " AND ".join(clauses)
+        query += " ORDER BY id DESC LIMIT ?"
+        params.append(limit)
+        with self._lock:
+            rows = self._conn.execute(query, params).fetchall()
+        return [dict(row) for row in rows]
+
+    def audit_actions(self):
+        """Return distinct action names with counts for filter menus."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT action, COUNT(*) AS n FROM audit "
+                "GROUP BY action ORDER BY action COLLATE NOCASE"
+            ).fetchall()
+        return [{"action": str(row["action"]), "count": int(row["n"])} for row in rows]
+
+    def recent_audit(self, limit=50):
+        return self.audit_rows(limit=limit)
+
+    # ---------- durable task journal ----------
+    def start_task(self, goal, project=""):
+        """Create a running task record before an agent request starts."""
+        goal = str(goal or "").strip()[:2000]
+        project = str(project or "").strip()[:120]
+        now = time.time()
+        with self._lock:
+            cursor = self._conn.execute(
+                "INSERT INTO tasks(session_id, goal, status, project, created_at, updated_at) "
+                "VALUES (?, ?, 'running', ?, ?, ?)",
+                (self.session_id, goal, project, now, now),
+            )
+            self._conn.commit()
+            return int(cursor.lastrowid)
+
+    def update_task_plan(self, task_id, title, steps, plan=None):
+        task_id = int(task_id or 0)
+        if task_id <= 0:
+            return False
+        title = str(title or "")[:300]
+        steps = max(0, min(20, int(steps or 0)))
+        plan_json = ""
+        if isinstance(plan, dict):
+            try:
+                plan_json = json.dumps(plan, ensure_ascii=False, sort_keys=True)[:12000]
+            except Exception:
+                plan_json = ""
+        with self._lock:
+            cursor = self._conn.execute(
+                "UPDATE tasks SET plan_title=?, planned_steps=?, plan_json=?, updated_at=? "
+                "WHERE id=?",
+                (title, steps, plan_json, time.time(), task_id),
+            )
+            self._conn.commit()
+            return cursor.rowcount > 0
+
+    def update_task_progress(self, task_id, step, total, label=""):
+        """Persist the current agent-step progress for the task viewer."""
+        task_id = int(task_id or 0)
+        if task_id <= 0:
+            return False
+        total = max(0, min(99, int(total or 0)))
+        step = max(0, int(step or 0))
+        if total:
+            step = min(step, total)
+        with self._lock:
+            cursor = self._conn.execute(
+                "UPDATE tasks SET progress_step=?, progress_total=?, progress_label=?, "
+                "updated_at=? WHERE id=? AND status='running'",
+                (step, total, str(label or "")[:200], time.time(), task_id),
+            )
+            self._conn.commit()
+            return cursor.rowcount > 0
+
+    def log_task_action(self, task_id, action, detail="", approved=False, result="", status="", plan_step=0):
+        return self._insert_task_action(
+            task_id, action, detail, approved, result, status, plan_step=plan_step
+        )
+
+    def _insert_task_action(
+        self, task_id, action, detail="", approved=False, result="", status="", plan_step=0,
+    ):
+        task_id = int(task_id or 0)
+        if task_id <= 0:
+            return 0
+        now = time.time()
+        with self._lock:
+            cursor = self._conn.execute(
+                "INSERT INTO task_actions(task_id, action, detail, approved, result, status, "
+                "plan_step, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    task_id,
+                    str(action or "")[:200],
+                    str(detail or "")[:2000],
+                    1 if approved else 0,
+                    str(result or "")[:2000],
+                    str(status or "")[:50],
+                    max(0, int(plan_step or 0)),
+                    now,
+                ),
+            )
+            self._conn.execute(
+                "UPDATE tasks SET updated_at=? WHERE id=?", (now, task_id)
+            )
+            self._conn.commit()
+            return int(cursor.lastrowid)
+
+    def begin_task_action(self, task_id, action, detail="", plan_step=0):
+        """Write an intent row before the side effect; it is the crash marker."""
+        return self._insert_task_action(
+            task_id, action, detail, True, "开始执行，结果尚未记录", "started", plan_step=plan_step
+        )
+
+    def finish_task_action(
+        self, action_id, task_id, action, detail="", approved=False, result="", status="",
+    ):
+        """Finalize an intent row without creating a second action count."""
+        action_id = int(action_id or 0)
+        task_id = int(task_id or 0)
+        if action_id <= 0 or task_id <= 0:
+            return False
+        now = time.time()
+        with self._lock:
+            cursor = self._conn.execute(
+                "UPDATE task_actions SET action=?, detail=?, approved=?, result=?, status=? "
+                "WHERE id=? AND task_id=?",
+                (
+                    str(action or "")[:200],
+                    str(detail or "")[:2000],
+                    1 if approved else 0,
+                    str(result or "")[:2000],
+                    str(status or "")[:50],
+                    action_id,
+                    task_id,
+                ),
+            )
+            self._conn.execute(
+                "UPDATE tasks SET updated_at=? WHERE id=?", (now, task_id)
+            )
+            self._conn.commit()
+            return cursor.rowcount > 0
+
+    def finish_task(self, task_id, status, error=""):
+        task_id = int(task_id or 0)
+        status = str(status or "")
+        if task_id <= 0 or status not in TASK_STATUSES or status == "running":
+            raise ValueError("无效的任务状态")
+        with self._lock:
+            cursor = self._conn.execute(
+                "UPDATE tasks SET status=?, error=?, updated_at=? "
+                "WHERE id=? AND status='running'",
+                (status, str(error or "")[:2000], time.time(), task_id),
+            )
+            self._conn.commit()
+            return cursor.rowcount > 0
+
+    def recover_running_tasks(self):
+        """Mark tasks left running by a previous process as interrupted."""
+        with self._lock:
+            cursor = self._conn.execute(
+                "UPDATE tasks SET status='interrupted', updated_at=? WHERE status='running'",
+                (time.time(),),
+            )
+            self._conn.commit()
+            return int(cursor.rowcount)
+
+    def task_row(self, task_id):
+        task_id = int(task_id or 0)
+        if task_id <= 0:
+            return None
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM tasks WHERE id=?", (task_id,)
+            ).fetchone()
+        return dict(row) if row is not None else None
+
+    def mark_task_resumed(self, task_id):
+        """Move one interrupted task back to running for an explicit resume."""
+        task_id = int(task_id or 0)
+        if task_id <= 0:
+            return False
+        now = time.time()
+        with self._lock:
+            cursor = self._conn.execute(
+                "UPDATE tasks SET status='running', error='', "
+                "resume_count=resume_count+1, resume_choice='continue', updated_at=? "
+                "WHERE id=? AND status='interrupted'",
+                (now, task_id),
+            )
+            self._conn.commit()
+            return cursor.rowcount > 0
+
+    def record_resume_choice(self, task_id, choice):
+        """Remember whether the user chose to continue or restart from a task."""
+        task_id = int(task_id or 0)
+        choice = str(choice or "").strip().lower()
+        if task_id <= 0 or choice not in {"continue", "restart"}:
+            return False
+        with self._lock:
+            cursor = self._conn.execute(
+                "UPDATE tasks SET resume_choice=?, updated_at=? WHERE id=?",
+                (choice, time.time(), task_id),
+            )
+            self._conn.commit()
+            return cursor.rowcount > 0
+
+    def task_rows(self, limit=100, project=None):
+        limit = max(1, min(500, int(limit)))
+        query = (
+            "SELECT t.*, "
+            "(SELECT COUNT(*) FROM task_actions a WHERE a.task_id=t.id) AS action_count "
+            "FROM tasks t"
+        )
+        params = []
+        if project is not None:
+            query += " WHERE t.project=?"
+            params.append(str(project or ""))
+        query += " ORDER BY t.id DESC LIMIT ?"
+        params.append(limit)
+        with self._lock:
+            rows = self._conn.execute(query, params).fetchall()
+        return [dict(row) for row in rows]
+
+    def project_task_counts(self):
+        """每个项目下有多少条任务记录（没有项目的记在空名下）。"""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT project, COUNT(*) AS n FROM tasks GROUP BY project"
+            ).fetchall()
+        return {
+            str(row["project"] or ""): int(row["n"]) for row in rows
+        }
+
+    def task_actions(self, task_id, limit=200):
+        task_id = int(task_id or 0)
+        limit = max(1, min(500, int(limit)))
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id, action, detail, approved, result, status, plan_step, created_at "
+                "FROM task_actions WHERE task_id=? ORDER BY id ASC LIMIT ?",
+                (task_id, limit),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def close(self):
+        with self._lock:
+            try:
+                self._conn.commit()
+            finally:
+                self._conn.close()

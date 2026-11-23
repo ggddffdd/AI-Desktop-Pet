@@ -1,0 +1,125 @@
+# -*- mode: python ; coding: utf-8 -*-
+"""PyInstaller onedir build for the Windows desktop pet.
+
+Run from the project root:
+    python -m PyInstaller --noconfirm --clean packaging/AI-Desktop-Pet.spec
+The resulting folder is dist/AI-Desktop-Pet; config.json and the encrypted
+key stay beside the exe (key.dat lives in %LOCALAPPDATA%).
+"""
+import os
+
+from PyInstaller.utils.hooks import collect_all
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(SPEC)))
+
+
+def _tree(source, prefix):
+    rows = []
+    for current, _dirs, files in os.walk(os.path.join(ROOT, source)):
+        for name in files:
+            path = os.path.join(current, name)
+            relative = os.path.relpath(current, os.path.join(ROOT, source))
+            dest = prefix if relative == "." else os.path.join(prefix, relative)
+            rows.append((path, dest))
+    return rows
+
+
+datas = [
+    (os.path.join(ROOT, "config.example.json"), "."),
+    (os.path.join(ROOT, "README.md"), "."),
+]
+datas += _tree("pets", "pets")
+datas += _tree("models", "models")
+datas += _tree("docs", "docs")
+
+binaries = []
+hiddenimports = [
+    "win32api",
+    "win32clipboard",
+    "win32com",
+    "win32com.client",
+    "win32com.shell",
+    "win32con",
+    "win32crypt",
+    "win32evtlog",
+    "win32gui",
+    "win32process",
+    "win32ui",
+    "pythoncom",
+    "pywintypes",
+    "websocket",
+    "fitz",
+    "pypdf",
+    "reportlab",
+    "sherpa_onnx",
+    "edge_tts",
+    "aiohttp",
+    "pywinauto",
+    "pywinauto.application",
+    "pywinauto.keyboard",
+    "pywinauto.mouse",
+    "winsdk",
+    "winsdk.windows.globalization",
+    "winsdk.windows.graphics.imaging",
+    "winsdk.windows.media.control",
+    "winsdk.windows.media.ocr",
+    "winsdk.windows.storage.streams",
+]
+
+for package in ("sherpa_onnx", "edge_tts"):
+    try:
+        package_datas, package_binaries, package_hidden = collect_all(package)
+        datas += package_datas
+        binaries += package_binaries
+        hiddenimports += package_hidden
+    except Exception:
+        # A missing optional package should fail at import time with a clear
+        # message, not abort the build of the rest of the application.
+        pass
+
+a = Analysis(
+    [os.path.join(ROOT, "main.py")],
+    pathex=[ROOT],
+    binaries=binaries,
+    datas=datas,
+    hiddenimports=hiddenimports,
+    hookspath=[],
+    hooksconfig={},
+    runtime_hooks=[],
+    excludes=[
+        "tkinter", "matplotlib", "pytest", "IPython", "jupyter", "notebook",
+        "torch", "torchvision", "torchaudio", "pandas", "scipy", "numba",
+        "llvmlite", "cv2", "sklearn", "faiss", "pyarrow", "yt_dlp",
+        "uvicorn", "opentelemetry", "grpc", "jsonschema", "lxml",
+    ],
+    noarchive=False,
+    optimize=0,
+)
+pyz = PYZ(a.pure)
+
+exe = EXE(
+    pyz,
+    a.scripts,
+    [],
+    exclude_binaries=True,
+    name="AI-Desktop-Pet",
+    debug=False,
+    bootloader_ignore_signals=False,
+    strip=False,
+    upx=False,
+    console=False,
+    disable_windowed_traceback=False,
+    argv_emulation=False,
+    target_arch=None,
+    codesign_identity=None,
+    entitlements_file=None,
+)
+coll = COLLECT(
+    exe,
+    a.binaries,
+    a.datas,
+    strip=False,
+    upx=False,
+    upx_exclude=[],
+    name="AI-Desktop-Pet",
+)

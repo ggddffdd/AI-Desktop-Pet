@@ -1,0 +1,424 @@
+import json
+import unittest
+from unittest.mock import patch
+
+from app import ai_client
+
+
+def tool_call(name, arguments=None, call_id="call-1"):
+    return {
+        "id": call_id,
+        "type": "function",
+        "function": {
+            "name": name,
+            "arguments": json.dumps(arguments or {}, ensure_ascii=False),
+        },
+    }
+
+
+class AgentLoopTests(unittest.TestCase):
+    def _worker(self, max_steps=4, memory_store=None):
+        return ai_client.ChatWorker(
+            {"ai": {"stream": False}, "agent": {"max_steps": max_steps, "max_actions_per_step": 2}},
+            [{"role": "user", "content": "测试"}],
+            memory_store=memory_store,
+        )
+
+    @patch("app.ai_client.run_readonly_tool", return_value={"cpu_percent": 10})
+    @patch("app.ai_client.call_api")
+    def test_readonly_tool_result_is_fed_back(self, mock_api, _mock_tool):
+        mock_api.side_effect = [
+            {"role": "assistant", "content": "", "tool_calls": [tool_call("get_system_status")]},
+            {"role": "assistant", "content": "状态正常"},
+        ]
+        worker = self._worker()
+        ok, errors = [], []
+        worker.finished_ok.connect(ok.append)
+        worker.finished_err.connect(errors.append)
+        worker.run()
+
+        self.assertEqual(ok, ["状态正常"])
+        self.assertEqual(errors, [])
+        self.assertEqual(mock_api.call_count, 2)
+        second_messages = mock_api.call_args_list[1].args[1]
+        tool_messages = [m for m in second_messages if m.get("role") == "tool"]
+        self.assertEqual(len(tool_messages), 1)
+        self.assertIn("cpu_percent", tool_messages[0]["content"])
+
+    @patch("app.ai_client.call_api")
+    def test_action_result_continues_loop(self, mock_api):
+        mock_api.side_effect = [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [tool_call("open_website", {"url": "https://example.com"})],
+            },
+            {"role": "assistant", "content": "已经打开网页"},
+        ]
+        worker = self._worker()
+        seen = []
+
+        def on_action(request_id, name, arguments):
+            seen.append((name, arguments))
+            worker.resolve_action(request_id, True, "已请求默认浏览器打开网页。")
+
+        worker.action_requested.connect(on_action)
+        ok, errors = [], []
+        worker.finished_ok.connect(ok.append)
+        worker.finished_err.connect(errors.append)
+        worker.run()
+
+        self.assertEqual(ok, ["已经打开网页"])
+        self.assertEqual(errors, [])
+        self.assertEqual(seen[0][0], "open_website")
+        second_messages = mock_api.call_args_list[1].args[1]
+        tool_messages = [m for m in second_messages if m.get("role") == "tool"]
+        payload = json.loads(tool_messages[0]["content"])
+        self.assertTrue(payload["ok"])
+        self.assertIn("默认浏览器", payload["result"])
+
+    @patch("app.ai_client.call_api")
+    def test_approved_plan_batches_low_risk_action(self, mock_api):
+        mock_api.side_effect = [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [tool_call(
+                    "propose_plan",
+                    {
+                        "title": "打开记事本并访问网页",
+                        "steps": [
+                            {"tool": "open_app", "arguments": {"app": "notepad"}},
+                            {"tool": "open_website", "arguments": {"url": "https://example.com"}},
+                        ],
+                    },
+                )],
+            },
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [tool_call("open_app", {"app": "notepad"})],
+            },
+            {"role": "assistant", "content": "已经按计划打开"},
+        ]
+        worker = self._worker()
+        plans, batches, actions = [], [], []
+
+        def on_plan(request_id, plan):
+            plans.append(plan)
+            worker.resolve_plan(request_id, True, "批准")
+
+        def on_batch(_request_id, info):
+            batches.append(info)
+
+        def on_action(request_id, name, arguments):
+            actions.append((name, arguments))
+            worker.resolve_action(request_id, True, "已启动记事本。")
+
+        worker.plan_requested.connect(on_plan)
+        worker.action_batch_info.connect(on_batch)
+        worker.action_requested.connect(on_action)
+        ok = []
+        worker.finished_ok.connect(ok.append)
+        worker.run()
+
+        self.assertEqual(ok, ["已经按计划打开"])
+        self.assertEqual(len(plans), 1)
+        self.assertEqual(plans[0]["title"], "打开记事本并访问网页")
+        self.assertEqual(len(plans[0]["steps"]), 2)
+        self.assertNotIn("arguments", plans[0]["steps"][0])
+        self.assertEqual(actions, [("open_app", {"app": "notepad"})])
+        self.assertEqual(batches[0]["batch_approved"], True)
+        self.assertEqual(batches[0]["risk"], "normal")
+        self.assertEqual(batches[0]["plan_step"], 1)
+        self.assertTrue(batches[0]["value_key"])
+        plan_tool_messages = [
+            m for m in mock_api.call_args_list[1].args[1]
+            if m.get("role") == "tool"
+        ]
+        self.assertGreaterEqual(len(plan_tool_messages), 1)
+
+    @patch("app.ai_client.call_api")
+    def test_high_risk_plan_step_is_not_batch_approved(self, mock_api):
+        mock_api.side_effect = [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [tool_call(
+                    "propose_plan",
+                    {
+                        "title": "向记事本输入",
+                        "steps": [
+                            {"tool": "type_text", "arguments": {"text": "你好"}},
+                        ],
+                    },
+                )],
+            },
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [tool_call("type_text", {"text": "你好"})],
+            },
+            {"role": "assistant", "content": "等待确认"},
+        ]
+        worker = self._worker()
+        batches = []
+        worker.plan_requested.connect(
+            lambda request_id, _plan: worker.resolve_plan(request_id, True, "批准")
+        )
+        worker.action_batch_info.connect(lambda _request_id, info: batches.append(info))
+        worker.action_requested.connect(
+            lambda request_id, _name, _arguments: worker.resolve_action(request_id, False, "取消")
+        )
+        worker.run()
+
+        self.assertEqual(len(batches), 1)
+        self.assertFalse(batches[0]["batch_approved"])
+        self.assertEqual(batches[0]["risk"], "high")
+
+    @patch("app.ai_client.call_api")
+    def test_rejected_plan_reports_back_without_authorizing_action(self, mock_api):
+        mock_api.side_effect = [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [tool_call(
+                    "propose_plan",
+                    {
+                        "title": "打开网页",
+                        "steps": [
+                            {"tool": "open_website", "arguments": {"url": "https://example.com"}},
+                        ],
+                    },
+                )],
+            },
+            {"role": "assistant", "content": "好的，不执行"},
+        ]
+        worker = self._worker()
+        plans = []
+        actions = []
+        worker.plan_requested.connect(
+            lambda request_id, plan: (plans.append(plan), worker.resolve_plan(request_id, False, "取消"))
+        )
+        worker.action_requested.connect(lambda *args: actions.append(args))
+        ok = []
+        worker.finished_ok.connect(ok.append)
+        worker.run()
+
+        self.assertEqual(ok, ["好的，不执行"])
+        self.assertEqual(len(plans), 1)
+        self.assertEqual(actions, [])
+        tool_messages = [
+            m for m in mock_api.call_args_list[1].args[1]
+            if m.get("role") == "tool"
+        ]
+        payload = json.loads(tool_messages[0]["content"])
+        self.assertFalse(payload["ok"])
+        self.assertFalse(payload["approved"])
+
+    @patch("app.ai_client.call_api")
+    def test_invalid_plan_is_reported_without_preview(self, mock_api):
+        mock_api.side_effect = [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [tool_call(
+                    "propose_plan",
+                    {
+                        "title": "非法步骤",
+                        "steps": [{"tool": "get_system_status", "arguments": {}}],
+                    },
+                )],
+            },
+            {"role": "assistant", "content": "计划无效"},
+        ]
+        worker = self._worker()
+        plans = []
+        worker.plan_requested.connect(lambda request_id, plan: plans.append(plan))
+        ok = []
+        worker.finished_ok.connect(ok.append)
+        worker.run()
+
+        self.assertEqual(ok, ["计划无效"])
+        self.assertEqual(plans, [])
+        tool_messages = [
+            m for m in mock_api.call_args_list[1].args[1]
+            if m.get("role") == "tool"
+        ]
+        payload = json.loads(tool_messages[0]["content"])
+        self.assertFalse(payload["ok"])
+        self.assertIn("计划", payload["error"])
+
+    @patch("app.ai_client.call_api")
+    def test_cancel_while_waiting_for_confirmation(self, mock_api):
+        mock_api.side_effect = [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [tool_call("open_website", {"url": "https://example.com"})],
+            },
+        ]
+        worker = self._worker()
+        cancelled = []
+        worker.cancelled.connect(lambda: cancelled.append(True))
+        worker.action_requested.connect(lambda request_id, name, arguments: worker.cancel())
+        worker.run()
+
+        self.assertEqual(cancelled, [True])
+        self.assertEqual(mock_api.call_count, 1)
+
+    @patch("app.ai_client.call_api")
+    def test_unknown_tool_is_reported_back_instead_of_crashing(self, mock_api):
+        mock_api.side_effect = [
+            {"role": "assistant", "content": "", "tool_calls": [tool_call("not_a_tool")]},
+            {"role": "assistant", "content": "我换一种方式"},
+        ]
+        worker = self._worker()
+        ok = []
+        worker.finished_ok.connect(ok.append)
+        worker.run()
+
+        self.assertEqual(ok, ["我换一种方式"])
+        second_messages = mock_api.call_args_list[1].args[1]
+        tool_messages = [m for m in second_messages if m.get("role") == "tool"]
+        payload = json.loads(tool_messages[0]["content"])
+        self.assertFalse(payload["ok"])
+        self.assertIn("未授权", payload["error"])
+
+    @patch("app.ai_client.call_api")
+    def test_remember_fact_writes_local_memory(self, mock_api):
+        class FakeMemory:
+            def __init__(self):
+                self.facts = {}
+
+            def set_fact(self, key, value):
+                self.facts[key] = value
+
+        store = FakeMemory()
+        mock_api.side_effect = [
+            {"role": "assistant", "content": "", "tool_calls": [
+                tool_call("remember_fact", {"key": "称呼", "value": "叫我老张"})
+            ]},
+            {"role": "assistant", "content": "记住了"},
+        ]
+        worker = self._worker(memory_store=store)
+        ok = []
+        worker.finished_ok.connect(ok.append)
+        worker.run()
+
+        self.assertEqual(ok, ["记住了"])
+        self.assertEqual(store.facts, {"称呼": "叫我老张"})
+
+    @patch("app.ai_client.call_api")
+    def test_remember_fact_rejects_sensitive_values_without_writing(self, mock_api):
+        class FakeMemory:
+            def __init__(self):
+                self.facts = {}
+
+            def set_fact(self, key, value):
+                self.facts[key] = value
+
+        store = FakeMemory()
+        mock_api.side_effect = [
+            {"role": "assistant", "content": "", "tool_calls": [
+                tool_call("remember_fact", {"key": "密码", "value": "hunter2"})
+            ]},
+            {"role": "assistant", "content": "不能保存"},
+        ]
+        worker = self._worker(memory_store=store)
+        worker.run()
+
+        self.assertEqual(store.facts, {})
+        second_messages = mock_api.call_args_list[1].args[1]
+        tool_messages = [m for m in second_messages if m.get("role") == "tool"]
+        payload = json.loads(tool_messages[0]["content"])
+        self.assertFalse(payload["ok"])
+        self.assertIn("敏感", payload["error"])
+
+    @patch("app.ai_client.run_readonly_tool", return_value={"cpu_percent": 12})
+    @patch("app.ai_client.call_api")
+    def test_usage_is_aggregated_across_tool_steps(self, mock_api, _mock_tool):
+        mock_api.side_effect = [
+            {
+                "role": "assistant", "content": "",
+                "tool_calls": [tool_call("get_system_status")],
+                "usage": {"prompt_tokens": 1000, "completion_tokens": 50},
+            },
+            {
+                "role": "assistant", "content": "状态正常",
+                "usage": {"prompt_tokens": 1100, "completion_tokens": 100},
+            },
+        ]
+        worker = ai_client.ChatWorker(
+            {
+                "ai": {
+                    "stream": False,
+                    "model": "deepseek-chat",
+                    "pricing": {
+                        "currency": "CNY",
+                        "input_cache_hit": 0.02,
+                        "input_cache_miss": 1.0,
+                        "output": 2.0,
+                    },
+                },
+                "agent": {"max_steps": 2, "max_actions_per_step": 2},
+            },
+            [{"role": "user", "content": "状态"}],
+        )
+        reports = []
+        worker.usage_ready.connect(reports.append)
+        worker.run()
+
+        self.assertEqual(len(reports), 1)
+        report = reports[0]
+        self.assertEqual(report["requests"], 2)
+        self.assertEqual(report["prompt_tokens"], 2100)
+        self.assertEqual(report["completion_tokens"], 150)
+        self.assertAlmostEqual(report["cost"], 0.0024)
+
+    @patch("app.ai_client.run_readonly_tool", return_value={"ok": True})
+    @patch("app.ai_client.call_api")
+    def test_step_limit_stops_runaway_tool_loop(self, mock_api, _mock_tool):
+        mock_api.side_effect = lambda *args, **kwargs: {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [tool_call("get_system_status")],
+        }
+        worker = self._worker(max_steps=2)
+        errors = []
+        worker.finished_err.connect(errors.append)
+        worker.run()
+
+        self.assertEqual(len(errors), 1)
+        self.assertIn("次数过多", errors[0])
+        self.assertEqual(mock_api.call_count, 2)
+
+    @patch("app.ai_client.call_api")
+    def test_invalid_tool_json_is_reported_back(self, mock_api):
+        mock_api.side_effect = [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{
+                    "id": "call-bad",
+                    "type": "function",
+                    "function": {"name": "get_system_status", "arguments": "not json"},
+                }],
+            },
+            {"role": "assistant", "content": "参数有问题，我重试"},
+        ]
+        worker = self._worker()
+        ok = []
+        worker.finished_ok.connect(ok.append)
+        worker.run()
+
+        self.assertEqual(ok, ["参数有问题，我重试"])
+        second_messages = mock_api.call_args_list[1].args[1]
+        tool_messages = [m for m in second_messages if m.get("role") == "tool"]
+        payload = json.loads(tool_messages[0]["content"])
+        self.assertFalse(payload["ok"])
+        self.assertIn("JSON", payload["error"])
+
+
+if __name__ == "__main__":
+    unittest.main()

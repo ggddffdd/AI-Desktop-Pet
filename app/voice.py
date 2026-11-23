@@ -1,0 +1,1165 @@
+"""Continuous voice-chat control for the desktop pet."""
+import array
+from collections import deque
+import queue
+import io
+import json
+import math
+import os
+from pathlib import Path
+import re
+import urllib.error
+import urllib.request
+import wave
+
+from PySide6.QtCore import QByteArray, QBuffer, QIODevice, QThread, QTimer, QUrl, Qt, Signal
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtMultimedia import (
+    QAudioFormat, QAudioOutput, QAudioSource, QMediaDevices, QMediaPlayer,
+)
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QWidget
+
+from . import config as cfg, net, speaker
+
+ASR_URL = "https://api.deepseek.com/v1/tools/asr"
+TTS_URL = "https://api.deepseek.com/v1/tools/tts"
+# DeepSeek TTS currently exposes two voices: stella (female) and tide (male).
+TTS_VOICE_ID = "tide"
+TTS_VOICES = ("stella", "tide")
+# edge-tts（免费、免 Key）音色：沿用 DeepSeek 的男女声选择，映射到微软 neural 音色。
+EDGE_VOICES = {"stella": "zh-CN-XiaoxiaoNeural", "tide": "zh-CN-YunxiNeural"}
+EDGE_VOICE_FALLBACK = "zh-CN-YunxiNeural"
+# edge-tts 会把半角标点逐字念出来，朗读前清掉（照搬小臭玩AI已验证的清洗规则）。
+_EDGE_TTS_HALF = {ord(c): " " for c in "\"'`*_{}[]()#+-=|^~\\<>/@!$%&?.;,"}
+_EDGE_TTS_REMOVE = re.compile(
+    r"(?:\*\*|__|~~|``|#+\s*)"
+    r"|\[[^\]]*\]\([^)]*\)"
+    r"|`[^`]*`"
+    r"|[【】〖〗《》〈〉「」『』“”‘’]"
+    r"|[\(\)（）\[\]\{\}<>]"
+    r"|[·•–—…]"
+)
+SUPPORTED_RATES = (8000, 16000, 22050, 24000, 32000, 44100, 48000)
+MAX_AUDIO_BYTES = 8 * 1024 * 1024 - 4096
+KWS_DIR = Path(cfg.resource(os.path.join("models", "sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01")))
+KWS_SAMPLE_RATE = 16000
+
+
+class KwsWorker(QThread):
+    """本地唤醒词模型：后台加载 + 后台逐帧推理，不占用 UI 线程。
+
+    音频帧由主线程投进队列；命中唤醒词时发 wake 信号回主线程。
+    模型对象只在本线程创建/使用，避免跨线程共享 sherpa stream。
+    """
+
+    loaded = Signal()
+    failed = Signal(str)
+    wake = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._running = True
+        self._frames = queue.Queue(maxsize=64)
+        self._spotter = None
+        self._stream = None
+        self._np = None
+        self._channels = 1
+        self._source_rate = KWS_SAMPLE_RATE
+
+    def configure(self, channels, source_rate):
+        self._channels = max(1, int(channels or 1))
+        self._source_rate = int(source_rate or KWS_SAMPLE_RATE)
+
+    def submit(self, frame):
+        if not self._running:
+            return
+        try:
+            self._frames.put_nowait(bytes(frame))
+        except queue.Full:
+            pass  # 掉帧好过卡界面：20ms 一帧，积压时最新声音更重要
+
+    def stop(self):
+        self._running = False
+
+    def _load(self):
+        files = {
+            "tokens": KWS_DIR / "tokens.txt",
+            "encoder": KWS_DIR / "encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx",
+            "decoder": KWS_DIR / "decoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx",
+            "joiner": KWS_DIR / "joiner-epoch-12-avg-2-chunk-16-left-64.int8.onnx",
+            "keywords_file": KWS_DIR / "keywords.txt",
+        }
+        missing = [path.name for path in files.values() if not path.is_file()]
+        if missing:
+            raise RuntimeError("本地唤醒词模型文件缺失：" + "、".join(missing))
+        try:
+            import numpy as np
+            import sherpa_onnx
+        except ImportError as exc:
+            raise RuntimeError("缺少本地唤醒词运行库，请在 Python 3.12 中安装 requirements.txt。") from exc
+        self._np = np
+        self._spotter = sherpa_onnx.KeywordSpotter(
+            **{key: str(path) for key, path in files.items()},
+            num_threads=max(1, min(2, os.cpu_count() or 1)),
+            sample_rate=KWS_SAMPLE_RATE,
+            keywords_score=2.5,
+            keywords_threshold=0.12,
+            provider="cpu",
+        )
+        self._stream = self._spotter.create_stream()
+
+    def _detect(self, frame):
+        np = self._np
+        samples = np.frombuffer(frame, dtype=np.int16).astype(np.float32) / 32768.0
+        if self._channels > 1:
+            samples = samples.reshape(-1, self._channels).mean(axis=1, dtype=np.float32)
+        if self._source_rate != KWS_SAMPLE_RATE:
+            count = max(1, round(len(samples) * KWS_SAMPLE_RATE / self._source_rate))
+            src = np.arange(len(samples), dtype=np.float32)
+            dst = np.arange(count, dtype=np.float32) * self._source_rate / KWS_SAMPLE_RATE
+            samples = np.interp(dst, src, samples).astype(np.float32)
+        # sherpa-onnx 2.x: accept_waveform 属于 stream，不属于 spotter。
+        # 之前误写成 spotter 导致唤醒词推理必抛 AttributeError（测试用 mock 未覆盖到）。
+        self._stream.accept_waveform(KWS_SAMPLE_RATE, samples)
+        while self._spotter.is_ready(self._stream):
+            self._spotter.decode_stream(self._stream)
+            if self._spotter.get_result(self._stream):
+                self._spotter.reset_stream(self._stream)
+                return True
+        return False
+
+    def run(self):
+        try:
+            self._load()
+        except Exception as exc:
+            self.failed.emit(str(exc))
+            return
+        self.loaded.emit()
+        while self._running:
+            try:
+                frame = self._frames.get(timeout=0.1)
+            except queue.Empty:
+                continue
+            if not self._running:
+                return
+            try:
+                if self._detect(frame):
+                    self.wake.emit()
+            except Exception as exc:
+                self.failed.emit(f"唤醒词识别异常：{exc}")
+                return
+
+
+class AsrWorker(QThread):
+    recognized = Signal(str)
+    failed = Signal(str)
+
+    def __init__(self, wav_data, api_key, config=None, parent=None):
+        super().__init__(parent)
+        self.wav_data = wav_data
+        self.api_key = api_key
+        self.config = config or {}
+
+    def run(self):
+        boundary = "----AIDesktopPetVoiceBoundary7MA4YWxkTrZu0gW"
+        body = (
+            f"--{boundary}\r\n"
+            'Content-Disposition: form-data; name="file"; filename="voice.wav"\r\n'
+            "Content-Type: audio/wav\r\n\r\n"
+        ).encode("ascii") + self.wav_data + f"\r\n--{boundary}--\r\n".encode("ascii")
+        req = urllib.request.Request(
+            ASR_URL,
+            data=body,
+            headers={
+                "Authorization": "Bearer " + self.api_key,
+                "Content-Type": "multipart/form-data; boundary=" + boundary,
+            },
+            method="POST",
+        )
+        try:
+            with net.urlopen(req, config=self.config, timeout=90) as response:
+                result = json.loads(response.read().decode("utf-8"))
+            transcript = (result.get("text") or "").strip()
+            if transcript:
+                self.recognized.emit(transcript)
+            else:
+                self.failed.emit("没有识别到语音，请再说一次。")
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", "ignore")[:220]
+            self.failed.emit(f"语音识别失败（HTTP {exc.code}）：{detail}")
+        except Exception as exc:
+            self.failed.emit(f"语音识别失败：{exc}")
+
+
+def _pcm_to_float(pcm, source_rate, channels):
+    """int16 PCM bytes -> mono float32 samples at 16k (speaker model input)."""
+    import numpy as np
+    samples = np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0
+    if channels > 1:
+        samples = samples.reshape(-1, channels).mean(axis=1, dtype=np.float32)
+    if source_rate != speaker.SAMPLE_RATE:
+        count = max(1, round(len(samples) * speaker.SAMPLE_RATE / source_rate))
+        src = np.arange(len(samples), dtype=np.float32)
+        dst = np.arange(count, dtype=np.float32) * source_rate / speaker.SAMPLE_RATE
+        samples = np.interp(dst, src, samples).astype(np.float32)
+    return samples
+
+
+class SpeakerCheckWorker(QThread):
+    """Confirm the speaker is the enrolled owner before sending audio to ASR."""
+
+    passed = Signal(float)   # cosine score when accepted
+    rejected = Signal(float)  # cosine score when rejected
+    failed = Signal(str)
+
+    def __init__(self, pcm, source_rate, channels, enrolled, threshold, parent=None):
+        super().__init__(parent)
+        self.pcm = pcm
+        self.source_rate = source_rate
+        self.channels = channels
+        self.enrolled = enrolled
+        self.threshold = threshold
+
+    def run(self):
+        try:
+            verifier = speaker.SpeakerVerifier(threshold=self.threshold)
+            samples = _pcm_to_float(self.pcm, self.source_rate, self.channels)
+            ok, score = verifier.verify(samples, self.enrolled)
+            (self.passed if ok else self.rejected).emit(score)
+        except Exception as exc:
+            self.failed.emit(str(exc))
+
+
+class SpeakerEnrollWorker(QThread):
+    """Extract an embedding from a sample utterance and save the voiceprint."""
+
+    done = Signal(str)   # saved path
+    failed = Signal(str)
+
+    def __init__(self, pcm, source_rate, channels, parent=None):
+        super().__init__(parent)
+        self.pcm = pcm
+        self.source_rate = source_rate
+        self.channels = channels
+
+    def run(self):
+        try:
+            verifier = speaker.SpeakerVerifier()
+            samples = _pcm_to_float(self.pcm, self.source_rate, self.channels)
+            emb = verifier.embedding(samples)
+            path = speaker.save_voiceprint(emb)
+            self.done.emit(path)
+        except Exception as exc:
+            self.failed.emit(str(exc))
+
+
+def tts_voice_id(config=None):
+    """Return the configured TTS voice, defaulting to the male voice."""
+    system = (config or {}).get("system", {})
+    if not isinstance(system, dict):
+        system = {}
+    voice = str(system.get("tts_voice", TTS_VOICE_ID) or TTS_VOICE_ID).strip().lower()
+    return voice if voice in TTS_VOICES else TTS_VOICE_ID
+
+
+def tts_payload(text, config=None):
+    """Build the small TTS request payload; separated out for tests."""
+    return {
+        "text": text,
+        "voice_id": tts_voice_id(config),
+        "format": "wav",
+        "filter_markdown": True,
+    }
+
+
+def edge_tts_voice(config=None):
+    """Map the DeepSeek voice choice to a Microsoft neural voice.
+
+    The user-facing setting stays the same (stella/tide); only the engine behind
+    it changes. Unknown values fall back to the male voice, matching tts_voice_id.
+    """
+    return EDGE_VOICES.get(tts_voice_id(config), EDGE_VOICE_FALLBACK)
+
+
+def sanitize_edge_text(text):
+    """Strip markdown/symbols edge-tts would otherwise read out literally.
+
+    Order matters: remove whole constructs (links, code, brackets) first, then
+    translate leftover half-width punctuation. Translating first would break the
+    link pattern ``[x](url)`` and leave the URL to be read out loud.
+    """
+    cleaned = _EDGE_TTS_REMOVE.sub(" ", text or "")
+    cleaned = cleaned.translate(_EDGE_TTS_HALF)
+    cleaned = re.sub(r"(?m)^\s*[-*•]\s+", "", cleaned)
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def tts_proxy(config=None):
+    """Explicit http(s) proxy for edge-tts; 'system'/empty means let aiohttp decide."""
+    try:
+        proxy = net.normalize_proxy((config or {}).get("ai", {}).get("proxy", ""))
+    except (ValueError, AttributeError):
+        return None
+    return proxy if proxy and "://" in proxy else None
+
+
+class TtsWorker(QThread):
+    audio_ready = Signal(bytes)
+    failed = Signal(str)
+
+    def __init__(self, text, api_key, config=None, parent=None):
+        super().__init__(parent)
+        self.text = text
+        self.api_key = api_key
+        self.config = config or {}
+
+    def run(self):
+        payload = json.dumps(tts_payload(self.text, self.config)).encode("utf-8")
+        req = urllib.request.Request(
+            TTS_URL,
+            data=payload,
+            headers={
+                "Authorization": "Bearer " + self.api_key,
+                "Content-Type": "application/json",
+            },
+            method="POST",
+        )
+        try:
+            with net.urlopen(req, config=self.config, timeout=90) as response:
+                audio = response.read()
+            if not audio.startswith(b"RIFF") or b"WAVE" not in audio[:16]:
+                raise ValueError("语音服务返回的音频格式无效")
+            self.audio_ready.emit(audio)
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", "ignore")[:220]
+            self.failed.emit(f"语音播报失败（HTTP {exc.code}）：{detail}")
+        except Exception as exc:
+            self.failed.emit(f"语音播报失败：{exc}")
+
+
+class EdgeTtsWorker(QThread):
+    """Free cloud TTS via edge-tts (no API key). Runs off the UI thread.
+
+    edge_tts is imported lazily: it pulls in aiohttp and is slow to import, so a
+    cold start should not pay that cost unless speech is actually requested.
+    Output is mp3 bytes, which QMediaPlayer plays the same way as the DS wav.
+    """
+
+    audio_ready = Signal(bytes)
+    failed = Signal(str)
+
+    def __init__(self, text, config=None, parent=None):
+        super().__init__(parent)
+        self.text = text
+        self.config = config or {}
+
+    def run(self):
+        try:
+            import asyncio
+            import edge_tts
+        except ImportError as exc:
+            self.failed.emit(f"缺少 edge-tts 运行库：{exc}")
+            return
+        clean = sanitize_edge_text(self.text) or self.text
+        path = os.path.join(
+            cfg.APP_DATA_DIR if hasattr(cfg, "APP_DATA_DIR") else ".",
+            f"pet_tts_{os.getpid()}_{id(self)}.mp3",
+        )
+        try:
+            proxy = tts_proxy(self.config)
+            voice = edge_tts_voice(self.config)
+            communicate = edge_tts.Communicate(clean, voice, proxy=proxy)
+            asyncio.run(communicate.save(path))
+            with open(path, "rb") as f:
+                audio = f.read()
+            if len(audio) < 128:
+                raise ValueError("edge-tts 返回的音频为空")
+            self.audio_ready.emit(audio)
+        except Exception as exc:
+            self.failed.emit(f"edge-tts 朗读失败：{exc}")
+        finally:
+            try:
+                if os.path.exists(path):
+                    os.remove(path)
+            except OSError:
+                pass
+
+
+class VoiceBar(QWidget):
+    """Always-visible voice toggle anchored beneath the desktop pet."""
+    transcript_ready = Signal(str)
+    state_changed = Signal(str)
+    status_message = Signal(str)
+    enroll_done = Signal(str)    # 声纹录入完成，参数是保存路径
+    enroll_failed = Signal(str)
+
+    def __init__(self, config, parent=None):
+        self.always_on_top = bool(config.get("pet", {}).get("always_on_top", True))
+        flags = (
+            Qt.WindowType.Tool
+            | Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowDoesNotAcceptFocus
+        )
+        if self.always_on_top:
+            flags |= Qt.WindowType.WindowStaysOnTopHint
+        super().__init__(parent, flags)
+        self.enabled = config.get("system", {}).get("enable_voice_input", False)
+        self._awaiting_wake_command = False
+        self._wake_command_timer = QTimer(self)
+        self._wake_command_timer.setSingleShot(True)
+        self._wake_command_timer.timeout.connect(self._expire_wake_command)
+        self.listening_mode = False
+        self.api_key = ""
+        self.source = None
+        self.capture_device = None
+        self.capture_io = None
+        self.audio_format = None
+        self.recording = False
+        self.asr_worker = None
+        self.tts_worker = None
+        self.speaker_worker = None
+        self._tts_fallback_text = ""
+        self._tts_fallback_config = {}
+        self.system_config = config.get("system", {}) if isinstance(config, dict) else {}
+        self._enrolling = False
+        self._enroll_frames = bytearray()
+        self.kws_worker = None
+        self._orphan_workers = []   # 网络超时仍在跑的 worker：保持引用，避免销毁运行中的 QThread
+        self._speech_callback = None
+        self.playback_buffer = None
+        self._audio_pending = bytearray()
+        self._pre_roll = deque(maxlen=15)
+        self._speech_frames = bytearray()
+        self._speech_started = False
+        self._speech_streak = 0
+        self._silence_frames = 0
+        self._noise_floor = 160.0
+        self._frame_bytes = 0
+        self._max_utterance_bytes = 0
+        self._keyword_spotter = None
+        self._keyword_stream = None
+        self._numpy = None
+        self._kws_feedback_timer = QTimer(self)
+        self._kws_feedback_timer.setSingleShot(True)
+        self._kws_feedback_timer.timeout.connect(self._restore_kws_idle_note)
+
+        self.setWindowTitle("小伴语音对话")
+        self.setFixedSize(180, 42)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(3, 3, 3, 3)
+        layout.setSpacing(5)
+
+        self.button = QPushButton("🎙")
+        self.button.setFixedSize(38, 34)
+        self.button.setCheckable(True)
+        self.button.setEnabled(self.enabled)
+        self.button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.button.setToolTip(
+            "点击开始/停止语音监听。待机时在本机识别“小伴小伴”；唤醒后的需求会发送到 DeepSeek。"
+            if self.enabled else "语音功能当前关闭，不会访问麦克风。"
+        )
+        self.button.setStyleSheet(
+            "QPushButton{background:#5146B8;color:white;border:0;border-radius:15px;"
+            "font-size:16px;font-weight:600;padding:2px;}"
+            "QPushButton:checked{background:#D94F70;}"
+            "QPushButton:disabled{background:#9A96C9;color:#F4F3FA;}"
+        )
+        self.button.toggled.connect(self._on_toggle)
+        layout.addWidget(self.button)
+
+        self.note = QLabel("点话筒后喊“小伴小伴”" if self.enabled else "语音关闭")
+        self.note.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.note.setWordWrap(True)
+        self.note.setStyleSheet(
+            "color:#494754;font-size:10px;background:rgba(255,255,255,235);border-radius:8px;padding:3px;"
+        )
+        layout.addWidget(self.note)
+
+        self.audio_output = QAudioOutput(self)
+        self.audio_output.setVolume(0.85)
+        self.player = QMediaPlayer(self)
+        self.player.setAudioOutput(self.audio_output)
+        self.player.mediaStatusChanged.connect(self._on_media_status)
+        self.player.errorOccurred.connect(self._on_media_error)
+
+    def reposition(self, pet):
+        pet_center = pet.frameGeometry().center()
+        screen = QGuiApplication.screenAt(pet_center) or QGuiApplication.primaryScreen()
+        bounds = screen.availableGeometry()
+        x = pet.x() + (pet.width() - self.width()) // 2
+        y = pet.y() + pet.height() + 5
+        if y + self.height() > bounds.bottom() + 1:
+            y = pet.y() - self.height() - 5
+        x = min(max(x, bounds.left()), bounds.right() - self.width() + 1)
+        y = min(max(y, bounds.top()), bounds.bottom() - self.height() + 1)
+        self.move(x, y)
+
+    def show_status(self, text):
+        self.note.setText(text)
+        self.note.setToolTip(text)
+        self.status_message.emit(text)
+
+    def set_always_on_top(self, enabled):
+        """Apply the pet's always-on-top setting to the separate voice bar."""
+        enabled = bool(enabled)
+        if enabled == self.always_on_top:
+            return
+        was_visible = self.isVisible()
+        position = self.pos()
+        self.always_on_top = enabled
+        self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, enabled)
+        if was_visible:
+            self.move(position)
+            self.show()
+
+    def set_enabled(self, enabled):
+        """Apply a settings change without restarting the app."""
+        enabled = bool(enabled)
+        if self.enabled == enabled:
+            return
+        self.enabled = enabled
+        self.button.setEnabled(enabled)
+        if not enabled:
+            self.stop_conversation()
+            self.note.setText("语音关闭")
+            self.button.setToolTip("语音功能当前关闭，不会访问麦克风。")
+        else:
+            self.note.setText("点话筒后喊“小伴小伴”")
+            self.button.setToolTip(
+                "点击开始/停止语音监听。待机时在本机识别“小伴小伴”；"
+                "唤醒后的需求会发送到 DeepSeek。"
+            )
+
+    def _on_toggle(self, active):
+        if not active:
+            self.stop_conversation()
+            return
+        try:
+            # 语音识别（ASR）与朗读（TTS）只有 DeepSeek 提供这两个接口，
+            # 所以这一步固定用 DeepSeek 的 Key；聊天模型可以换成智谱/Agnes 等，
+            # 转写出来的文字照常走当前配置的模型。
+            key = cfg.provider_key("deepseek")
+            if not key:
+                raise RuntimeError(
+                    "语音识别与朗读需要一把 DeepSeek Key（其他通道没有这两个接口）。"
+                    "聊天模型可以另设：请在设置→AI 里把模型临时切回 DeepSeek，"
+                    "点「设置/更换 Key」填一把，再切回你要的模型即可。"
+                )
+            self.api_key = key
+            # 模型加载放到后台：点话筒不再同步加载 3 个 ONNX 卡住界面。
+            # 加载完成后由 _on_kws_loaded 再开麦克风，避免丢唤醒词。
+            self.note.setText("正在加载本地唤醒模型…")
+            self.kws_worker = KwsWorker(self)
+            self.kws_worker.loaded.connect(self._on_kws_loaded)
+            self.kws_worker.failed.connect(self._on_kws_failed)
+            self.kws_worker.wake.connect(self._on_wake_detected)
+            self.kws_worker.start()
+        except Exception as exc:
+            self._turn_off(str(exc))
+
+    def _on_kws_loaded(self):
+        if self.kws_worker is None or not self.button.isChecked():
+            return
+        self.listening_mode = True
+        self._awaiting_wake_command = False
+        self.button.setText("⏹")
+        self.note.setText("喊“小伴小伴”唤醒")
+        self._start_capture()
+
+    def _on_kws_failed(self, message):
+        self._turn_off(message)
+
+    def _on_wake_detected(self):
+        if not self.listening_mode or self._awaiting_wake_command:
+            return
+        self._kws_feedback_timer.stop()
+        self._awaiting_wake_command = True
+        self._wake_command_timer.start(8000)
+        self._reset_vad()
+        self.note.setText("已唤醒 · 请说需求（8 秒内）")
+        self.state_changed.emit("listening")
+
+    def _turn_off(self, message=None):
+        self.listening_mode = False
+        self.recording = False
+        self._stop_kws_worker()
+        self._wake_command_timer.stop()
+        self._kws_feedback_timer.stop()
+        self._awaiting_wake_command = False
+        callback = self._speech_callback
+        self._speech_callback = None
+        self._stop_capture()
+        self.player.stop()
+        self.player.setSource(QUrl())
+        self._clear_playback_buffer()
+        if self.button.isChecked():
+            self.button.blockSignals(True)
+            self.button.setChecked(False)
+            self.button.blockSignals(False)
+        self.button.setText("🎙")
+        self.note.setText(message or ("点话筒后喊“小伴小伴”" if self.enabled else "语音关闭"))
+        self.state_changed.emit("idle")
+        if callback:
+            callback()
+
+    def _retire_worker(self, attr):
+        """安全回收一个 QThread；运行中且超时未退的保留引用直到结束。
+
+        直接丢弃运行中的 QThread 会触发 "QThread: Destroyed while thread is
+        still running" 崩溃。网络 worker 的超时是 90s，不能无限 block UI，
+        所以用 orphan 列表持有引用 + deleteLater 收尾。
+        """
+        worker = getattr(self, attr, None)
+        if worker is None:
+            return
+        setattr(self, attr, None)
+        try:
+            stop = getattr(worker, "stop", None)
+            if callable(stop):
+                stop()
+        except Exception:
+            pass
+        if worker.isRunning():
+            worker.wait(2000)
+        if worker.isRunning():
+            self._orphan_workers.append(worker)
+            worker.finished.connect(
+                lambda w=worker: (self._orphan_workers.remove(w), w.deleteLater())
+                if w in self._orphan_workers else None
+            )
+        else:
+            worker.deleteLater()
+
+    def _stop_kws_worker(self):
+        if self.kws_worker is not None:
+            self.kws_worker.stop()
+            self.kws_worker.wait(1500)
+            self.kws_worker = None
+
+    def _retire_all_workers(self):
+        self._stop_kws_worker()
+        self._retire_worker("asr_worker")
+        self._retire_worker("tts_worker")
+        self._retire_worker("speaker_worker")
+
+    def shutdown(self):
+        """应用退出时调用：停监听并等所有后台线程收尾，避免退出崩溃。"""
+        try:
+            self._turn_off()
+        except Exception:
+            pass
+        self._retire_all_workers()
+        for worker in list(self._orphan_workers):
+            try:
+                if worker.isRunning():
+                    worker.wait(5000)
+            except Exception:
+                pass
+
+    def stop_conversation(self):
+        self._turn_off()
+        self._retire_worker("asr_worker")
+        self._retire_worker("tts_worker")
+        self._retire_worker("speaker_worker")
+
+    def _choose_format(self, device):
+        preferred = device.preferredFormat()
+        if (
+            preferred.sampleFormat() == QAudioFormat.SampleFormat.Int16
+            and preferred.sampleRate() == KWS_SAMPLE_RATE
+            and preferred.channelCount() == 1
+        ):
+            return preferred
+        formats = [(KWS_SAMPLE_RATE, 1)]
+        formats.extend(
+            (rate, channels)
+            for rate in SUPPORTED_RATES if rate != KWS_SAMPLE_RATE
+            for channels in (1, 2)
+        )
+        for rate, channels in formats:
+            fmt = QAudioFormat()
+            fmt.setSampleRate(rate)
+            fmt.setChannelCount(channels)
+            fmt.setSampleFormat(QAudioFormat.SampleFormat.Int16)
+            if device.isFormatSupported(fmt):
+                return fmt
+        raise RuntimeError(f"麦克风“{device.description()}”未报告支持的 16-bit PCM 格式。")
+
+    def _load_keyword_spotter(self):
+        if self._keyword_spotter is not None:
+            return
+        files = {
+            "tokens": KWS_DIR / "tokens.txt",
+            "encoder": KWS_DIR / "encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx",
+            "decoder": KWS_DIR / "decoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx",
+            "joiner": KWS_DIR / "joiner-epoch-12-avg-2-chunk-16-left-64.int8.onnx",
+            "keywords_file": KWS_DIR / "keywords.txt",
+        }
+        missing = [path.name for path in files.values() if not path.is_file()]
+        if missing:
+            raise RuntimeError("本地唤醒词模型文件缺失：" + "、".join(missing))
+        try:
+            import numpy as np
+            import sherpa_onnx
+        except ImportError as exc:
+            raise RuntimeError("缺少本地唤醒词运行库，请在 Python 3.12 中安装 requirements.txt。") from exc
+        self._numpy = np
+        self._keyword_spotter = sherpa_onnx.KeywordSpotter(
+            **{key: str(path) for key, path in files.items()},
+            num_threads=max(1, min(2, os.cpu_count() or 1)),
+            sample_rate=KWS_SAMPLE_RATE,
+            keywords_score=2.5,
+            keywords_threshold=0.12,
+            provider="cpu",
+        )
+        self._keyword_stream = self._keyword_spotter.create_stream()
+
+    def _start_capture(self):
+        if not self.listening_mode or self.recording:
+            return
+        try:
+            device = QMediaDevices.defaultAudioInput()
+            if device.isNull():
+                raise RuntimeError("没有检测到麦克风，请检查 Windows 音频输入设置。")
+            self.capture_device = device
+            self.audio_format = self._choose_format(device)
+            sample_bytes = 2 * self.audio_format.channelCount()
+            self._frame_bytes = max(sample_bytes, (self.audio_format.sampleRate() * sample_bytes // 50))
+            self._frame_bytes -= self._frame_bytes % sample_bytes
+            self._max_utterance_bytes = min(
+                MAX_AUDIO_BYTES,
+                self.audio_format.sampleRate() * sample_bytes * 120,
+            )
+            self.source = QAudioSource(device, self.audio_format, self)
+            self.source.stateChanged.connect(self._on_capture_state_changed)
+            self.capture_io = self.source.start()
+            if self._has_capture_error():
+                raise RuntimeError(self._capture_error_text())
+            if self.capture_io is None:
+                raise RuntimeError("Qt 未提供麦克风录音流。")
+            self.capture_io.readyRead.connect(self._read_audio)
+            if self.kws_worker is not None:
+                self.kws_worker.configure(
+                    self.audio_format.channelCount(), self.audio_format.sampleRate()
+                )
+            self.recording = True
+            self._reset_vad()
+            self.button.setText("⏹")
+            self.note.setText(
+                "已唤醒 · 请说需求（8 秒内）"
+                if self._awaiting_wake_command else "本地待命 · 喊“小伴小伴”"
+            )
+            self.state_changed.emit("listening")
+        except Exception as exc:
+            self._turn_off(str(exc))
+
+    def _capture_error_text(self):
+        if self.source is None:
+            return "Qt 音频设备不可用。"
+        err = self.source.error()
+        state = self.source.state()
+        err_name = getattr(err, "name", str(err))
+        state_name = getattr(state, "name", str(state))
+        device_name = self.capture_device.description() if self.capture_device else "未知设备"
+        fmt = self.audio_format
+        fmt_text = f"{fmt.sampleRate()} Hz / {fmt.channelCount()} 声道 / PCM16"
+        return f"Qt 录音启动失败（{err_name}，{state_name}）：{device_name}，{fmt_text}。"
+
+    def _has_capture_error(self):
+        if self.source is None:
+            return True
+        error = self.source.error()
+        return getattr(error, "name", str(error)).split(".")[-1] != "NoError"
+
+    def _on_capture_state_changed(self):
+        # 注意：不能带参数。PySide6 6.11 的 QAudioSource.stateChanged 传的是
+        # QAudio::State，带参数的槽会抛 TypeError（Cannot call meta function
+        # "slot(QAudio::State)"），用无参槽即可正常接收。
+        if self.recording and self.source is not None and self._has_capture_error():
+            self._turn_off(self._capture_error_text())
+
+    def _stop_capture(self):
+        self.recording = False
+        if self.source is not None:
+            self.source.stop()
+            self.source.deleteLater()
+            self.source = None
+        self.capture_io = None
+        self.capture_device = None
+        self.audio_format = None
+
+    def _reset_vad(self):
+        self._audio_pending.clear()
+        self._pre_roll.clear()
+        self._speech_frames.clear()
+        self._speech_started = False
+        self._speech_streak = 0
+        self._silence_frames = 0
+
+    def _read_audio(self):
+        if not self.recording or self.capture_io is None:
+            return
+        self._audio_pending.extend(bytes(self.capture_io.readAll()))
+        while len(self._audio_pending) >= self._frame_bytes and self.recording:
+            frame = bytes(self._audio_pending[:self._frame_bytes])
+            del self._audio_pending[:self._frame_bytes]
+            self._process_frame(frame)
+
+    @staticmethod
+    def _rms(frame):
+        samples = array.array("h")
+        samples.frombytes(frame)
+        if not samples:
+            return 0
+        total = sum(int(sample) * int(sample) for sample in samples)
+        return math.sqrt(total / len(samples))
+
+    def _process_frame(self, frame):
+        if self._enrolling:
+            self._enroll_frames.extend(frame)
+            # 3 秒 @16k mono ≈ 96000 字节；按实际帧率估算，够长即停。
+            seconds = len(self._enroll_frames) / (
+                self.audio_format.sampleRate() * self.audio_format.channelCount() * 2
+            ) if self.audio_format else 0
+            self.note.setText(f"正在录入声纹… {min(3, int(seconds))}/3 秒")
+            if seconds >= 3.0:
+                self._finish_enrollment()
+            return
+        if not self._awaiting_wake_command:
+            if self._rms(frame) >= 300 and not self._kws_feedback_timer.isActive():
+                self.note.setText("听到声音 · 正在本机识别唤醒词")
+                self._kws_feedback_timer.start(1500)
+            # 唤醒词推理在 KwsWorker 后台线程；这里只投帧，UI 不卡。
+            if self.kws_worker is not None:
+                self.kws_worker.submit(frame)
+            return
+
+        level = self._rms(frame)
+        threshold = max(420, int(self._noise_floor * 2.2))
+        if not self._speech_started:
+            self._pre_roll.append(frame)
+            if level < threshold:
+                # Slowly follow steady room noise, but do not let loud sounds
+                # raise the gate while a speech candidate is being detected.
+                self._noise_floor = max(80.0, self._noise_floor * 0.96 + level * 0.04)
+            self._speech_streak = self._speech_streak + 1 if level >= threshold else 0
+            if self._speech_streak >= 5:
+                self._speech_started = True
+                if self._awaiting_wake_command:
+                    self._wake_command_timer.stop()
+                self._speech_frames = bytearray()
+                for earlier in self._pre_roll:
+                    if self._rms(earlier) >= threshold:
+                        self._speech_frames.extend(earlier)
+                    else:
+                        self._speech_frames.extend(bytes(len(earlier)))
+                self._silence_frames = 0
+            return
+
+        voice = level >= threshold
+        # Gate quiet frames so the ASR service receives less steady ambient
+        # noise between syllables. Speech frames remain untouched.
+        self._speech_frames.extend(frame if voice else bytes(len(frame)))
+        self._silence_frames = 0 if voice else self._silence_frames + 1
+        # 20 ms frames; 700 ms quiet ends an utterance. The upload size cap also
+        # bounds an unusually long turn on high-rate stereo devices.
+        if self._silence_frames >= 35 or len(self._speech_frames) >= self._max_utterance_bytes:
+            self._finish_utterance()
+
+    def _detect_wake_word(self, frame):
+        if self._keyword_spotter is None or self._keyword_stream is None:
+            return False
+        samples = self._numpy.frombuffer(frame, dtype=self._numpy.int16).astype(self._numpy.float32) / 32768.0
+        channels = self.audio_format.channelCount()
+        if channels > 1:
+            samples = samples.reshape(-1, channels).mean(axis=1, dtype=self._numpy.float32)
+        source_rate = self.audio_format.sampleRate()
+        if source_rate != KWS_SAMPLE_RATE:
+            target_count = max(1, round(len(samples) * KWS_SAMPLE_RATE / source_rate))
+            source_positions = self._numpy.arange(len(samples), dtype=self._numpy.float32)
+            target_positions = self._numpy.arange(target_count, dtype=self._numpy.float32) * source_rate / KWS_SAMPLE_RATE
+            samples = self._numpy.interp(target_positions, source_positions, samples).astype(self._numpy.float32)
+        self._keyword_stream.accept_waveform(KWS_SAMPLE_RATE, samples)
+        while self._keyword_spotter.is_ready(self._keyword_stream):
+            self._keyword_spotter.decode_stream(self._keyword_stream)
+            if self._keyword_spotter.get_result(self._keyword_stream):
+                self._keyword_spotter.reset_stream(self._keyword_stream)
+                return True
+        return False
+
+    def start_enrollment(self):
+        """开始录入主人声纹：复用现有麦克风采集，说 3 秒话即可。
+
+        返回 True 表示已进入录入模式；调用方应已经开启了语音监听。
+        """
+        if not self.enabled:
+            self.enroll_failed.emit("请先开启语音输入。")
+            return False
+        if not speaker.model_path().is_file():
+            self.enroll_failed.emit("声纹模型缺失，无法录入。")
+            return False
+        # 录入模式不依赖唤醒词，直接开采集；不碰 button，避免触发 KWS 加载。
+        self.listening_mode = True
+        self._enrolling = True
+        self._enroll_frames = bytearray()
+        self._awaiting_wake_command = False
+        self._reset_vad()
+        if not self.recording:
+            self._start_capture()
+        self.note.setText("请说一句话，录入 3 秒…")
+        return True
+
+    def _finish_enrollment(self):
+        pcm = bytes(self._enroll_frames)
+        rate = self.audio_format.sampleRate() if self.audio_format else 16000
+        channels = self.audio_format.channelCount() if self.audio_format else 1
+        self._enrolling = False
+        self._enroll_frames = bytearray()
+        self._stop_capture()
+        self.note.setText("正在生成声纹…")
+        self._retire_worker("speaker_worker")
+        self.speaker_worker = SpeakerEnrollWorker(pcm, rate, channels, parent=self)
+        self.speaker_worker.done.connect(self._on_enroll_done)
+        self.speaker_worker.failed.connect(self._on_enroll_failed)
+        self.speaker_worker.start()
+
+    def _on_enroll_done(self, path):
+        self.note.setText("声纹已录入，以后只听你的指令")
+        self.enroll_done.emit(path)
+        if self.listening_mode:
+            QTimer.singleShot(400, self._start_capture)
+
+    def _on_enroll_failed(self, message):
+        self.note.setText("声纹录入失败")
+        self.enroll_failed.emit(message)
+
+    def _finish_utterance(self):
+        pcm = bytes(self._speech_frames)
+        if not self.audio_format:
+            return
+        rate = self.audio_format.sampleRate()
+        channels = self.audio_format.channelCount()
+        self._reset_vad()
+        if len(pcm) < rate * channels * 2 // 4:
+            return
+        self._stop_capture()
+        wav_io = io.BytesIO()
+        with wave.open(wav_io, "wb") as wav_file:
+            wav_file.setnchannels(channels)
+            wav_file.setsampwidth(2)
+            wav_file.setframerate(rate)
+            wav_file.writeframes(pcm)
+        self.button.setText("识别中 · 再点关闭")
+        self.note.setText("正在识别你刚才说的话…")
+        self.state_changed.emit("thinking")
+        wav_bytes = wav_io.getvalue()
+
+        enrolled = speaker.load_voiceprint()
+        enabled = bool(self.system_config.get("voiceprint_enabled", True))
+        if enabled and enrolled:
+            # 声纹确认：先验明说话人是不是主人，再决定要不要花 ASR 的钱。
+            self._retire_worker("speaker_worker")
+            self.speaker_worker = SpeakerCheckWorker(
+                pcm, rate, channels, enrolled,
+                float(self.system_config.get("voiceprint_threshold", 0.5) or 0.5),
+                parent=self,
+            )
+            self.speaker_worker.passed.connect(lambda score: self._on_speaker_ok(wav_bytes))
+            self.speaker_worker.rejected.connect(self._on_speaker_rejected)
+            self.speaker_worker.failed.connect(lambda msg: self._on_speaker_error(wav_bytes, msg))
+            self.speaker_worker.start()
+        else:
+            # 未注册声纹或用户关闭：保持原来的行为，直接送识别。
+            self._send_to_asr(wav_bytes)
+
+    def _send_to_asr(self, wav_bytes):
+        self._retire_worker("asr_worker")  # 连续说话时先回收上一次的识别线程
+        self.asr_worker = AsrWorker(
+            wav_bytes, self.api_key, config=cfg.load(), parent=self
+        )
+        self.asr_worker.recognized.connect(self._on_recognized)
+        self.asr_worker.failed.connect(self._on_asr_failed)
+        self.asr_worker.start()
+
+    def _on_speaker_ok(self, wav_bytes):
+        if self.listening_mode:
+            self._send_to_asr(wav_bytes)
+
+    def _on_speaker_rejected(self, score):
+        if not self.listening_mode:
+            return
+        # 不是主人（旁人/电视）：不送 ASR、不答复，直接回到待命。
+        self.note.setText("不是主人声音，已忽略（可关掉声纹确认）")
+        self.status_message.emit(f"声纹未通过（相似度 {score:.2f}），已忽略")
+        QTimer.singleShot(400, self._start_capture)
+
+    def _on_speaker_error(self, wav_bytes, message):
+        # 声纹模块自身故障不能让语音彻底失效：放行到 ASR，兼顾容错。
+        self.status_message.emit(f"声纹确认不可用，已放行：{message}")
+        self._send_to_asr(wav_bytes)
+
+    def _on_recognized(self, text):
+        if not self.listening_mode:
+            return
+        wake_prefix = re.match(
+            r"^\s*(?:(?:嘿|喂)\s*)?(?:小伴|小胖|小班)[\s,，、]*(?:小伴|小胖|小班)(?:[\s,，、:：。.!！]*)",
+            text,
+        )
+        if wake_prefix:
+            text = text[wake_prefix.end():].strip()
+        if not text:
+            if self._awaiting_wake_command:
+                self.note.setText("已唤醒 · 请说需求（8 秒内）")
+            else:
+                self.note.setText("本地待命 · 喊“小伴小伴”")
+            self._start_capture()
+            return
+        if self._awaiting_wake_command:
+            self._wake_command_timer.stop()
+            self._awaiting_wake_command = False
+        self.note.setText("你：" + text[:72])
+        self.transcript_ready.emit(text)
+
+    def _restore_kws_idle_note(self):
+        if self.listening_mode and not self._awaiting_wake_command and self.recording:
+            self.note.setText("本地待命 · 喊“小伴小伴”")
+
+    def _expire_wake_command(self):
+        if self.listening_mode and self._awaiting_wake_command:
+            self._awaiting_wake_command = False
+            self._reset_vad()
+            if self._keyword_spotter is not None and self._keyword_stream is not None:
+                self._keyword_spotter.reset_stream(self._keyword_stream)
+            self.note.setText("本地待命 · 喊“小伴小伴”唤醒")
+
+    def _on_asr_failed(self, message):
+        if not self.listening_mode:
+            return
+        self.note.setText(message)
+        self.status_message.emit(message)
+        self._start_capture()
+
+    def speak_reply(self, answer, on_finished=None):
+        if not self.listening_mode:
+            if on_finished:
+                on_finished()
+            return
+        spoken = self._clean_for_speech(answer)
+        if not spoken:
+            if on_finished:
+                on_finished()
+            else:
+                self._start_capture()
+            return
+        if self.recording:
+            self._stop_capture()
+        self.player.stop()
+        self._clear_playback_buffer()
+        self.button.setText("小伴正在说话 · 再点关闭")
+        self.note.setText("正在生成语音回复…")
+        self.state_changed.emit("talk")
+        self._speech_callback = on_finished
+        self._tts_fallback_text = spoken[:3000]
+        self._tts_fallback_config = cfg.load()
+        self._try_edge_tts()
+
+    def _try_edge_tts(self):
+        """免费通道优先：edge-tts 失败时自动回退到付费的 DeepSeek TTS。"""
+        self._retire_worker("tts_worker")  # 连续播报时先回收上一次的合成线程
+        if os.environ.get("AI_DESKTOP_PET_TTS_ENGINE", "edge").strip().lower() == "deepseek":
+            self._try_ds_tts("已按设置跳过 edge-tts")
+            return
+        self.tts_worker = EdgeTtsWorker(
+            self._tts_fallback_text, config=self._tts_fallback_config, parent=self
+        )
+        self.tts_worker.audio_ready.connect(self._play_reply)
+        self.tts_worker.failed.connect(self._on_edge_tts_failed)
+        self.tts_worker.start()
+
+    def _on_edge_tts_failed(self, message):
+        if not self.listening_mode:
+            return
+        # edge-tts 是借来的免费服务，失败不打断对话：静默回退 DS，照常播报。
+        self._try_ds_tts(message)
+
+    def _try_ds_tts(self, reason=""):
+        if not self.listening_mode:
+            return
+        if not self.api_key:
+            self._on_tts_failed("朗读失败：edge-tts 不可用，且没有 DeepSeek Key 兜底。")
+            return
+        self._retire_worker("tts_worker")
+        self.tts_worker = TtsWorker(
+            self._tts_fallback_text, self.api_key,
+            config=self._tts_fallback_config, parent=self
+        )
+        self.tts_worker.audio_ready.connect(self._play_reply)
+        self.tts_worker.failed.connect(self._on_tts_failed)
+        self.tts_worker.start()
+
+    def on_chat_failed(self, message):
+        if not self.listening_mode:
+            return
+        self.note.setText("请求失败；准备继续聆听")
+        self.status_message.emit(message)
+        self._start_capture()
+
+    @staticmethod
+    def _clean_for_speech(text):
+        text = re.sub(r"```.*?```", "代码内容略。", text or "", flags=re.S)
+        text = re.sub(r"https?://\S+", "链接", text)
+        text = re.sub(r"!?(\[([^\]]*)\])\([^)]*\)", r"\2", text)
+        text = re.sub(r"[#*_`>~]", "", text)
+        return re.sub(r"\s+", " ", text).strip()
+
+    def _play_reply(self, audio):
+        if not self.listening_mode:
+            return
+        try:
+            self.playback_buffer = QBuffer(self)
+            self.playback_buffer.setData(QByteArray(audio))
+            if not self.playback_buffer.open(QIODevice.OpenModeFlag.ReadOnly):
+                raise RuntimeError("无法读取语音回复音频")
+            self.player.setSourceDevice(self.playback_buffer, QUrl("reply.wav"))
+            self.player.play()
+            self.note.setText("小伴在回答你…")
+        except Exception as exc:
+            self._on_tts_failed(str(exc))
+
+    def _on_media_status(self, status):
+        if status == QMediaPlayer.MediaStatus.EndOfMedia:
+            self.player.setSource(QUrl())
+            self._clear_playback_buffer()
+            if self.listening_mode:
+                callback = self._speech_callback
+                self._speech_callback = None
+                if callback:
+                    callback()
+                else:
+                    QTimer.singleShot(350, self._start_capture)
+
+    def _on_media_error(self, error, error_string):
+        error_name = getattr(error, "name", str(error)).split(".")[-1]
+        if error_name != "NoError" and self.listening_mode:
+            self._on_tts_failed(error_string or "音频播放失败")
+
+    def _on_tts_failed(self, message):
+        self.player.stop()
+        self.player.setSource(QUrl())
+        self.note.setText(message)
+        self.status_message.emit(message)
+        self._clear_playback_buffer()
+        if self.listening_mode:
+            callback = self._speech_callback
+            self._speech_callback = None
+            if callback:
+                callback()
+            else:
+                self._start_capture()
+
+    def _clear_playback_buffer(self):
+        if self.playback_buffer is not None:
+            self.playback_buffer.close()
+            self.playback_buffer.deleteLater()
+            self.playback_buffer = None

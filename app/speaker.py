@@ -1,0 +1,127 @@
+"""Local speaker verification (声纹确认) for the desktop pet.
+
+用来解决"唤醒后旁人说话/电视声被当成指令"的问题：唤醒词只证明有人喊了
+"小伴小伴"，不证明说话的是主人。这里在需求语音送 ASR 之前，先用本地
+3D-Speaker 模型提取声纹，与主人注册的声纹比对，非主人直接拦下。
+
+纯 Python + numpy + sherpa-onnx，无 Qt 依赖，便于单元测试。
+模型：3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx（Apache-2.0，38MB）。
+"""
+import json
+import math
+import os
+from pathlib import Path
+
+# 声纹文件存用户数据目录（不进项目目录，不随仓库/打包分发）。
+VOICEPRINT_FILE = os.path.join(
+    os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"),
+    "AI-Desktop-Pet", "voiceprint.json",
+)
+SAMPLE_RATE = 16000
+# cosine 相似度阈值：3D-Speaker 同一人通常 >0.7，不同人 <0.3。
+# 取 0.5 兼顾鲁棒性；可在 config 里覆盖。
+DEFAULT_THRESHOLD = 0.5
+
+
+def model_path():
+    """Resolve the speaker model from the app's resource tree."""
+    from . import config as cfg
+    return Path(cfg.resource(os.path.join(
+        "models", "3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k", "model.onnx"
+    )))
+
+
+def cosine(a, b):
+    """Cosine similarity of two embedding vectors; 0 if either is degenerate."""
+    if not a or not b:
+        return 0.0
+    dot = sum(float(x) * float(y) for x, y in zip(a, b))
+    na = math.sqrt(sum(float(x) * float(x) for x in a))
+    nb = math.sqrt(sum(float(y) * float(y) for y in b))
+    if na == 0 or nb == 0:
+        return 0.0
+    return dot / (na * nb)
+
+
+class SpeakerVerifier:
+    """Wrap sherpa-onnx speaker embedding; lazy-loads the ONNX model.
+
+    All model/stream objects are created and used inside the calling worker
+    thread; do not share one instance across threads.
+    """
+
+    def __init__(self, threshold=DEFAULT_THRESHOLD):
+        self.threshold = float(threshold or DEFAULT_THRESHOLD)
+        self._extractor = None
+        self._dim = 0
+
+    def load(self):
+        """Load the ONNX model. Raises RuntimeError with an actionable message."""
+        if self._extractor is not None:
+            return
+        path = model_path()
+        if not path.is_file():
+            raise RuntimeError("声纹模型文件缺失，无法启用声纹确认。")
+        try:
+            import numpy as np
+            import sherpa_onnx
+        except ImportError as exc:
+            raise RuntimeError("缺少声纹运行库（sherpa-onnx/numpy）。") from exc
+        self._np = np
+        config = sherpa_onnx.SpeakerEmbeddingExtractorConfig(
+            model=str(path), num_threads=1, provider="cpu"
+        )
+        self._extractor = sherpa_onnx.SpeakerEmbeddingExtractor(config)
+        self._dim = int(self._extractor.dim)
+
+    def embedding(self, samples):
+        """Extract a normalized embedding from a flat float32 PCM sequence (16k)."""
+        self.load()
+        stream = self._extractor.create_stream()
+        data = list(samples) if hasattr(samples, "__len__") else list(float(x) for x in samples)
+        stream.accept_waveform(SAMPLE_RATE, data)
+        stream.input_finished()
+        if not self._extractor.is_ready(stream):
+            raise RuntimeError("音频太短，无法提取声纹。")
+        vec = list(self._extractor.compute(stream))
+        # L2 normalize so cosine is just a dot product later; store as plain list.
+        norm = math.sqrt(sum(v * v for v in vec)) or 1.0
+        return [v / norm for v in vec]
+
+    def verify(self, samples, enrolled):
+        """Return (passed: bool, score: float) against an enrolled embedding."""
+        if not enrolled:
+            return False, 0.0
+        emb = self.embedding(samples)
+        score = cosine(emb, enrolled)
+        return score >= self.threshold, score
+
+
+def load_voiceprint(path=None):
+    """Return the enrolled embedding as a list of floats, or None if absent."""
+    target = path or VOICEPRINT_FILE
+    try:
+        with open(target, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        vec = data.get("embedding") if isinstance(data, dict) else None
+        if isinstance(vec, list) and vec:
+            return [float(x) for x in vec]
+    except (OSError, ValueError, TypeError):
+        pass
+    return None
+
+
+def save_voiceprint(embedding, path=None):
+    """Persist an enrolled embedding. Returns the file path."""
+    target = path or VOICEPRINT_FILE
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    payload = {"sample_rate": SAMPLE_RATE, "dim": len(embedding), "embedding": list(embedding)}
+    tmp = target + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(payload, f)
+    os.replace(tmp, target)
+    return target
+
+
+def voiceprint_exists(path=None):
+    return load_voiceprint(path or VOICEPRINT_FILE) is not None
