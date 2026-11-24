@@ -530,7 +530,11 @@ def _execute_send_hotkey(value):
     mapping = {"ctrl": "^", "alt": "%", "shift": "+"}
     parts = [mapping.get(p, p) for p in normalized.split("+")]
     send_keys("".join(parts))
-    return f"已发送快捷键 {value.get('keys')} 到【{fp['title']}】", {"evidence": _capture_evidence(fp["hwnd"])}
+    return {
+        "summary": f"已发送快捷键 {value.get('keys')} 到【{fp['title']}】",
+        "window": fp,
+        "evidence": _capture_evidence(fp["hwnd"]),
+    }
 
 
 def _execute_read_ui_tree(value):
@@ -550,13 +554,17 @@ def _execute_read_ui_tree(value):
                 items.append(_serialize_control(control, index))
             except Exception:
                 continue
-    return (
-        "UI 控件树：" + "\n".join(
-            f"[{i['index']}] {i['type']} name={i['name']!r} auto_id={i['auto_id']!r}"
-            for i in items[:80]
+    return {
+        "summary": (
+            "UI 控件树：" + "\n".join(
+                f"[{i['index']}] {i['type']} name={i['name']!r} auto_id={i['auto_id']!r}"
+                for i in items[:80]
+            )
         ),
-        {"window": fp, "controls": items, "truncated": len(controls) > _MAX_CONTROLS},
-    )
+        "window": fp,
+        "controls": items,
+        "truncated": len(controls) > _MAX_CONTROLS,
+    }
 
 
 def _execute_ui_click(value):
@@ -567,7 +575,9 @@ def _execute_ui_click(value):
             control.click_input()
         except Exception as exc:
             raise RuntimeError(f"点击控件失败：{exc}") from exc
-    return f"已点击控件 {summary['name'] or summary['auto_id'] or '#' + str(summary['index'])}", {
+    return {
+        "summary": f"已点击控件 {summary['name'] or summary['auto_id'] or '#' + str(summary['index'])}",
+        "window": fp,
         "control": summary,
         "evidence": _capture_evidence(fp["hwnd"]),
     }
@@ -585,8 +595,29 @@ def _execute_ui_fill(value):
             _uia_fill_text(control, text)
         except Exception as exc:
             raise RuntimeError(f"填写控件失败（该控件可能不支持写入）：{exc}") from exc
-    return f"已填写控件 {summary['name'] or summary['auto_id'] or '#' + str(summary['index'])}", {
+        # 写完立刻读回比对（控件还热着，位置不漂移）。Edit/Document 控件的
+        # UIA name 往往就是当前文本，读回失败不阻断动作，标记 unknown。
+        readback = None
+        try:
+            readback = str(control.element_info.name or "")
+        except Exception:
+            readback = None
+    if readback is not None:
+        if readback.strip() == text.strip():
+            summary_text = f"已填写控件 {summary['name'] or summary['auto_id'] or '#' + str(summary['index'])}，读回验证一致（{len(text)} 字）"
+            fill_verified = True
+        else:
+            summary_text = f"已填写控件 {summary['name'] or summary['auto_id'] or '#' + str(summary['index'])}，但读回内容与写入内容不一致（读回 {len(readback)} 字）"
+            fill_verified = False
+    else:
+        summary_text = f"已填写控件 {summary['name'] or summary['auto_id'] or '#' + str(summary['index'])}（读回失败，无法自动验证）"
+        fill_verified = None
+    return {
+        "summary": summary_text,
+        "window": fp,
         "control": summary,
+        "value_written": text,
+        "fill_verified": fill_verified,
         "evidence": _capture_evidence(fp["hwnd"]),
     }
 
@@ -616,7 +647,9 @@ def _execute_mouse_click(value):
 
     fp = _check_fingerprint(value)
     click(coords=(int(value["x"]), int(value["y"])))
-    return f"已在 ({value['x']}, {value['y']}) 点击【{fp['title']}】", {
+    return {
+        "summary": f"已在 ({value['x']}, {value['y']}) 点击【{fp['title']}】",
+        "window": fp,
         "evidence": _capture_evidence(fp["hwnd"]),
     }
 
@@ -631,29 +664,45 @@ _EXECUTORS = {
 
 
 # ---- verify 各动作 -------------------------------------------------------
+# 约定与其他能力模块一致：返回 (verified, note)。
+# verified: True = 后验条件确认达成；False = 确认未达成；None = 无法自动断言。
 
 def _verify_window_still_there(value):
     """复核目标窗口仍在；控件动作只做到"没把窗口弄丢"这一层。"""
     try:
-        _check_fingerprint(value)
-        return "目标窗口仍在，操作已完成（控件内部状态变化无法自动断言）", "unknown"
+        fp = _check_fingerprint(value)
+        return True, f"目标窗口【{fp['title']}】仍在（控件内部状态变化无法自动断言）"
     except Exception as exc:
-        return f"复核失败：{exc}", "unknown"
+        return False, f"复核失败：{exc}"
 
 
 def _verify_hotkey(value):
     try:
-        _check_fingerprint(value)
-        return "快捷键已发送，目标窗口仍在", "unknown"
+        fp = _check_fingerprint(value)
+        return True, f"快捷键已发送，目标窗口【{fp['title']}】仍在"
     except Exception as exc:
-        return f"复核失败：{exc}", "unknown"
+        return False, f"复核失败：{exc}"
+
+
+def _verify_ui_fill(value):
+    """ui_fill 复核：窗口指纹核对。
+
+    控件级读回比对已在 execute 阶段完成（fill_verified），这里不再按
+    locator 重新定位——填写后 Edit 控件的 UIA name 会变成新文本，旧
+    locator 大概率找不到控件，硬找只会制造假失败。
+    """
+    try:
+        fp = _check_fingerprint(value)
+        return True, f"目标窗口【{fp['title']}】仍在；写入结果以执行时读回验证为准"
+    except Exception as exc:
+        return False, f"复核失败：{exc}"
 
 
 _VERIFIERS = {
     "send_hotkey": _verify_hotkey,
     "read_ui_tree": _verify_window_still_there,
     "ui_click": _verify_window_still_there,
-    "ui_fill": _verify_window_still_there,
+    "ui_fill": _verify_ui_fill,
     "mouse_click": _verify_window_still_there,
 }
 

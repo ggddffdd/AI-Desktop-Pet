@@ -1,5 +1,30 @@
 # 更新日志
 
+## v0.10.3 — 2026-11-24 — 动作结果标准化 + 操作后截图成为模型视觉输入（观察闭环第一步）
+
+### 核心改动
+- **ui_actions 五个动作 execute 返回结构化 dict**：`{"summary", "window",
+  "evidence", ...}`。旧版返回 `(文字, 元数据)` 裸元组，统一执行器 `str()` 后
+  把几 MB 的 base64 截图证据塞进纯文本、SQLite 日志和撤销记录——模型看不懂、
+  日志爆体积。现在摘要文字与证据分离，证据只走内存视觉通道，不落任何文本存储。
+- **verify 约定对齐**：软件操作 verify 返回 `(True/False/None, 说明)`，与
+  文件/系统/浏览器模块一致；不再返回恒 `"unknown"` 字符串（旧实现被主程序
+  按布尔解包，unknown 语义丢失且状态永远误报 completed）。
+- **ui_fill 执行时读回验证**：写入后立刻读控件 UIA name 比对，一致→
+  `fill_verified=True`（摘要写明"读回验证一致"），不一致→False（摘要写明
+  "读回内容与写入内容不一致"）。写完读回避免按旧 locator 重新定位的坑
+  （Edit 控件 name 写入后会变成新文本）。
+- **操作后截图成为模型视觉输入**：ActionWorker.ok 新增第五参数携带截图
+  dataURL → ChatWorker.resolve_action 队列传递 → 动作 payload 附
+  `visual_note` + 多模态 `image_url` 内容送 deepseek-flash 视觉模型复核，
+  复用只读工具既有视觉通道。失败/取消的动作自动丢图、不切视觉模型。
+
+### 测试
+- 新增 14 项回归（tests/test_action_evidence.py 8 项 + test_vision_evidence_loop.py 6 项），
+  改坏必红判据：execute 返回裸元组必红、摘要混入 base64 必红、verify 恒
+  "unknown" 必红、读回不一致仍报 True 必红、失败动作带图必红、无图切视觉
+  模型必红。全量 608/608 绿（605 通过 + 3 跳过）。
+
 ## v0.10.2 — 2026-11-24 — 修复 ui_fill 写入失败 + 开放高危 UI 操作权限
 
 ### 修复

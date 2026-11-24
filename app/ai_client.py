@@ -795,15 +795,19 @@ class ChatWorker(QThread):
     def cancel(self):
         self.cancel_token.cancel()
 
-    def resolve_action(self, request_id, approved, message, status=None):
-        """Called from the UI thread after the confirmation dialog closes."""
+    def resolve_action(self, request_id, approved, message, status=None, image_url=None):
+        """Called from the UI thread after the confirmation dialog closes.
+
+        ``image_url``：软件操作后的截图 data URL（观察证据），随结果一起
+        送给视觉模型复核；只存在于内存队列，不落日志。
+        """
         with self._pending_lock:
             result_queue = self._pending.get(request_id)
         if result_queue is None:
             return
         status = str(status or ("completed" if approved else "cancelled"))
         try:
-            result_queue.put_nowait((bool(approved), str(message or ""), status))
+            result_queue.put_nowait((bool(approved), str(message or ""), status, image_url))
         except queue.Full:
             pass
 
@@ -1378,7 +1382,8 @@ class ChatWorker(QThread):
                         if outcome is None:
                             self._finish_cancelled()
                             return
-                        approved, result_text, action_status = outcome
+                        approved, result_text, action_status = outcome[0], outcome[1], outcome[2]
+                        action_image = outcome[3] if len(outcome) > 3 else None
                         ok = bool(approved) and action_status == "completed"
                         if matched_step is not None and self._workflow_runtime is not None:
                             source = matched_step.get("source_index", 0)
@@ -1397,10 +1402,26 @@ class ChatWorker(QThread):
                                 "如果 status 不是 completed，请让用户先核对当前状态。"
                             ),
                         }
+                        if not ok:
+                            action_image = None
+                        tool_content = json.dumps(payload, ensure_ascii=False)
+                        if action_image and str(action_image).startswith("data:image/"):
+                            # 操作后截图作为观察证据：作为图片内容送视觉模型，
+                            # 而不是塞进普通文本。走与只读工具相同的通道。
+                            payload["visual_note"] = "已附加操作后的目标窗口截图，请先核对画面再决定下一步。"
+                            tool_content = json.dumps(payload, ensure_ascii=False)
+                            tool_content = [
+                                {"type": "text", "text": tool_content},
+                                {
+                                    "type": "image_url",
+                                    "image_url": {"url": str(action_image), "detail": "high"},
+                                },
+                            ]
+                            model_override = "deepseek-flash"
                         messages.append({
                             "role": "tool",
                             "tool_call_id": call_id,
-                            "content": json.dumps(payload, ensure_ascii=False),
+                            "content": tool_content,
                         })
                         continue
 

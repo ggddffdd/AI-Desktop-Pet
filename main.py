@@ -92,7 +92,7 @@ class ActionWorker(QThread):
     execute / verify。目标变化会发 target_changed 回主线程重新弹确认框。
     """
 
-    ok = Signal(str, str, str, bool)          # label, result, status, batch
+    ok = Signal(str, str, str, bool, str)   # label, result, status, batch, image_url
     failed = Signal(str, str, bool, bool)     # label, message, permission_denied, batch
     target_changed = Signal(str, object)      # label, value（批量目标已变化，需重新确认）
 
@@ -126,8 +126,8 @@ class ActionWorker(QThread):
                 self.target_changed.emit(label, value)
                 return
         try:
-            result, status = self.executor(self.name, value)
-            self.ok.emit(label, str(result), status, self.batch)
+            result, status, image_url = self.executor(self.name, value)
+            self.ok.emit(label, str(result), status, self.batch, str(image_url or ""))
         except Exception as exc:
             self.failed.emit(
                 label, str(exc), isinstance(exc, capabilities.PermissionDenied), self.batch
@@ -661,14 +661,25 @@ def main():
         return last_undo
 
     def execute_verified(name, value):
-        """Execute once and return (text, status).
+        """Execute once and return (text, status, image_url).
 
         A failed postcondition check is ``unknown`` rather than a request to
         retry: the side effect may already have happened, so the runtime must
         not replay it automatically.
+
+        软件操作类动作（ui_actions）返回结构化 dict：{"summary", "window",
+        "evidence", ...}。这里把摘要抽出来作为结果文本，操作后截图从
+        evidence 中取出单独返回，绝不把 base64 塞进文本、日志或撤销记录。
         """
         nonlocal last_undo
         result = capabilities.execute(name, value)
+        image_url = None
+        if isinstance(result, dict) and "summary" in result:
+            summary = str(result.get("summary") or "")
+            evidence = result.get("evidence")
+            if isinstance(evidence, dict):
+                image_url = evidence.get("image") or None
+            result = summary
         if capabilities.has_undo(name):
             last_undo = (name, dict(value) if isinstance(value, dict) else value, result)
             _save_last_undo(last_undo)
@@ -678,7 +689,7 @@ def main():
             verified, note = False, f"验证异常：{exc}"
         if note:
             result = f"{result} {note}"
-        return result, ("completed" if verified is not False else "unknown")
+        return result, ("completed" if verified is not False else "unknown"), image_url
 
     def _undo_prompt(name, value):
         """按能力名生成撤销确认文案；返回 (标题, 正文)，不支持则返回 None。"""
@@ -848,7 +859,7 @@ def main():
             )
             action_id = chat.begin_action(name, action_label, plan_step=plan_step)
 
-            def on_ok(label, result, status, was_batch):
+            def on_ok(label, result, status, was_batch, image_url=""):
                 # 工作流批量执行的可撤销动作记入整条回滚栈（仅成功完成的）。
                 if was_batch and capabilities.has_undo(name) and status == "completed":
                     workflow_undo_batch.add(name, details.get("value"))
@@ -858,7 +869,8 @@ def main():
                     status=status, action_id=action_id, plan_step=plan_step,
                 )
                 chat.resolve_action(
-                    request_id, status == "completed", result, status=status
+                    request_id, status == "completed", result, status=status,
+                    image_url=str(image_url or "") or None,
                 )
                 voice_bar.show_status(
                     ("计划内执行：" if was_batch else "已执行：") + label

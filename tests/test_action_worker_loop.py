@@ -43,7 +43,7 @@ class ActionWorkerNoPlanKeyTests(unittest.TestCase):
 
             def executor(name, value):
                 executed.append((name, value))
-                return ("ok", "completed")
+                return ("ok", "completed", None)
 
             worker = main.ActionWorker(
                 "open_app",
@@ -76,11 +76,12 @@ class ActionWorkerNoPlanKeyTests(unittest.TestCase):
                         "plan_value_key": "KEY-1",
                     },
                     policy=None,
-                    executor=lambda n, v: (executed.append((n, v)) or ("ok", "completed")),
+                    executor=lambda n, v: (executed.append((n, v)) or ("ok", "completed", None)),
                     batch=True,
                 )
                 changed = []
                 worker.target_changed.connect(lambda label, value: changed.append(label))
+                worker.ok.connect(lambda *a: None)
                 worker.run()
 
         self.assertEqual(len(executed), 1)
@@ -101,11 +102,12 @@ class ActionWorkerNoPlanKeyTests(unittest.TestCase):
                         "plan_value_key": "KEY-1",
                     },
                     policy=None,
-                    executor=lambda n, v: (executed.append((n, v)) or ("ok", "completed")),
+                    executor=lambda n, v: (executed.append((n, v)) or ("ok", "completed", None)),
                     batch=True,
                 )
                 changed = []
                 worker.target_changed.connect(lambda label, value: changed.append(label))
+                worker.ok.connect(lambda *a: None)
                 worker.run()
 
         self.assertEqual(executed, [])
