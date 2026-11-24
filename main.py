@@ -115,9 +115,14 @@ class ActionWorker(QThread):
                 label, str(exc), isinstance(exc, capabilities.PermissionDenied), self.batch
             )
             return
-        if self.batch:
+        if self.batch and self.details.get("plan_value_key"):
+            # 计划内动作：目标必须与批准时的 value_key 一致，变了要重新确认。
+            # 注意：auto_mode / 会话信任对"计划外动作"的放行也走 batch=True，
+            # 但它们没有 plan_value_key——这里必须跳过比较，否则 target_changed
+            # → ask_confirmation → 再次自动放行 → target_changed 会死循环
+            # （2026-11-24 L3 实测：audit 以 ~400 条/秒刷了 5.6 万条）。
             approved_key = self.details.get("plan_value_key") or ""
-            if not approved_key or capabilities.value_key(value) != approved_key:
+            if capabilities.value_key(value) != approved_key:
                 self.target_changed.emit(label, value)
                 return
         try:
@@ -880,7 +885,21 @@ def main():
                 voice_bar.show_status(text)
 
             def on_target_changed(label, value):
-                # 计划批准后目标变了：降级成逐项确认，绝不自动执行
+                # 计划批准后目标变了：降级成逐项确认，绝不自动执行。
+                # 保险丝：同一 request_id 最多降级一次——降级后的确认框由用户
+                # 手动作答，若答案又触发 target_changed 只能终止，防失控循环。
+                if details.get("_target_changed_once"):
+                    chat.log_audit_event(
+                        "target_change_loop", f"{name}: 目标二次变化，终止以防循环",
+                        False, "保险丝触发",
+                    )
+                    chat.resolve_action(
+                        request_id, False,
+                        "目标再次变化，已终止本次操作以防失控。",
+                        status="failed",
+                    )
+                    return
+                details["_target_changed_once"] = True
                 details["value"] = value
                 details["label"] = label
                 details["batch_approved"] = False

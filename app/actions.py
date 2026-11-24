@@ -34,6 +34,8 @@ ACTION_NAMES = {
     "type_text", "create_text_file", "clean_temp_files",
     "end_process", "toggle_startup", "rebuild_index", "network_repair",
     "send_hotkey", "read_ui_tree", "ui_click", "ui_fill", "mouse_click",
+    "append_text_file", "overwrite_text_file", "make_dir", "copy_file",
+    "move_path", "delete_path", "xlsx_write_cells", "docx_write_text",
 }
 
 # A plan may batch routine navigation/volume steps after one preview. These
@@ -45,8 +47,13 @@ HIGH_RISK_ACTIONS = {
     "clipboard_write", "start_menu_open",
     "end_process", "toggle_startup", "network_repair",
     "send_hotkey", "ui_click", "ui_fill", "mouse_click",
+    "append_text_file", "overwrite_text_file", "make_dir", "copy_file",
+    "move_path", "delete_path", "xlsx_write_cells", "docx_write_text",
 }
-UNDOABLE_ACTIONS = {"create_text_file"}
+UNDOABLE_ACTIONS = {
+    "create_text_file", "append_text_file", "overwrite_text_file",
+    "make_dir", "copy_file", "move_path", "xlsx_write_cells", "docx_write_text",
+}
 OPENABLE_EXTENSIONS = {
     ".txt", ".md", ".csv", ".json", ".log", ".pdf",
     ".docx", ".pptx", ".xlsx",

@@ -51,6 +51,20 @@ $logDir = Join-Path $root "build"
 New-Item -ItemType Directory -Force -Path $logDir | Out-Null
 $stdoutLog = Join-Path $logDir "pyinstaller.stdout.log"
 $stderrLog = Join-Path $logDir "pyinstaller.stderr.log"
+# 环境变量里可能同时存在大小写不同的代理变量（https_proxy/HTTPS_PROXY），
+# Start-Process 在 Windows 上会因字典键冲突抛异常。这里先在当前会话内合并去重，
+# 只保留大写键，不影响系统全局环境。
+$env:path = $env:path  # 确保存在
+foreach ($pair in @(@("http_proxy", "HTTP_PROXY"), @("https_proxy", "HTTPS_PROXY"))) {
+    $lower = $pair[0]; $upper = $pair[1]
+    $lv = [Environment]::GetEnvironmentVariable($lower, "Process")
+    $uv = [Environment]::GetEnvironmentVariable($upper, "Process")
+    if ($null -ne $lv -or $null -ne $uv) {
+        $merged = if ($uv) { $uv } else { $lv }
+        [Environment]::SetEnvironmentVariable($lower, $null, "Process")
+        [Environment]::SetEnvironmentVariable($upper, $merged, "Process")
+    }
+}
 $proc = Start-Process -FilePath $Python `
     -ArgumentList @("-m", "PyInstaller", "--noconfirm", "--clean", "packaging\AI-Desktop-Pet.spec") `
     -WorkingDirectory $root -NoNewWindow -Wait -PassThru `

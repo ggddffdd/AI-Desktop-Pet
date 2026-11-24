@@ -381,16 +381,38 @@ def top_processes(n=5, interval=0.3):
         return []
 
 
-def top_processes_with_pid(n=8, interval=0.3):
+def top_processes_with_pid(n=8, interval=0.3, name_filter=None):
     """CPU 占用最高的 n 个进程，带 PID，供结束进程前精确定位。
 
     返回 [{"name", "pid", "cpu_percent"}]。与 top_processes 共用采样窗口，
     但保留 PID——没有真实 PID 就绝不允许结束进程。
+
+    name_filter：进程名子串（大小写不敏感）。给定时不按 CPU 排序，
+    返回该名称匹配的全部进程（同样带真实 PID），供结束低占用进程前定位——
+    空闲进程 CPU≈0，永远进不了 CPU 前 N 列表。
     """
     if not _WIN:
         return []
     try:
+        if name_filter:
+            needle = name_filter.strip().lower()
+            if not needle:
+                name_filter = None
         procs = list(psutil.process_iter(["pid", "name"]))
+        if name_filter:
+            matched = []
+            for p in procs:
+                try:
+                    name = p.info["name"] or ""
+                    if needle in name.lower():
+                        matched.append({
+                            "name": name,
+                            "pid": int(p.info["pid"]),
+                            "cpu_percent": None,
+                        })
+                except Exception:
+                    continue
+            return matched[:n]
         for p in procs:
             try:
                 p.cpu_percent(interval=None)  # 建立采样基线

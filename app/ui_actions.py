@@ -394,21 +394,25 @@ def _validate_read_ui_tree(arguments):
     hwnd = args.get("hwnd")
     if hwnd:
         fp = _window_fingerprint(hwnd)
+    elif title:
+        # 按标题精确匹配窗口（与 ui_click/ui_fill 同一约定）
+        hwnd = _find_window_by_title(title)
+        if not hwnd:
+            raise ValueError("找不到标题匹配的窗口，请先确认目标应用已打开")
+        fp = _window_fingerprint(hwnd)
     else:
-        if not title:
-            # 没给标题就取前台窗口，但排除小伴自己
-            if not _WIN:
-                raise RuntimeError("仅支持 Windows 软件操作")
-            hwnd = win32gui.GetForegroundWindow()
-            fp = _window_fingerprint(hwnd)
-            if psutil is not None:
-                own = os.getpid()
-                try:
-                    _tid, pid = win32process.GetWindowThreadProcessId(hwnd)
-                    if pid == own:
-                        raise ValueError("当前前台是小伴窗口，请先切换到目标应用")
-                except Exception:
-                    pass
+        if not _WIN:
+            raise RuntimeError("仅支持 Windows 软件操作")
+        hwnd = win32gui.GetForegroundWindow()
+        fp = _window_fingerprint(hwnd)
+        if psutil is not None:
+            own = os.getpid()
+            try:
+                _tid, pid = win32process.GetWindowThreadProcessId(hwnd)
+                if pid == own:
+                    raise ValueError("当前前台是小伴窗口，请先切换到目标应用")
+            except Exception:
+                pass
     if not title:
         title = fp["title"]
     return (

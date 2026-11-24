@@ -488,14 +488,17 @@ class SettingsPanel(QDialog):
         form.addRow(self._section("本地文件与临时目录"))
         self.allow_open_file_check = QCheckBox("允许打开本地文件（仍需逐项确认）")
         form.addRow("", self.allow_open_file_check)
-        self.allow_file_write_check = QCheckBox("允许创建文档（仍需逐项确认，可撤销）")
+        self.allow_file_write_check = QCheckBox(
+            "允许创建/写入/整理文件与编辑 Office 文档（逐项确认，写入类可撤销）"
+        )
         form.addRow("", self.allow_file_write_check)
         self.allow_temp_cleanup_check = QCheckBox("允许清理临时文件（仍需逐项确认）")
         form.addRow("", self.allow_temp_cleanup_check)
         form.addRow(
             self._hint(
-                "这些开关不会把高风险动作变成批量执行。打开文件、输入文字、创建文件、"
-                "清理临时文件、浏览器导航/点击/填表仍必须单独确认；计划批准不能替代确认。"
+                "这些开关不会把高风险动作变成批量执行。打开文件、输入文字、创建/写入/移动/"
+                "删除文件、编辑 Office 文档、清理临时文件、浏览器导航/点击/填表仍必须单独"
+                "确认；计划批准不能替代确认。文件写入类操作自动备份、可撤销。"
             )
         )
 

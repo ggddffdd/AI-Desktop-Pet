@@ -1,5 +1,46 @@
 # 更新日志
 
+## v0.9.0 — 2026-11-24 — 全套文件操作 + 办公文档编辑
+
+补齐模型最大的能力缺口：之前只能"新建 txt/md/csv 到小伴输出"，现在可以读写整理
+Desktop / Documents / Downloads / 小伴输出 四个白名单根目录内的文件，并能编辑
+已有的 Excel / Word 文档。
+
+### 新引擎
+- `app/file_ops.py`：7 个动作五段式引擎（validate/revalidate/execute/verify/undo）——
+  `append_text_file` 追加 / `overwrite_text_file` 覆盖 / `make_dir` 建文件夹 /
+  `copy_file` 复制 / `move_path` 移动重命名 / `delete_path` 删除。
+- `app/office_ops.py`：2 个办公动作——`xlsx_write_cells`（openpyxl 写单元格，
+  保留原有数据与格式）/ `docx_write_text`（python-docx 追加段落，可选样式）。
+  两者只能改已存在的文档，不能新建。
+
+### 安全护栏
+- 白名单：四根（Desktop/Documents/Downloads/小伴输出）之外一律拒绝；拒绝链接与
+  重解析点（symlink/junction/OneDrive 占位）。
+- TOCTOU 防护：确认时记录 size + mtime_ns + st_ino 指纹，执行前复核，文件变了就拒。
+- 备份 fail closed：覆盖/追加/办公写入前自动备份到 `名称.bak-时间戳`；备份失败不写入；
+  写入失败自动从备份恢复。
+- 删除只进回收站（send2trash），不直删；只允许空文件夹；回收站不可用直接抛错取消。
+- move/copy 目标已存在一律拒绝，绝不静默覆盖。
+- 权限：8 个新动作统一挂 `allow_file_write` 总闸，全部高危（逐项确认，auto 档不豁免）；
+  undo 覆盖 7 个动作（delete_path 提示手动从回收站还原）。
+
+### 接线
+- capabilities.py：`_ACTION_META` +8、引擎路由（file_ops/office_ops）、
+  `check_toggle`/`check` 闸门、`scope_label`（file:ops:根目录名）。
+- actions.py：`ACTION_NAMES`/`HIGH_RISK_ACTIONS`/`UNDOABLE_ACTIONS` 更新。
+- settings_panel.py：allow_file_write 开关文案更新为覆盖文件管理 + Office 编辑。
+- ai_client.py：模型可见工具 25→33 个；system prompt 新增文件管理/办公编辑行为约束
+  （破坏性动作必须复述目标、绝不整理用户未提到的文件、不写敏感信息）；进度标签 8 个。
+- packaging spec：hiddenimports 加 `app.file_ops`/`app.office_ops`/openpyxl/docx。
+
+### 验证
+- 新增 tests/test_file_ops.py（18 项）+ tests/test_office_ops.py（16 项）：真文件/真
+  xlsx/docx 往返 + undo 恢复、白名单/穿越/重解析点拒绝、TOCTOU 拒改、备份 fail closed、
+  删除走回收站、registry 权限链端到端。
+- 全量回归 **556/556 通过**（541 基线 + 15 新增，1 项环境跳过）。
+- 修复 file_ops.py validate 中 scandir 迭代器未关闭的 ResourceWarning。
+
 ## v0.8.0 — 2026-11-24 — auto_mode 总开关（L3）+ 紧急刹车热键
 
 自动化实验的 L3 本体与唯一物理刹车，配套上线（刹车不能后补）。

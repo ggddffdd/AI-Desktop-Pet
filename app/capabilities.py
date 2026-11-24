@@ -17,7 +17,7 @@ import urllib.parse
 from dataclasses import dataclass
 from typing import Callable
 
-from . import actions, browser, maintenance, system_actions, ui_actions
+from . import actions, browser, file_ops, maintenance, office_ops, system_actions, ui_actions
 
 
 def _tool(name, description, properties=None, required=None):
@@ -191,7 +191,9 @@ _ACTION_TOOL_SPECS = [
     _tool(
         "end_process",
         "End one identified application process by PID and name. First call get_top_processes "
-        "for a real PID; never invent one. Only a fixed allowlist of common desktop apps can be "
+        "for a real PID; never invent one. To find a specific app, pass 'name' to "
+        "get_top_processes - idle apps use ~0 CPU and never appear in a CPU-ranked list. "
+        "Only a fixed allowlist of common desktop apps can be "
         "ended; system-critical processes, Windows-directory executables and this assistant "
         "itself are always refused. The exact executable path is rechecked before execution and "
         "a separate confirmation is mandatory. Never use to close security software.",
@@ -302,6 +304,101 @@ _ACTION_TOOL_SPECS = [
         },
         ["title", "x", "y"],
     ),
+    _tool(
+        "append_text_file",
+        "Append exact text to the END of an existing .txt/.md/.csv/.json/.log file under "
+        "Desktop, Documents, Downloads or the Xiaoban output folder. The file must already "
+        "exist; use create_text_file for brand-new files. The path and full text are shown "
+        "in a confirmation dialog; the original content is backed up automatically and the "
+        "append can be undone. Never include passwords, API keys or other secrets.",
+        {
+            "path": {"type": "string", "minLength": 1, "maxLength": 4096},
+            "content": {"type": "string", "minLength": 1, "maxLength": 20000},
+        },
+        ["path", "content"],
+    ),
+    _tool(
+        "overwrite_text_file",
+        "Replace the ENTIRE content of an existing .txt/.md/.csv/.json/.log file under "
+        "Desktop, Documents, Downloads or the Xiaoban output folder. Destructive: the old "
+        "content is gone except for the automatic backup shown in the confirmation dialog. "
+        "The undo command can restore it. Never include passwords, API keys or secrets.",
+        {
+            "path": {"type": "string", "minLength": 1, "maxLength": 4096},
+            "content": {"type": "string", "minLength": 1, "maxLength": 20000},
+        },
+        ["path", "content"],
+    ),
+    _tool(
+        "make_dir",
+        "Create a new empty folder under Desktop, Documents, Downloads or the Xiaoban "
+        "output folder. Refused if the path already exists. The path is shown in a "
+        "confirmation dialog and creation can be undone while the folder stays empty.",
+        {"path": {"type": "string", "minLength": 1, "maxLength": 4096}},
+        ["path"],
+    ),
+    _tool(
+        "copy_file",
+        "Copy one existing file to a new path inside the whitelist roots (Desktop, "
+        "Documents, Downloads, Xiaoban output). Refused if the destination already "
+        "exists - never silently overwrites. Files above 500MB are refused.",
+        {
+            "src": {"type": "string", "minLength": 1, "maxLength": 4096},
+            "dst": {"type": "string", "minLength": 1, "maxLength": 4096},
+        },
+        ["src", "dst"],
+    ),
+    _tool(
+        "move_path",
+        "Move or rename one existing file or folder to a new path inside the whitelist "
+        "roots. Refused if the destination already exists. The move can be undone.",
+        {
+            "src": {"type": "string", "minLength": 1, "maxLength": 4096},
+            "dst": {"type": "string", "minLength": 1, "maxLength": 4096},
+        },
+        ["src", "dst"],
+    ),
+    _tool(
+        "delete_path",
+        "Move one existing file or EMPTY folder to the Recycle Bin (never a permanent "
+        "delete; restore manually from the Recycle Bin). Refuses non-empty folders, "
+        "links, reparse points and anything outside the whitelist roots. The path is "
+        "shown in a confirmation dialog; destructive, so state the exact target clearly.",
+        {"path": {"type": "string", "minLength": 1, "maxLength": 4096}},
+        ["path"],
+    ),
+    _tool(
+        "xlsx_write_cells",
+        "Write values into cells of an EXISTING .xlsx workbook under the whitelist roots. "
+        "Pass 'cells' as an object like {\"A1\": \"text\", \"B2\": 123} (max 200 cells); "
+        "'sheet' selects the worksheet by name (defaults to the first one). Existing "
+        "cells and formatting outside the given cells stay untouched; the file is backed "
+        "up automatically before writing and the change can be undone. Cannot create "
+        "new workbooks.",
+        {
+            "path": {"type": "string", "minLength": 1, "maxLength": 4096},
+            "cells": {
+                "type": "object",
+                "description": "Mapping of cell address to text or number, e.g. {\"A1\": \"total\", \"B1\": 42}",
+            },
+            "sheet": {"type": "string", "minLength": 1, "maxLength": 120},
+        },
+        ["path", "cells"],
+    ),
+    _tool(
+        "docx_write_text",
+        "Append paragraphs to the END of an EXISTING .docx document under the whitelist "
+        "roots. Separate paragraphs with a blank line (\\n\\n). Optional 'style' applies "
+        "an existing paragraph style name (e.g. \"Heading 1\"); unknown styles are refused. "
+        "The file is backed up automatically and the change can be undone. Cannot create "
+        "new documents.",
+        {
+            "path": {"type": "string", "minLength": 1, "maxLength": 4096},
+            "text": {"type": "string", "minLength": 1, "maxLength": 20000},
+            "style": {"type": "string", "minLength": 1, "maxLength": 120},
+        },
+        ["path", "text"],
+    ),
 ]
 
 
@@ -350,6 +447,15 @@ _ACTION_META = {
     "ui_click": ("high", "input", False),
     "ui_fill": ("high", "input", False),
     "mouse_click": ("high", "input", False),
+    # v0.9.0 全套文件操作 + 办公能力：全部白名单根目录内、高风险、写入类可撤销。
+    "append_text_file": ("high", "file", True),
+    "overwrite_text_file": ("high", "file", True),
+    "make_dir": ("high", "file", True),
+    "copy_file": ("high", "file", True),
+    "move_path": ("high", "file", True),
+    "delete_path": ("high", "file", False),
+    "xlsx_write_cells": ("high", "file", True),
+    "docx_write_text": ("high", "file", True),
 }
 _ACTION_TOOLS_BY_NAME = {item["function"]["name"]: item for item in _ACTION_TOOL_SPECS}
 _BROWSER_ACTIONS = frozenset({"browser_navigate", "browser_click", "browser_fill"})
@@ -359,6 +465,15 @@ _MAINTENANCE_ACTIONS = frozenset({
 })
 _UI_ACTIONS = frozenset({
     "send_hotkey", "read_ui_tree", "ui_click", "ui_fill", "mouse_click",
+})
+# v0.9.0 文件操作 + 办公文档引擎（app/file_ops.py + app/office_ops.py）。
+_FILE_OPS_ACTIONS = frozenset({
+    "append_text_file", "overwrite_text_file", "make_dir", "copy_file",
+    "move_path", "delete_path", "xlsx_write_cells", "docx_write_text",
+})
+_FILE_OPS_UNDOABLE = frozenset({
+    "append_text_file", "overwrite_text_file", "make_dir", "copy_file",
+    "move_path", "xlsx_write_cells", "docx_write_text",
 })
 
 
@@ -373,11 +488,17 @@ def _build_capabilities():
             engine = maintenance
         elif name in _UI_ACTIONS:
             engine = ui_actions
+        elif name in {"xlsx_write_cells", "docx_write_text"}:
+            engine = office_ops
+        elif name in _FILE_OPS_ACTIONS:
+            engine = file_ops
         else:
             engine = actions
-        # 可撤销能力各自提供 undo 实现；create_text_file 历史实现在 actions.py。
+        # 可撤销能力各自提供 undo 实现；create_text_file 历史实现在 actions.py，
+        # v0.9.0 文件/办公写入族的 undo 在 file_ops.py / office_ops.py。
         undo_fn = maintenance.undo if name == "toggle_startup" else (
-            actions.undo if undoable else None
+            (engine.undo if name in _FILE_OPS_ACTIONS else actions.undo)
+            if undoable else None
         )
         result.append(
             Capability(
@@ -459,6 +580,9 @@ class PermissionPolicy:
             raise PermissionDenied("当前权限不允许打开本地文件")
         if name == "create_text_file" and not self.allow_file_write:
             raise PermissionDenied("当前权限不允许创建文件")
+        # v0.9.0 文件操作 + 办公写入族：统一挂 allow_file_write 总闸。
+        if name in _FILE_OPS_ACTIONS and not self.allow_file_write:
+            raise PermissionDenied("当前权限不允许管理文件（写入/移动/删除/办公文档编辑）")
         if name == "clean_temp_files" and not self.allow_temp_cleanup:
             raise PermissionDenied("当前权限不允许清理临时文件")
         if name == "end_process" and not self.allow_end_process:
@@ -508,6 +632,8 @@ class PermissionPolicy:
             raise PermissionDenied("当前权限不允许打开本地文件")
         elif name == "create_text_file" and not self.allow_file_write:
             raise PermissionDenied("当前权限不允许创建文件")
+        elif name in _FILE_OPS_ACTIONS and not self.allow_file_write:
+            raise PermissionDenied("当前权限不允许管理文件（写入/移动/删除/办公文档编辑）")
         elif name == "clean_temp_files" and not self.allow_temp_cleanup:
             raise PermissionDenied("当前权限不允许清理临时文件")
 
@@ -652,6 +778,23 @@ class CapabilityRegistry:
                 return "file:open:" + os.path.splitext(str(path or ""))[1].lower()
             if name == "create_text_file":
                 return "file:write:小伴输出"
+            if name in _FILE_OPS_ACTIONS:
+                # 用路径落在哪个白名单根作 scope（file:ops:Desktop / Documents …）。
+                raw = ""
+                if isinstance(value, dict):
+                    raw = str(value.get("path") or value.get("src") or value.get("dst") or "")
+                label_root = "whitelist"
+                try:
+                    real = os.path.abspath(os.path.expanduser(raw)) if raw else ""
+                    for root in file_ops.whitelist_roots():
+                        root_real = os.path.normcase(os.path.abspath(root))
+                        real_norm = os.path.normcase(real)
+                        if real_norm == root_real or real_norm.startswith(root_real + os.sep):
+                            label_root = os.path.basename(root.rstrip("\\/")) or root_real
+                            break
+                except Exception:
+                    pass
+                return "file:ops:" + label_root
             if name == "clean_temp_files":
                 return "file:temp"
             if name == "type_text":

@@ -354,5 +354,42 @@ class PermissionGateTests(unittest.TestCase):
         )
 
 
+class TopProcessesNameFilterTests(unittest.TestCase):
+    """get_top_processes 按名称查询（真库）：空闲进程 CPU≈0 进不了 CPU 排名，
+    end_process 前必须能按名称拿到真实 PID。"""
+
+    def test_name_filter_finds_running_process(self):
+        from app.environment import top_processes_with_pid
+
+        found = top_processes_with_pid(n=10, name_filter="python")
+        self.assertTrue(found, "按名称应能找到 python 自身进程")
+        for entry in found:
+            self.assertIn("name", entry)
+            self.assertIn("pid", entry)
+            self.assertIsInstance(entry["pid"], int)
+            self.assertGreater(entry["pid"], 0)
+
+    def test_name_filter_case_insensitive(self):
+        from app.environment import top_processes_with_pid
+
+        lower = top_processes_with_pid(n=10, name_filter="python")
+        upper = top_processes_with_pid(n=10, name_filter="PYTHON")
+        self.assertEqual(len(lower), len(upper))
+
+    def test_name_filter_no_match_returns_empty(self):
+        from app.environment import top_processes_with_pid
+
+        self.assertEqual(
+            top_processes_with_pid(n=10, name_filter="no-such-app-xyz"), []
+        )
+
+    def test_cpu_path_keeps_cpu_percent(self):
+        from app.environment import top_processes_with_pid
+
+        by_cpu = top_processes_with_pid(n=3)
+        for entry in by_cpu:
+            self.assertIsNotNone(entry["cpu_percent"])
+
+
 if __name__ == "__main__":
     unittest.main()

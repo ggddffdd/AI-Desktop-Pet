@@ -66,6 +66,12 @@ hiddenimports = [
     "app.ui_actions",
     "app.workflow",
     "app.trust",
+    # v0.9.0 文件操作 + 办公文档引擎
+    "app.file_ops",
+    "app.office_ops",
+    "openpyxl",
+    "openpyxl.utils.cell",
+    "docx",
     "winsdk",
     "winsdk.windows.globalization",
     "winsdk.windows.graphics.imaging",
@@ -98,7 +104,10 @@ a = Analysis(
         "tkinter", "matplotlib", "pytest", "IPython", "jupyter", "notebook",
         "torch", "torchvision", "torchaudio", "pandas", "scipy", "numba",
         "llvmlite", "cv2", "sklearn", "faiss", "pyarrow", "yt_dlp",
-        "uvicorn", "opentelemetry", "grpc", "jsonschema", "lxml",
+        "uvicorn", "opentelemetry", "grpc", "jsonschema",
+        # v0.9.0：lxml 从排除清单移出——python-docx 顶层依赖 lxml.etree，
+        # 排除会导致包内 docx_write_text import 失败（v0.8 的文档读取走
+        # stdlib zipfile+xml 不受影响，但 python-docx 写入必须真 lxml）。
     ],
     noarchive=False,
     optimize=0,
