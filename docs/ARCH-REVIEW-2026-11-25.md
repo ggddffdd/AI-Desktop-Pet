@@ -1,0 +1,96 @@
+# 《AI-Desktop-Pet-架构升级意见》有用条目汇总
+
+> 来源：`C:\Users\xyb\Documents\Qoder\2026-11-24\f9f38a60\AI-Desktop-Pet-架构升级意见.md`
+> 审查基线：v0.10.3（2026-11-24）。本文汇总于 v0.12.0 发布之后（2026-11-25），
+> 逐条对照当前代码状态，标注「已修复 / 仍有用 / 采纳建议 / 不采纳」。
+
+## 一、总评
+
+意见书结论「不需要从零重写，缺的是独立于 Qt 的可持久化 AgentRuntime」——
+**方向判断正确，值得作为后续主路线**。它建议的修复项恰好就是 v0.12.0 做的事，
+说明诊断精准；但更大的 Runtime 抽象建议（阶段 1-4）尚未落地，是下一轮迭代的
+核心候选。
+
+## 二、已修复项（v0.12.0 已完成，意见书 P0/P1 大部分命中）
+
+| 意见书条目 | v0.12.0 对应修复 |
+|---|---|
+| **P0** resolve_action 签名断链（image_url 缺参 → 全部成功动作 TypeError） | ✅ 已修：签名补参 + 全链透传（app/chat_panel.py L1071） |
+| **P1** undo 凭据被丢弃，写入类动作批量回滚失效 | ✅ 已修：execute_verified 4 元组 + Signal 6 参数 + 凭据入回滚栈 |
+| **P1** fill_verified 丢弃，读回不一致仍标 completed | ✅ 已修：不一致加「⚠」警告前缀，无法验证加「目视核对」后缀 |
+| **P1** 上限偏小（6 步/12 轮/6 副作用）撑不起十步任务 | ✅ 已修：max_steps 默认 12 上限 32；side_effects 默认 16 上限 32 |
+| **P1** 完成判定只看剩余步骤，不看工作流失败 | ✅ 已修：has_failure/abort → 任务记 incomplete |
+| **P1** 视觉路由硬编码 deepseek-flash，换供应商必炸 | ✅ 已修：ai.vision_model 可配置（ai_client._vision_model_override） |
+| 模型少发步骤任务就停住 | ✅ 已修：收尾催办（恰好一次系统 nudge） |
+| 建议「从 ActionWorker.ok 到 ChatWorker 跨层回归测试」 | ✅ 已做：E2E 真链路冒烟 3/3（tools/e2e_smoke_v012.py） |
+
+## 三、仍有用、未落地的条目（按价值排序）
+
+### 1. unknown 状态截图被丢弃 —— 小改动，高价值 ⭐⭐⭐
+
+意见书 P1 指出：`ai_client.py` 里 `if not ok: action_image = None`——结果越
+不确定（unknown/failed）越需要画面帮助模型判断，反而把截图扔了。
+**当前代码核实：仍存在**（ai_client.py L1466 附近）。
+改动量小（删一行 + 加 note），建议下轮顺手修。
+
+### 2. 统一 ActionResult 契约 —— 中等改动，架构价值高 ⭐⭐⭐
+
+意见书建议把三类结果（UI dict / file dict / str）统一为 ActionResult：
+execution_status / verification_status / observation / undo_receipt / idempotency_key。
+v0.12.0 只做了「凭据不丢 + 警告可见」，但三类结果并存的结构没有变，main.py
+的字符串拼装还会继续膨胀。**建议作为 AgentRuntime 抽取的前置工作**。
+
+### 3. 事件日志持久化运行状态（可精确恢复） ⭐⭐
+
+现在 task_actions 只存动作名+参数摘要，task_resume 按「动作名集合」防重放
+（过度阻塞同名动作）。意见书建议追加式事件日志（started/result/observation/
+undo_receipt），恢复时按任务/步骤/幂等键对账。**对「十步任务中途崩溃可续跑」
+是刚需**，比现在的「读日志让模型重新猜」强得多。
+
+### 4. AgentRuntime 独立任务状态机（意见书核心主张） ⭐⭐
+
+把「模型工具循环」和「任务调度」拆开：Scheduler 消费 workflow.actionable_steps()，
+模型只负责规划/解释/重规划。v0.12.0 的收尾催办只是补丁——运行时还不能自动
+推进可执行步骤，仍依赖模型逐个重发匹配的工具调用。**这是阶段 1 主工程**，
+收益最大、风险也最大（动 ChatWorker 主循环），需要单独排期。
+
+### 5. ObservationService 观察闭环 ⭐
+
+动作前基线 + 画面稳定等待 + 语义差异分析。当前截图是动作后立刻拍，异步窗口
+可能拍到中间态。工作量不小，且 v0.10.x 已有 observe_screen 观察工具打底，
+**建议等 AgentRuntime 落地后再做**（观察是为重规划服务的）。
+
+### 6. 全双工语音（三 lane + turn_id + 打断传播） ⭐
+
+现状确实是半双工（busy 时 voice_queue 排队、播完再采集）。但 v0.11.0 已做
+语音插话控制通道，当前体验可用。**建议放后**，等任务自主执行（阶段 1）成熟后
+做「执行中持续播报 + 可打断」才有意义。
+
+### 7. 提升权限执行代理（阶段 4） ⭐
+
+意见书说得对：requireAdministrator 清单 ≠ 可靠提权；UIPI/完整性级别边界
+真实存在。**当前无此需求**（桌宠操作的都是普通权限应用），留作远期参考，
+其中「DesktopWorker 与桌宠分离 + IPC」的拆分思路值得记住。
+
+## 四、意见书中不采纳/已过时的点
+
+- 「计划步骤请求执行前就从 _approved_plan_steps 弹出，取消后不计剩余」——
+  v0.12.0 后剩余步骤按 actionable_steps() 实时计算（last_remaining_plan_steps），
+  问题已缓解，无需单独修。
+- 「verified is None 被映射为 completed 把没验证和成功混为一谈」——v0.12.0
+  把 None 显式标为 "unknown" 状态返回（execute_verified L700 附近），且
+  fill_verified None 有「目视核对」提示，混淆已大幅缓解。彻底分离
+  execution/verification 状态归入上面第 2 条。
+
+## 五、建议的采纳顺序（给大哥拍板）
+
+| 优先级 | 条目 | 理由 |
+|---|---|---|
+| 下轮顺手做 | ① unknown 截图保留 | 一行改动，立刻提升失败任务的自我修复能力 |
+| 前置工作 | ② 统一 ActionResult | 不做它，main.py 的结果拼装会继续烂 |
+| 主工程 | ④ AgentRuntime（阶段 1） | 十步自主任务的核心，意见书最有价值的主张 |
+| 随 Runtime 做 | ③ 事件日志 | Runtime 的恢复能力靠它 |
+| 远期 | ⑤ 观察闭环 / ⑥ 全双工语音 / ⑦ 提权代理 | 各自等前置条件成熟 |
+
+**一句话**：意见书的 P0/P1 诊断全部命中且 v0.12.0 已修完 8 条；剩下的核心是
+「AgentRuntime 独立运行时」这条主路线，建议作为 v0.13/v0.14 的迭代主题。
