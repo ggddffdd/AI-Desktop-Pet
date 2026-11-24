@@ -443,9 +443,8 @@ def main():
     voice_bar.transcript_ready.connect(on_voice_transcript)
     chat.reply_received.connect(voice_bar.speak_reply)
     chat.reply_failed.connect(voice_bar.on_chat_failed)
-    # 语音紧急刹车：任务运行中喊「紧急刹车/住手」等，走与热键相同的
-    # 回滚链路（停止执行 + 逆序撤销本批已执行动作）。
-    chat.emergency_interrupt.connect(_interrupt_all)
+    # 注意：语音紧急刹车的接线在 _interrupt_all 定义之后（L900 附近），
+    # 这里提前引用会因 Python 局部变量绑定规则触发 UnboundLocalError。
 
     def on_fullscreen_hidden(hidden):
         # The microphone button is a separate tool window; hide it with the
@@ -1109,6 +1108,9 @@ def main():
     chat.plan_proposed.connect(confirm_plan)
     chat.session_reset.connect(_reset_session_trust)
     pet.interrupt_hotkey_pressed.connect(_interrupt_all)
+    # 语音紧急刹车：任务运行中喊「紧急刹车/住手」等，走与热键相同的
+    # 回滚链路（停止执行 + 逆序撤销本批已执行动作）。
+    chat.emergency_interrupt.connect(_interrupt_all)
 
     def toggle_autostart():
         if autostart.is_enabled():

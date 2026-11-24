@@ -1,5 +1,18 @@
 # 更新日志
 
+## v0.11.1 — 2026-11-25 — 紧急修复：启动即崩（UnboundLocalError）
+
+- **问题**：v0.11.0 的语音紧急刹车接线 `chat.emergency_interrupt.connect(_interrupt_all)`
+  被放在 main.py 第 448 行（reply_failed 接线之后），而 `_interrupt_all` 定义在第 806 行。
+  Python 函数体内赋值过的名字一律视为局部变量，提前引用即触发
+  `UnboundLocalError: cannot access local variable '_interrupt_all'`，启动即崩。
+- **修复**：接线挪到 `_interrupt_all` 定义之后（第 1113 行，紧邻热键接线
+  `pet.interrupt_hotkey_pressed.connect(_interrupt_all)`，两个入口语义上走同一条
+  刹车回滚链路），原位置留注释防再犯。
+- **验证**：AST 校验脚本确认全部 connect 引用行号大于定义行号；全量测试 637/637 绿；
+  EXE 真实启动存活验证无崩溃。教训已记工作日志：接线类改动必须真启动验证，
+  单测 mock 不覆盖 main() 内的定义顺序问题。
+
 ## v0.11.0 — 2026-11-24 — 动作后观察循环 + 语音插话控制通道
 
 ### 核心改动一：观察循环（observe_screen 让模型看真实屏幕再决策）
