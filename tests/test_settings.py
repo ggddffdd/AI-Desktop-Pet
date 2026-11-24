@@ -18,6 +18,7 @@ class _Pet:
     opacity = 0.92
     always_on_top = True
     hotkey_ok = True
+    pet_name = "xuegao"
 
     def apply_hotkey(self, value):
         self.hotkey = value
@@ -25,6 +26,10 @@ class _Pet:
 
     def apply_appearance(self, **kwargs):
         self.appearance = kwargs
+
+    def apply_skin(self, name):
+        self.pet_name = name
+        return True
 
 
 class _Chat:

@@ -17,6 +17,8 @@ from PySide6.QtWidgets import QWidget, QMenu, QApplication
 
 from . import hotkey, environment
 from .pet_sprite import draw, supports_animation
+from .pet_sprite import reload_artwork as _reload_artwork
+from . import skins
 
 # nativeEvent 需要的 MSG 结构
 class MSG(ctypes.Structure):
@@ -298,6 +300,25 @@ class PetWindow(QWidget):
             self.setWindowFlag(Qt.WindowStaysOnTopHint, self.always_on_top)
             if was_visible:
                 self.show()
+
+    def apply_skin(self, name):
+        """Switch the pet artwork at runtime; returns True on success."""
+        if not skins.available(name):
+            return False
+        if name == self.pet_name:
+            return True
+        self.pet_name = name
+        # Reset the cached artwork so the next paint loads the new pack.
+        _reload_artwork(name)
+        self._has_wave = supports_animation(self.pet_name, "wave")
+        self._has_sleep = supports_animation(self.pet_name, "sleep")
+        # A new skin may not have wave/sleep GIFs; end those states cleanly.
+        self._wave_until = 0
+        self._happy_until = 0
+        if self.state in ("wave", "sleep"):
+            self.state = "idle"
+        self.update()
+        return True
 
     def move_to_corner(self):
         """Move the pet to the bottom-right of the screen under the cursor."""

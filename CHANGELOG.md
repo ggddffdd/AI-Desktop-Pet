@@ -1,5 +1,43 @@
 # 更新日志
 
+## v0.10.0 — 2026-11-24 — 桌宠形象更换（skins）
+
+支持一键更换桌宠形象：内置形象下拉选择 + 导入 zip 角色包，运行时热切换不用重启。
+
+### 新功能
+- `app/skins.py`：形象发现/安装/切换模块。
+  - `list_skins()` 扫描 `pets/` 下所有合格形象（有 pet.png 或 gif/idle.gif）。
+  - `install_skin_zip()` 导入 zip 角色包：自动识别嵌套包根
+    （`pet-pack/pack/boss/gif/idle.gif` 这类多层包裹）、扁平包两种结构；
+    形象名取自包内最内层文件夹或 zip 文件名，非法字符自动清理。
+- 设置面板「桌宠」tab 新增形象下拉框（显示每个形象缺哪些状态动图）+
+  「导入角色包…」按钮。
+- `PetWindow.apply_skin()`：运行时热切换形象，wave/sleep 状态安全回落 idle。
+
+### 安全护栏（延续 file_ops 习惯，fail closed）
+- zip-slip 防护：拒绝绝对路径与 `..` 穿越（预检 + commonpath 双层）。
+- 只收 png/jpg/gif/md/txt/json 成员；拒隐藏文件；拒 >32MB 单文件、>64MB 包。
+- 绝不覆盖同名形象：boss 已存在 → 自动存为 boss-2、boss-3……
+- 校验失败自动清掉半成品目录；`gif/idle.gif` 必须有（否则桌宠不会动）。
+
+### boss 角色包
+- 大哥提供的「boss桌宠角色包（五状态）」已内置：`pets/boss/`（pet.png + 五状态
+  GIF idle/wave/happy/sleep/think，全部带透明通道），设置里直接可选。
+
+### 接线
+- pet_sprite.py：新增 `reload_artwork()`/`available()`，形象切换时重建 artwork 缓存。
+- settings_panel.py：形象下拉 + 导入；保存时把 `pet.current` 写入 config。
+- pet_window.py：`apply_skin()` 热切换。
+
+### 验证
+- 新增 tests/test_skins.py（23 项）：发现/校验/安装（嵌套包/扁平包/拒绝覆盖/
+  zip-slip/坏后缀/缺 idle/名字清理）/切换持久化，临时目录隔离。
+- 新增 tests/test_skins_boss_real.py（3 项）：真实 boss zip 端到端安装 + Qt 渲染
+  绘制一帧（素材缺失或 PySide6 不可用自动跳过）。
+- 变异测试（改坏必红）：唯一名逻辑、idle 校验、switch 持久化、strip 结果污染、
+  commonpath 反转——5 类变异全部被抓红。
+- 全量回归 582/582 绿（1 个平台条件 skip）。
+
 ## v0.9.0 — 2026-11-24 — 全套文件操作 + 办公文档编辑
 
 补齐模型最大的能力缺口：之前只能"新建 txt/md/csv 到小伴输出"，现在可以读写整理

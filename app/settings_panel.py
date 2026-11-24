@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
     QDoubleSpinBox,
+    QFileDialog,
     QFormLayout,
     QHBoxLayout,
     QLabel,
@@ -38,6 +39,7 @@ from . import (
     net,
     permission_audit,
     providers,
+    skins,
 )
 
 
@@ -279,6 +281,19 @@ class SettingsPanel(QDialog):
         tab = QWidget()
         form = self._form(tab)
 
+        # 形象选择：下拉列出 pets/ 下所有可用形象，支持导入角色包 zip
+        self.skin_combo = QComboBox()
+        self._refresh_skins()
+        form.addRow("桌宠形象", self.skin_combo)
+
+        skin_buttons = QHBoxLayout()
+        import_btn = QPushButton("导入角色包…")
+        import_btn.setToolTip("支持 zip 角色包（pet.png + gif 五状态），导入后不会覆盖同名形象")
+        import_btn.clicked.connect(self._on_import_skin)
+        skin_buttons.addWidget(import_btn)
+        skin_buttons.addStretch(1)
+        form.addRow("", skin_buttons)
+
         self.size_spin = QSpinBox()
         self.size_spin.setRange(104, 208)
         self.size_spin.setSingleStep(8)
@@ -313,6 +328,55 @@ class SettingsPanel(QDialog):
             )
         )
         return tab
+
+    # ---------- 形象（skins） ----------
+    def _refresh_skins(self):
+        """Rebuild the skin combo from pets/ and keep the current choice."""
+        current = getattr(self.pet, "pet_name", "") or self.config.get("pet", {}).get("current", "")
+        self.skin_combo.blockSignals(True)
+        self.skin_combo.clear()
+        for name in skins.list_skins():
+            info = skins.skin_info(name)
+            suffix = ""
+            if info:
+                missing = [s for s in ("wave", "happy", "sleep", "think") if s not in info["states"]]
+                if missing:
+                    suffix = "（缺%s）" % "/".join(missing)
+            self.skin_combo.addItem(skins.display_name(name) + suffix, name)
+        self._select_skin(current)
+        self.skin_combo.blockSignals(False)
+
+    def _select_skin(self, name):
+        """Preselect a skin by name; fall back to the first entry."""
+        if not name:
+            index = 0
+        else:
+            index = self.skin_combo.findData(name)
+        if index < 0:
+            index = 0
+        self.skin_combo.setCurrentIndex(max(0, index))
+
+    def _on_import_skin(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self, "选择角色包 zip", "", "角色包 (*.zip)"
+        )
+        if not path:
+            return
+        try:
+            name = skins.install_skin_zip(path)
+        except ValueError as exc:
+            QMessageBox.critical(self, "导入失败", str(exc))
+            return
+        except Exception as exc:  # unexpected, but never crash the panel
+            QMessageBox.critical(self, "导入失败", f"未知错误：{exc}")
+            return
+        self._refresh_skins()
+        self._select_skin(name)
+        QMessageBox.information(
+            self, "导入成功",
+            f"形象「{skins.display_name(name)}」已导入。\n"
+            "点「保存并应用」即可切换（或重启桌宠自动生效）。",
+        )
 
     def _build_voice_tab(self):
         tab = QWidget()
@@ -772,6 +836,7 @@ class SettingsPanel(QDialog):
         self.size_spin.setValue(int(getattr(self.pet, "pet_size", 136)))
         self.opacity_spin.setValue(float(getattr(self.pet, "opacity", 0.92)))
         self.always_on_top_check.setChecked(bool(getattr(self.pet, "always_on_top", True)))
+        self._select_skin(getattr(self.pet, "pet_name", "") or self.config.get("pet", {}).get("current", ""))
 
         system = self.config.get("system", {})
         self.voice_check.setChecked(bool(system.get("enable_voice_input", False)))
@@ -1135,6 +1200,7 @@ class SettingsPanel(QDialog):
         )
         data.setdefault("pet", {}).update(
             {
+                "current": self.skin_combo.currentData() or "xuegao",
                 "size": int(self.size_spin.value()),
                 "opacity": float(self.opacity_spin.value()),
                 "always_on_top": bool(self.always_on_top_check.isChecked()),
@@ -1232,6 +1298,14 @@ class SettingsPanel(QDialog):
             opacity=self.opacity_spin.value(),
             always_on_top=self.always_on_top_check.isChecked(),
         )
+        skin_name = self.skin_combo.currentData()
+        if skin_name and skin_name != getattr(self.pet, "pet_name", ""):
+            if not self.pet.apply_skin(skin_name):
+                QMessageBox.warning(
+                    self, "形象切换失败",
+                    f"无法切换到形象「{skins.display_name(skin_name)}」，"
+                    "已保留当前形象；config 已保存，重启后生效。",
+                )
         self.voice_bar.set_enabled(bool(self.voice_check.isChecked()))
         self.voice_bar.set_always_on_top(bool(self.always_on_top_check.isChecked()))
         if self.fullscreen_watcher is not None:

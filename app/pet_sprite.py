@@ -293,6 +293,23 @@ def _get_artwork(name):
     return artwork
 
 
+def reload_artwork(name):
+    """Drop the cached artwork so the next draw rebuilds it (skin switch)."""
+    draw._artwork = PetArtwork(name)
+    return draw._artwork
+
+
+def available(name):
+    """True when pets/<name>/ contains usable artwork (svg/png/gif)."""
+    if not name:
+        return False
+    artwork = getattr(draw, "_artwork", None)
+    if artwork is not None and artwork.name == name:
+        return bool(artwork.renderer or artwork.raster)
+    probe = PetArtwork(name)
+    return bool(probe.renderer or probe.raster)
+
+
 def supports_animation(name, state):
     """Whether a pet provides the named GIF transition."""
     return _get_artwork(name).has_animation(state)
