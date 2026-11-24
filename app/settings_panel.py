@@ -542,6 +542,29 @@ class SettingsPanel(QDialog):
                 "坐标点击只在试验档开放，分辨率一变就可能点错，优先用控件定位。"
             )
         )
+
+        form.addRow(self._section("工作流（一次批准整条流水线）"))
+        self.allow_all_once_check = QCheckBox(
+            "允许一次批准整条流水线（含高风险步骤，默认关）"
+        )
+        form.addRow("", self.allow_all_once_check)
+        self.workflow_max_effects_spin = QSpinBox()
+        self.workflow_max_effects_spin.setRange(1, 6)
+        self.workflow_max_effects_spin.setToolTip("单条流水线最多执行的动作数")
+        form.addRow("最多动作数：", self.workflow_max_effects_spin)
+        self.workflow_max_seconds_spin = QSpinBox()
+        self.workflow_max_seconds_spin.setRange(30, 1800)
+        self.workflow_max_seconds_spin.setSingleStep(30)
+        self.workflow_max_seconds_spin.setToolTip("单条流水线最长运行秒数")
+        form.addRow("最长运行秒数：", self.workflow_max_seconds_spin)
+        form.addRow(
+            self._hint(
+                "「一次批准整条流水线」默认关闭。开启后高风险步骤也在一次确认里批量授权，"
+                "但每一步执行前仍会重新核对目标，目标变了照样拒绝并重新确认。"
+                "步骤可声明依赖：前置步骤失败或中止时，依赖它的步骤自动跳过，不执行。"
+                "高风险动作不可撤销的会在计划预览里标红提示。"
+            )
+        )
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setWidget(tab)
@@ -816,6 +839,15 @@ class SettingsPanel(QDialog):
         )
         self.allow_mouse_click_check.setChecked(
             bool(permissions.get("allow_mouse_click", False))
+        )
+        self.allow_all_once_check.setChecked(
+            bool(permissions.get("allow_all_once", False))
+        )
+        self.workflow_max_effects_spin.setValue(
+            max(1, min(6, int(permissions.get("workflow_max_side_effects", 6) or 6)))
+        )
+        self.workflow_max_seconds_spin.setValue(
+            max(30, min(1800, int(permissions.get("workflow_max_seconds", 300) or 300)))
         )
         self.auto_hide_fullscreen_check.setChecked(
             bool(system.get("auto_hide_fullscreen", True))
@@ -1097,6 +1129,9 @@ class SettingsPanel(QDialog):
             "allow_ui_click": bool(self.allow_ui_click_check.isChecked()),
             "allow_ui_fill": bool(self.allow_ui_fill_check.isChecked()),
             "allow_mouse_click": bool(self.allow_mouse_click_check.isChecked()),
+            "allow_all_once": bool(self.allow_all_once_check.isChecked()),
+            "workflow_max_side_effects": int(self.workflow_max_effects_spin.value()),
+            "workflow_max_seconds": int(self.workflow_max_seconds_spin.value()),
         }
         data["reminders"] = {
             "enabled": bool(self.reminders_check.isChecked()),

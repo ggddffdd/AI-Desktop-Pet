@@ -6,7 +6,7 @@
 
 ## 快速开始
 
-已打包的 Windows x64 版本：解压 `AI-Desktop-Pet-0.4.0-win64.zip`，双击 `AI-Desktop-Pet.exe`。首次启动会生成 `config.json` 并显示可跳过的首启向导；Key 可留空，本地窗口、文件搜索、OCR、提醒和任务记录仍可用。打包详情和已知限制见 `docs/PACKAGING.md`。
+已打包的 Windows x64 版本：解压 `AI-Desktop-Pet-0.5.0-win64.zip`，双击 `AI-Desktop-Pet.exe`。首次启动会生成 `config.json` 并显示可跳过的首启向导；Key 可留空，本地窗口、文件搜索、OCR、提醒和任务记录仍可用。打包详情和已知限制见 `docs/PACKAGING.md`。
 
 从源码运行：用系统 Python 3.12（安装 `requirements.txt`：PySide6 / pywin32 / psutil / numpy / sherpa-onnx / pywinauto / PyMuPDF / pypdf / reportlab 等）：
 

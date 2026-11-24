@@ -428,6 +428,8 @@ class PermissionPolicy:
     allow_ui_fill: bool = False
     allow_mouse_click: bool = False
     ui_mode: str = "confirmed"
+    # 工作流编排：一次批准整条流水线（含高风险）默认关；执行前每步仍 revalidate。
+    allow_all_once: bool = False
 
     def _check_web_url(self, url):
         host = urllib.parse.urlsplit(str(url or "")).hostname or ""
@@ -546,6 +548,7 @@ def policy_from_config(config):
         allow_ui_fill=bool(permissions.get("allow_ui_fill", False)),
         allow_mouse_click=bool(permissions.get("allow_mouse_click", False)),
         ui_mode=str(permissions.get("ui_mode", "confirmed") or "confirmed").strip().lower(),
+        allow_all_once=bool(permissions.get("allow_all_once", False)),
     )
 
 

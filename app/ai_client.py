@@ -16,7 +16,7 @@ import uuid
 
 from PySide6.QtCore import QThread, Signal
 
-from . import capabilities, net, usage as usage_utils
+from . import capabilities, net, usage as usage_utils, workflow
 
 _READONLY_TOOLS = [
     {
@@ -128,11 +128,15 @@ _READONLY_TOOLS = [
         "type": "function",
         "function": {
             "name": "propose_plan",
-            "description": "Propose a batch of 1-6 state-changing desktop steps before executing them. Use this first when the user's request needs two or more actions, so the user can see and approve the whole plan once. Low-risk navigation/settings/volume/window/media steps may run after plan approval; local-file opening, text input, file creation, temporary-file cleanup, clipboard writing, Start-menu app launching and every browser navigation/click/fill still get an individual confirmation. Do not include read-only tools in the plan.",
+            "description": "Propose a batch of 1-6 state-changing desktop steps before executing them. Use this first when the user's request needs two or more actions, so the user can see and approve the whole plan once. Steps may declare dependencies (depends_on, 1-based step numbers) and a failure policy (on_fail). approval_scope defaults to low_only: low-risk steps run after approval while high-risk actions still get individual confirmation. all_once requests one authorization for the whole pipeline including high-risk steps (each still revalidated before running); it is refused unless the user has enabled it in settings. Do not include read-only tools in the plan.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "title": {"type": "string", "minLength": 1, "maxLength": 120},
+                    "approval_scope": {
+                        "type": "string", "enum": ["low_only", "all_once"],
+                        "description": "low_only (default) authorizes only low-risk steps in bulk; all_once asks for one authorization of the whole pipeline including high-risk steps, which are still individually revalidated and only available if enabled in settings.",
+                    },
                     "steps": {
                         "type": "array", "minItems": 1, "maxItems": 6,
                         "items": {
@@ -148,6 +152,15 @@ _READONLY_TOOLS = [
                                     "additionalProperties": True,
                                 },
                                 "reason": {"type": "string", "maxLength": 300},
+                                "depends_on": {
+                                    "type": "array",
+                                    "items": {"type": "integer", "minimum": 1, "maximum": 6},
+                                    "description": "1-based numbers of steps that must succeed before this one runs. Omit for no dependency.",
+                                },
+                                "on_fail": {
+                                    "type": "string", "enum": ["abort", "continue", "ask"],
+                                    "description": "What to do if this step fails. abort (default) stops the whole pipeline; continue keeps independent steps; ask pauses for the user.",
+                                },
                             },
                             "required": ["tool", "arguments"],
                             "additionalProperties": False,
@@ -337,6 +350,7 @@ SYSTEM_PROMPT = (
     "当用户明确说“记住这个”“以后记住”或明确要求保存一条长期偏好/事实时，调用 remember_fact；只保存用户明确要求记住的内容，不要保存密码、API Key、令牌、身份证号、银行卡号等敏感信息。一次只保存一条，key 用短标签。"
     "当用户提到某个项目、给出项目目录、或把项目文件夹拖进来时，调用 remember_project 记下名称、目录和一句进度；用户问“我上次在弄啥 / 那个项目在哪 / 继续上次那个”时，先调用 list_projects 查本机项目记录再回答，不要凭印象编。项目记录只存路径和一句话进度，不存文件内容。"
     "当用户要求完成需要两个或更多实际电脑操作的任务时，先调用 propose_plan 列出完整步骤并等待用户预览批准，再执行；计划批准只覆盖低风险步骤，打开本地文件、输入文字、创建文件、清理临时文件、写入剪贴板、启动开始菜单应用以及浏览器导航/点击/填表仍必须逐项等待确认。只读工具不需要放进计划。"
+    "计划步骤可以用 depends_on 声明依赖（填前面步骤的 1 开始编号），用 on_fail 选择失败策略：abort（默认，一步失败就停整条）、continue（失败也继续不依赖它的步骤）、ask（失败就暂停问用户）。依赖没成功的步骤会被自动跳过，不会执行。用户要求一次批准整条流水线（含高风险步骤）时，用 approval_scope=all_once；若设置里没开会被拒绝并提示，此时按默认的 low_only 处理。无论哪种授权，执行前每步都会重新核对目标，目标变了会被拒绝并重新确认。"
     "工具调用只代表请求，界面会让用户确认；不要声称操作已完成。"
     "只允许应用：notepad（记事本）、calculator（计算器）、explorer（文件资源管理器）、paint（画图）。"
     "打开这些应用一律用 open_app；不要去开始菜单里搜快捷方式（.lnk），那里可能根本没有条目，会白跑一轮。如果一条路径走不通，换用另一个已授权的工具继续完成，不要停在“只给建议、不执行”。"
@@ -756,6 +770,7 @@ class ChatWorker(QThread):
         self._plan_pending = {}
         self._approved_plan_steps = []
         self._approved_plan_title = ""
+        self._workflow_runtime = None
         # 本轮结束时仍未被执行的已批准计划步骤数（0 表示计划走完）。
         self.last_remaining_plan_steps = 0
         self._usage_total = usage_utils.empty_usage()
@@ -863,38 +878,47 @@ class ChatWorker(QThread):
             raise ValueError("计划标题不能为空")
         title = title.strip()[:120]
         raw_steps = arguments.get("steps")
-        if not isinstance(raw_steps, list) or not 1 <= len(raw_steps) <= 6:
-            raise ValueError("计划必须包含 1 到 6 个步骤")
-        steps = []
-        for index, raw in enumerate(raw_steps, 1):
-            if not isinstance(raw, dict):
-                raise ValueError(f"第 {index} 步格式无效")
-            tool = str(raw.get("tool") or "").strip().lower()
+        policy = capabilities.policy_from_config(self.config)
+        requested_scope = workflow.parse_approval_scope(arguments.get("approval_scope"))
+        # all_once is opt-in and gated: when not enabled, degrade to low_only
+        # (the plan still runs, high-risk steps still get individual confirmation).
+        scope_all_once = requested_scope == "all_once"
+        if scope_all_once and not getattr(policy, "allow_all_once", False):
+            scope = "low_only"
+        else:
+            scope = requested_scope
+
+        def _validate(tool, action_arguments, policy=None):
             if tool not in capabilities.action_names():
-                raise ValueError(f"第 {index} 步不是允许的电脑操作")
-            action_arguments = raw.get("arguments") or {}
-            if not isinstance(action_arguments, dict):
-                raise ValueError(f"第 {index} 步参数必须是对象")
-            try:
-                label, value = capabilities.validate(
-                    tool, action_arguments,
-                    policy=capabilities.policy_from_config(self.config),
-                )
-            except Exception as exc:
-                raise ValueError(f"第 {index} 步未通过检查：{exc}") from exc
-            reason = raw.get("reason") or ""
-            if not isinstance(reason, str):
-                reason = ""
+                raise ValueError("不是允许的电脑操作")
+            label, value = capabilities.validate(tool, action_arguments, policy=policy)
+            return label, value
+
+        try:
+            plan = workflow.build_workflow(
+                raw_steps, _validate, policy=policy,
+                max_steps=workflow.MAX_STEPS, approval_scope=scope,
+            )
+        except workflow.WorkflowError as exc:
+            raise ValueError(str(exc)) from exc
+
+        steps = []
+        for step in plan.steps:
+            value = step["value"]
             steps.append({
-                "tool": tool,
-                "arguments": action_arguments,
+                "tool": step["tool"],
+                "arguments": step["arguments"],
                 "value": value,
                 "value_key": capabilities.value_key(value),
-                "label": label,
-                "risk": "high" if capabilities.is_high_risk(tool) else "normal",
-                "reason": reason.strip()[:300],
+                "label": step["label"],
+                "risk": "high" if capabilities.is_high_risk(step["tool"]) else "normal",
+                "reason": step["reason"],
+                "source_index": step["source_index"],
+                "depends_on": list(step["depends_on"]),
+                "on_fail": step["on_fail"],
+                "undoable": capabilities.has_undo(step["tool"]),
             })
-        return {"title": title, "steps": steps}
+        return {"title": title, "steps": steps, "approval_scope": scope}
 
     def _request_plan(self, arguments):
         try:
@@ -905,6 +929,7 @@ class ChatWorker(QThread):
         # approve this exact plan before its low-risk steps can run.
         self._approved_plan_steps = []
         self._approved_plan_title = ""
+        self._workflow_runtime = None
         request_id = uuid.uuid4().hex
         result_queue = queue.Queue(maxsize=1)
         with self._pending_lock:
@@ -915,13 +940,18 @@ class ChatWorker(QThread):
                 "label": step["label"],
                 "risk": step["risk"],
                 "reason": step["reason"],
+                "source_index": step.get("source_index", index),
+                "depends_on": list(step.get("depends_on", ())),
+                "on_fail": step.get("on_fail", "abort"),
+                "undoable": step.get("undoable", False),
             }
-            for step in plan["steps"]
+            for index, step in enumerate(plan["steps"], 1)
         ]
         self.plan_requested.emit(request_id, {
             "title": plan["title"],
             "steps": public_steps,
             "high_risk_count": sum(1 for step in plan["steps"] if step["risk"] == "high"),
+            "approval_scope": plan["approval_scope"],
         })
         outcome = self._wait_for_plan(request_id, result_queue)
         if outcome is None:
@@ -930,15 +960,41 @@ class ChatWorker(QThread):
         if approved:
             self._approved_plan_steps = list(plan["steps"])
             self._approved_plan_title = plan["title"]
+            wf_perm = (self.config.get("permissions", {}) if isinstance(self.config, dict) else {})
+            try:
+                wf_max_effects = max(1, min(6, int(wf_perm.get("workflow_max_side_effects", 6) or 6)))
+            except (TypeError, ValueError):
+                wf_max_effects = 6
+            try:
+                wf_max_seconds = max(30, min(1800, int(wf_perm.get("workflow_max_seconds", 300) or 300)))
+            except (TypeError, ValueError):
+                wf_max_seconds = 300
+            self._workflow_runtime = workflow.WorkflowPlan(
+                plan["steps"], plan["approval_scope"], len(plan["steps"])
+            ).runtime(max_side_effects=wf_max_effects, max_seconds=wf_max_seconds)
+            self._workflow_runtime.start()
+            if plan["approval_scope"] == "all_once":
+                note = (
+                    "整条流水线已一次批准。执行前每一步仍会重新核对目标，"
+                    "目标变化会被拒绝并重新确认；失败步骤的依赖会被跳过。"
+                )
+            else:
+                note = (
+                    "计划已批准。低风险步骤会批量执行；高风险动作仍会逐项确认："
+                    + "、".join(capabilities.high_risk_names()) + "。"
+                )
+                if workflow.parse_approval_scope(arguments.get("approval_scope")) == "all_once":
+                    note += (
+                        " 你请求的一次批准整条流水线未在设置里开启，已按低风险批量处理；"
+                        "要到设置→工作流里开启后才能一次批准高风险步骤。"
+                    )
             return {
                 "ok": True,
                 "approved": True,
                 "title": plan["title"],
                 "steps": len(plan["steps"]),
-                "note": (
-                    "计划已批准。低风险步骤会批量执行；高风险动作仍会逐项确认："
-                    + "、".join(capabilities.high_risk_names()) + "。"
-                ),
+                "approval_scope": plan["approval_scope"],
+                "note": note,
             }
         return {"ok": False, "approved": False, "error": "用户没有批准这份计划。"}
 
@@ -1239,15 +1295,62 @@ class ChatWorker(QThread):
                             return
                         request_id = uuid.uuid4().hex
                         plan_match = self._match_planned_action(name, arguments)
+                        matched_step = None
                         if plan_match is not None:
                             index, step = plan_match
+                            matched_step = step
+                            rt = self._workflow_runtime
+                            source = step.get("source_index", index + 1)
+                            # Dependency / abort / ceiling gates: a step whose
+                            # prerequisites failed, or after a global abort,
+                            # must not execute even though it was approved.
+                            blocked_reason = ""
+                            if rt is not None and rt.is_aborted():
+                                blocked_reason = "工作流已被失败步骤中止"
+                            elif rt is not None and rt.is_blocked(source):
+                                blocked_reason = "该步骤依赖的前置步骤尚未成功，已跳过"
+                            if blocked_reason:
+                                self._approved_plan_steps.pop(index)
+                                if rt is not None:
+                                    rt.record(source, False, "blocked_dependency")
+                                self._emit_progress(
+                                    step_no, self.max_steps,
+                                    "跳过步骤：" + blocked_reason, "workflow",
+                                )
+                                messages.append({
+                                    "role": "tool",
+                                    "tool_call_id": call_id,
+                                    "content": json.dumps({
+                                        "ok": False,
+                                        "error": blocked_reason,
+                                        "tool": name,
+                                        "status": "blocked_dependency",
+                                        "side_effect": False,
+                                        "retryable": False,
+                                        "note": "未执行任何电脑操作；依赖未满足或工作流已中止。",
+                                    }, ensure_ascii=False),
+                                })
+                                continue
+                            try:
+                                if rt is not None:
+                                    rt.check_limits()
+                            except workflow.WorkflowError as exc:
+                                self._emit_usage()
+                                self.finished_err.emit(str(exc))
+                                return
                             self._approved_plan_steps.pop(index)
+                            all_once = (
+                                self._workflow_runtime is not None
+                                and self._workflow_runtime.plan.approval_scope == "all_once"
+                            )
                             self.action_batch_info.emit(request_id, {
-                                "batch_approved": step["risk"] != "high",
+                                "batch_approved": step["risk"] != "high" or all_once,
                                 "risk": step["risk"],
                                 "plan_title": self._approved_plan_title,
                                 "value_key": step["value_key"],
                                 "plan_step": index + 1,
+                                "all_once": all_once,
+                                "source_index": source,
                             })
                         result_queue = queue.Queue(maxsize=1)
                         with self._pending_lock:
@@ -1263,6 +1366,10 @@ class ChatWorker(QThread):
                             return
                         approved, result_text, action_status = outcome
                         ok = bool(approved) and action_status == "completed"
+                        if matched_step is not None and self._workflow_runtime is not None:
+                            source = matched_step.get("source_index", 0)
+                            if source:
+                                self._workflow_runtime.record(source, ok, action_status)
                         payload = {
                             "ok": ok,
                             "result": result_text if approved and action_status == "completed" else None,

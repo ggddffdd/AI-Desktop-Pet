@@ -56,7 +56,10 @@
     "allow_read_ui_tree": true,
     "allow_ui_click": false,
     "allow_ui_fill": false,
-    "allow_mouse_click": false
+    "allow_mouse_click": false,
+    "allow_all_once": false,
+    "workflow_max_side_effects": 6,
+    "workflow_max_seconds": 300
   },
   "reminders": {
     "enabled": true,

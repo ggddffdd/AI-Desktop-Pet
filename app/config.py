@@ -107,6 +107,10 @@ DEFAULTS = {
         "allow_ui_click": False,
         "allow_ui_fill": False,
         "allow_mouse_click": False,  # 坐标点击最不稳，默认关
+        # 工作流编排（短板③）：一次批准整条流水线默认关（试验档）；执行前每步仍 revalidate。
+        "allow_all_once": False,
+        "workflow_max_side_effects": 6,
+        "workflow_max_seconds": 300,
     },
     "reminders": {
         "enabled": True,

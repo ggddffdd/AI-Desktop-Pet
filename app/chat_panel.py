@@ -909,13 +909,21 @@ class ChatPanel(QWidget):
         approved_value_key = batch_info.get("value_key") or ""
         same_value = bool(approved_value_key) and approved_value_key == capabilities.value_key(value)
         risk = "high" if capabilities.is_high_risk(name) else batch_info.get("risk", "")
+        all_once = bool(batch_info.get("all_once"))
+        # all_once widens authorization to high-risk steps, but `same_value`
+        # (revalidate at the confirmation boundary) is NEVER skipped.  A
+        # changed target still falls back to individual confirmation below.
         batch_approved = (
-            bool(batch_info.get("batch_approved")) and same_value and risk != "high"
+            bool(batch_info.get("batch_approved"))
+            and same_value
+            and (risk != "high" or all_once)
         )
         if batch_approved:
             self.append_status(f"计划内批量执行：{label}")
-        elif risk == "high" and batch_info.get("plan_title"):
+        elif risk == "high" and batch_info.get("plan_title") and not all_once:
             self.append_status(f"计划内高风险步骤，仍需单独确认：{label}")
+        elif risk == "high" and all_once and not same_value:
+            self.append_status(f"整条授权但目标已变化，需重新确认：{label}")
         elif batch_info.get("batch_approved") and not same_value:
             self.append_status(f"计划目标已变化，需重新确认：{label}")
         else:

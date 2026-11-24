@@ -66,6 +66,7 @@ from app.single_instance import SingleInstance, build_payload
 from app import autostart
 from app import actions
 from app import capabilities
+from app import workflow
 from app import explorer_menu
 from app.voice import VoiceBar
 from app.selection import SelectionBar
@@ -507,6 +508,7 @@ def main():
             message = "计划内容为空，未执行。"
             chat.resolve_plan(request_id, False, message)
             return
+        all_once = str(plan.get("approval_scope") or "low_only") == "all_once"
         lines = [f"计划：{title}", ""]
         high_risk_count = 0
         for index, step in enumerate(raw_steps, 1):
@@ -517,17 +519,31 @@ def main():
             risk = step.get("risk") == "high"
             if risk:
                 high_risk_count += 1
-                suffix = "  [高风险：执行时仍需单独确认]"
+                suffix = "  [高风险：执行时仍需单独确认]" if not all_once else "  [高风险：整条授权，执行前仍复核目标]"
             else:
                 suffix = "  [批准后批量执行]"
+            depends = step.get("depends_on") or []
+            if depends:
+                suffix += f"  [依赖第 {', '.join(str(int(d)) for d in depends)} 步]"
+            on_fail = str(step.get("on_fail") or "abort")
+            if on_fail != "abort":
+                suffix += f"  [失败后：{'继续' if on_fail == 'continue' else '暂停询问'}]"
+            if risk and not step.get("undoable", False):
+                suffix += "  [不可撤销]"
             lines.append(f"{index}. {label}{suffix}")
             if reason:
                 lines.append(f"   原因：{reason}")
         lines.append("")
         high_risk_list = "、".join(capabilities.high_risk_names())
-        lines.append(
-            "批准后，低风险步骤会批量执行；以下高风险动作仍会逐项确认：" + high_risk_list + "。"
-        )
+        if all_once:
+            lines.append(
+                "这是「一次批准整条流水线」：高风险步骤也在本次一起授权，"
+                "但执行前每一步仍会重新核对目标，目标变化会被拒绝并重新确认。"
+            )
+        else:
+            lines.append(
+                "批准后，低风险步骤会批量执行；以下高风险动作仍会逐项确认：" + high_risk_list + "。"
+            )
         if high_risk_count:
             lines.append(f"这份计划含 {high_risk_count} 个高风险步骤。")
 
@@ -580,6 +596,8 @@ def main():
 
     last_undo = None
     UNDO_STATE_KEY = "last_undo"
+    # 工作流整条回滚：记录本轮批量执行过的可撤销动作（逆序撤销）。
+    workflow_undo_batch = workflow.RollbackBatch()
 
     def _save_last_undo(entry):
         """把可撤销操作写进 SQLite，跨进程重启不丢（任务 22）。"""
@@ -690,6 +708,45 @@ def main():
             tray.showMessage("小伴", message, msecs=6000)
             chat.append_status(message)
 
+    def undo_workflow_batch():
+        """整条工作流回滚：按执行的逆序撤销本轮所有可撤销动作。"""
+        plan = workflow_undo_batch.rollback_plan()
+        if not plan:
+            tray.showMessage("小伴", "本次工作流没有可撤销的动作。", msecs=4000)
+            return
+        lines = "\n".join(
+            f"{i}. {n}" for i, (n, _v) in enumerate(plan, 1)
+        )
+        box = QMessageBox(None)
+        box.setWindowTitle("撤销整条工作流")
+        box.setText(
+            f"将按相反顺序撤销本次流水线执行过的 {len(plan)} 个动作：\n\n{lines}\n\n"
+            "不可撤销的步骤（如结束进程、网络修复）不在其中，需手动恢复。"
+        )
+        box.setStandardButtons(
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+        )
+        box.setDefaultButton(QMessageBox.StandardButton.No)
+        if box.exec() != QMessageBox.StandardButton.Yes:
+            return
+        done, failed = 0, 0
+        for name, value in plan:
+            try:
+                message = capabilities.undo(name, value)
+                chat.log_action(
+                    "undo:" + name, "撤销工作流步骤", True, message, status="completed"
+                )
+                done += 1
+            except Exception as exc:
+                chat.log_action(
+                    "undo:" + name, "撤销工作流步骤", False, str(exc), status="failed"
+                )
+                failed += 1
+        workflow_undo_batch.clear()
+        summary = f"工作流回滚完成：成功 {done} 步" + (f"，失败 {failed} 步" if failed else "")
+        tray.showMessage("小伴", summary, msecs=6000)
+        chat.append_status(summary)
+
     _active_action_workers = []  # 持有后台执行器引用，防止被 GC 提前回收
 
     def confirm_action(request_id, name, details):
@@ -720,6 +777,9 @@ def main():
             action_id = chat.begin_action(name, action_label, plan_step=plan_step)
 
             def on_ok(label, result, status, was_batch):
+                # 工作流批量执行的可撤销动作记入整条回滚栈（仅成功完成的）。
+                if was_batch and capabilities.has_undo(name) and status == "completed":
+                    workflow_undo_batch.add(name, details.get("value"))
                 chat.log_action(
                     name, label, True,
                     ("计划内批量执行：" if was_batch else "") + str(result),
@@ -807,12 +867,15 @@ def main():
             action_label = label
             action_id = 0
             plan_step = max(0, int(details.get("plan_step") or 0))
-            # A plan authorizes only its low-risk steps. Revalidate and execute
-            # here without another dialog; high-risk steps always fall through.
+            # A plan authorizes only its low-risk steps by default. all_once
+            # (explicit opt-in) extends this to high-risk steps, but the target
+            # is still revalidated inside ActionWorker — a changed target is
+            # sent back to the main thread for a fresh confirmation.
+            all_once = bool(details.get("all_once"))
             if (
                 details.get("batch_approved")
-                and details.get("risk") != "high"
-                and not capabilities.is_high_risk(name)
+                and (details.get("risk") != "high" or all_once)
+                and (not capabilities.is_high_risk(name) or all_once)
             ):
                 # 批量复核 + 执行全部放后台；目标变化由 worker 发回主线程重新确认
                 run_action_async(action_label, plan_step, batch_approved=True)
@@ -912,6 +975,7 @@ def main():
         "🗂️  任务记录": task_panel.open_panel,
         "⚙️  设置": settings.open_panel,
         "↩️  撤销上次操作": undo_last_action,
+        "↪️  撤销整条工作流": undo_workflow_batch,
         "🚀  开机自启：开/关": toggle_autostart,
         "---": None,
         "❌  退出": app.quit,

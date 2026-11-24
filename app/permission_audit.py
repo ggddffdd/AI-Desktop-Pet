@@ -27,6 +27,7 @@ TOGGLE_LABELS = {
     "allow_ui_fill": "允许填写软件输入框",
     "allow_mouse_click": "允许坐标点击（试验档）",
     "ui_mode": "软件操作档位",
+    "allow_all_once": "允许一次批准整条流水线",
 }
 
 
@@ -77,6 +78,7 @@ def snapshot(permissions):
         "allow_ui_fill": bool(permissions.get("allow_ui_fill", False)),
         "allow_mouse_click": bool(permissions.get("allow_mouse_click", False)),
         "ui_mode": str(permissions.get("ui_mode", "confirmed") or "confirmed").strip().lower(),
+        "allow_all_once": bool(permissions.get("allow_all_once", False)),
     }
 
 
