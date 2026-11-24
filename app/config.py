@@ -115,6 +115,9 @@ DEFAULTS = {
         # 高风险动作永不免问（硬闸门不依赖此开关）；默认开，阈值 3。
         "allow_session_trust": True,
         "trust_threshold": 3,
+        # 自动执行总档位（L3 本体）：confirmed=逐项确认（默认）/ auto=非高危免问。
+        # auto 下高风险动作仍逐项弹窗（is_high_risk 硬闸门不放宽）；紧急刹车 Ctrl+Alt+End。
+        "auto_mode": "confirmed",
     },
     "reminders": {
         "enabled": True,

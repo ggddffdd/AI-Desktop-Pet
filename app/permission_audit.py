@@ -30,6 +30,7 @@ TOGGLE_LABELS = {
     "allow_all_once": "允许一次批准整条流水线",
     "allow_session_trust": "允许会话信任（重复确认后免问）",
     "trust_threshold": "会话免问确认次数",
+    "auto_mode": "自动执行档位",
 }
 
 
@@ -89,6 +90,7 @@ def snapshot(permissions):
         "allow_all_once": bool(permissions.get("allow_all_once", False)),
         "allow_session_trust": bool(permissions.get("allow_session_trust", True)),
         "trust_threshold": _threshold(permissions.get("trust_threshold", 3)),
+        "auto_mode": str(permissions.get("auto_mode", "confirmed") or "confirmed").strip().lower(),
     }
 
 
@@ -111,7 +113,7 @@ def diff(old_permissions, new_permissions):
     changes.extend(_diff_list("应用", old["apps"], new["apps"]))
     changes.extend(_diff_list("网站", old["web_domains"], new["web_domains"]))
     for key, label in TOGGLE_LABELS.items():
-        if key in ("ui_mode", "trust_threshold"):
+        if key in ("ui_mode", "trust_threshold", "auto_mode"):
             if str(old[key]) != str(new[key]):
                 changes.append(f"{label}：{new[key]}")
         elif bool(old[key]) != bool(new[key]):

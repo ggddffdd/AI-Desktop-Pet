@@ -38,6 +38,7 @@ class PetWindow(QWidget):
     panel_requested = Signal(int, int)  # 单击：请求弹出卡片面板，带屏幕坐标
     hotkey_pressed = Signal()
     selection_hotkey_pressed = Signal()
+    interrupt_hotkey_pressed = Signal()  # 紧急刹车 Ctrl+Alt+End
     memory_requested = Signal()
     audit_requested = Signal()
     tasks_requested = Signal()
@@ -133,6 +134,17 @@ class PetWindow(QWidget):
         self.selection_hotkey_fallback = bool(
             selection_ok and selection_hk.lower() != selection_preferred.lower()
         )
+
+        # 紧急刹车热键：Ctrl+Alt+End。固定组合，注册失败只记状态不阻塞启动。
+        interrupt_hk, interrupt_ok, interrupt_msg = hotkey.register_with_fallback(
+            self.winId(),
+            "ctrl+alt+end",
+            "ctrl+alt+pause",
+            hotkey.INTERRUPT_HOTKEY_ID,
+        )
+        self.interrupt_hotkey_str = interrupt_hk
+        self.interrupt_hotkey_ok = interrupt_ok
+        self.interrupt_hotkey_info = interrupt_msg
 
     # ---------- 绘制 ----------
     def _tick(self):
@@ -356,10 +368,14 @@ class PetWindow(QWidget):
             if hotkey.is_hotkey_message(msg, hotkey.SELECTION_HOTKEY_ID):
                 self.selection_hotkey_pressed.emit()
                 return True, 0
+            if hotkey.is_hotkey_message(msg, hotkey.INTERRUPT_HOTKEY_ID):
+                self.interrupt_hotkey_pressed.emit()
+                return True, 0
         return super().nativeEvent(eventType, message)
 
     def closeEvent(self, event):
         self._save_pos()
         hotkey.unregister(self.winId(), hotkey.HOTKEY_ID)
         hotkey.unregister(self.winId(), hotkey.SELECTION_HOTKEY_ID)
+        hotkey.unregister(self.winId(), hotkey.INTERRUPT_HOTKEY_ID)
         super().closeEvent(event)

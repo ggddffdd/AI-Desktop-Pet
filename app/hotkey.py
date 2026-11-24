@@ -11,6 +11,7 @@ except ImportError:
 
 HOTKEY_ID = 1
 SELECTION_HOTKEY_ID = 2
+INTERRUPT_HOTKEY_ID = 3  # 紧急刹车：Ctrl+Alt+End 中断执行并撤销本批动作
 MOD = None
 VK = None
 NAMED_KEYS = {
@@ -19,6 +20,7 @@ NAMED_KEYS = {
     "tab": 0x09,
     "esc": 0x1B,
     "escape": 0x1B,
+    "end": 0x23,
 }
 
 

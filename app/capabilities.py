@@ -430,6 +430,9 @@ class PermissionPolicy:
     ui_mode: str = "confirmed"
     # 工作流编排：一次批准整条流水线（含高风险）默认关；执行前每步仍 revalidate。
     allow_all_once: bool = False
+    # 自动执行总档位（L3 本体）：confirmed=逐项确认（默认）/ auto=非高危免问。
+    # auto 永不绕过高危硬闸门：is_high_risk 的动作在 main.py 仍逐项弹窗。
+    auto_mode: str = "confirmed"
 
     def _check_web_url(self, url):
         host = urllib.parse.urlsplit(str(url or "")).hostname or ""
@@ -549,6 +552,7 @@ def policy_from_config(config):
         allow_mouse_click=bool(permissions.get("allow_mouse_click", False)),
         ui_mode=str(permissions.get("ui_mode", "confirmed") or "confirmed").strip().lower(),
         allow_all_once=bool(permissions.get("allow_all_once", False)),
+        auto_mode=str(permissions.get("auto_mode", "confirmed") or "confirmed").strip().lower(),
     )
 
 

@@ -49,7 +49,7 @@ def _config(all_once=False, session_trust=False, ui_mode="confirmed", auto_mode=
         "trust_threshold": 3,
     }
     if auto_mode:
-        perms["auto_mode"] = True
+        perms["auto_mode"] = "auto"
     return {"permissions": perms}
 
 
@@ -67,7 +67,12 @@ class TierInferenceTests(unittest.TestCase):
         self.assertEqual(eval_recorder.infer_tier({"allow_all_once": True, "allow_session_trust": True}), "L2")
 
     def test_l3_auto_mode(self):
-        self.assertEqual(eval_recorder.infer_tier({"auto_mode": True, "allow_session_trust": True}), "L3")
+        self.assertEqual(eval_recorder.infer_tier({"auto_mode": "auto", "allow_session_trust": True}), "L3")
+
+    def test_non_auto_string_is_not_l3(self):
+        # confirmed / off 等其他档位不得判成 L3（防止真值误判）。
+        self.assertEqual(eval_recorder.infer_tier({"auto_mode": "confirmed", "allow_session_trust": False}), "L0")
+        self.assertEqual(eval_recorder.infer_tier({"auto_mode": "off", "allow_session_trust": True}), "L2")
 
     def test_none_input_is_l0(self):
         self.assertEqual(eval_recorder.infer_tier(None), "L0")

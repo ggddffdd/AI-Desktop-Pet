@@ -582,6 +582,23 @@ class SettingsPanel(QDialog):
                 "取消/拒绝不计数；目标变化仍会重新确认。"
             )
         )
+
+        form.addRow(self._section("自动执行档位（L3 试验）"))
+        self.auto_mode_combo = QComboBox()
+        self.auto_mode_combo.addItem("逐项确认（confirmed）— 默认，每个动作弹窗确认", "confirmed")
+        self.auto_mode_combo.addItem(
+            "自动执行（auto）— 非高危动作免确认，高风险仍逐项弹窗", "auto"
+        )
+        form.addRow("总档位：", self.auto_mode_combo)
+        form.addRow(
+            self._hint(
+                "「自动执行」只放行低风险动作（音量、窗口、打开应用等）；"
+                "打开文件、输入文字、创建文件、操作软件控件、结束进程等高风险动作"
+                "无论档位如何都会逐项弹窗确认，硬闸门不放宽。"
+                "紧急刹车：任意时刻按 Ctrl+Alt+End 立即中断执行并撤销本批已执行动作。"
+                "每步执行前仍会重新核对目标，目标变了照样拒绝。"
+            )
+        )
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setWidget(tab)
@@ -872,6 +889,9 @@ class SettingsPanel(QDialog):
         self.trust_threshold_spin.setValue(
             max(2, min(10, int(permissions.get("trust_threshold", 3) or 3)))
         )
+        auto_mode = str(permissions.get("auto_mode", "confirmed") or "confirmed").strip().lower()
+        auto_index = self.auto_mode_combo.findData(auto_mode)
+        self.auto_mode_combo.setCurrentIndex(auto_index if auto_index >= 0 else 0)
         self.auto_hide_fullscreen_check.setChecked(
             bool(system.get("auto_hide_fullscreen", True))
         )
@@ -1157,6 +1177,7 @@ class SettingsPanel(QDialog):
             "workflow_max_seconds": int(self.workflow_max_seconds_spin.value()),
             "allow_session_trust": bool(self.allow_session_trust_check.isChecked()),
             "trust_threshold": int(self.trust_threshold_spin.value()),
+            "auto_mode": str(self.auto_mode_combo.currentData() or "confirmed"),
         }
         data["reminders"] = {
             "enabled": bool(self.reminders_check.isChecked()),

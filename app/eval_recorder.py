@@ -18,13 +18,13 @@ from . import permission_audit
 def infer_tier(snapshot):
     """从权限快照推导自动化档位（纯函数）。
 
-    L3 = 未来 auto_mode 总开关（当前快照无此键，恒 False）；
+    L3 = auto_mode 总开关为 "auto"（非高危免问，高危仍逐项确认）；
     L2 = 会话信任开启（同一动作 N 次后免问，覆盖面最广）；
     L1 = 仅 all_once 开启（整条计划一次批准）；
-    L0 = 两者都关（每步确认）。
+    L0 = 都没开（每步确认）。
     """
     snap = snapshot if isinstance(snapshot, dict) else {}
-    if snap.get("auto_mode"):
+    if snap.get("auto_mode") == "auto":
         return "L3"
     if snap.get("allow_session_trust"):
         return "L2"

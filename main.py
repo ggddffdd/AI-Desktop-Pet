@@ -156,6 +156,15 @@ def main():
 
     pet = PetWindow(conf)
     chat = ChatPanel(conf)
+    # 紧急刹车状态与解除钩子：用户发送新消息即解除刹车、恢复正常执行。
+    interrupt_stop = threading.Event()
+
+    def _resume_after_interrupt():
+        if interrupt_stop.is_set():
+            interrupt_stop.clear()
+            chat.append_status("✅ 紧急刹车已解除，恢复正常执行。")
+
+    chat.input.returnPressed.connect(_resume_after_interrupt)
     panel = CardPanel()
     tray = Tray()
     voice_bar = VoiceBar(conf)
@@ -504,6 +513,15 @@ def main():
     instance.message_received.connect(handle_ipc)
 
     def confirm_plan(request_id, plan):
+        # 紧急刹车闸门：中断后不再开始任何新计划。
+        if interrupt_stop.is_set():
+            chat.log_audit_event(
+                "interrupt_halt", "紧急刹车期间拒绝新计划", False,
+                "刹车生效，计划未批准",
+            )
+            chat.append_status("🛑 紧急刹车生效中，已拒绝新计划。发送新消息解除。")
+            chat.resolve_plan(request_id, False, "紧急刹车生效中，计划已拦截。")
+            return
         title = str(plan.get("title") or "未命名计划")
         raw_steps = plan.get("steps") or []
         if not isinstance(raw_steps, list) or not raw_steps:
@@ -764,6 +782,40 @@ def main():
     def _reset_session_trust():
         trust_store.reset()
 
+    # 紧急刹车（物理中断热键 Ctrl+Alt+End）：
+    # - interrupt_stop 在 chat 创建处定义（L160 附近），发新消息解除；
+    # - 逆序撤销本批已执行且可撤销的动作（复用 RollbackBatch，不弹确认框直撤）。
+    def _interrupt_all():
+        was_active = not interrupt_stop.is_set()
+        interrupt_stop.set()
+        if not was_active:
+            return
+        chat.append_status("🛑 已按下紧急刹车：停止后续执行")
+        plan = workflow_undo_batch.rollback_plan()
+        if plan:
+            done, failed = 0, 0
+            for undo_name, undo_value in plan:
+                try:
+                    message = capabilities.undo(undo_name, undo_value)
+                    chat.log_action(
+                        "undo:" + undo_name, "紧急刹车回滚", True, message,
+                        status="completed",
+                    )
+                    done += 1
+                except Exception as exc:
+                    chat.log_action(
+                        "undo:" + undo_name, "紧急刹车回滚", False, str(exc),
+                        status="failed",
+                    )
+                    failed += 1
+            workflow_undo_batch.clear()
+            summary = f"紧急刹车回滚：成功 {done} 步" + (f"，失败 {failed} 步" if failed else "")
+        else:
+            summary = "本次没有可撤销的已执行动作"
+        tray.showMessage("小伴 · 紧急刹车", summary, msecs=8000)
+        chat.append_status(summary)
+        chat.append_status("再次发送消息即恢复正常执行。")
+
     def confirm_action(request_id, name, details):
         # Read the policy at the confirmation/execution boundary so a Settings
         # change cannot leave a stale allowlist in a long-running process.
@@ -883,6 +935,17 @@ def main():
             return dialog.exec() == QDialog.DialogCode.Accepted
 
         def ask_confirmation():
+            # 紧急刹车闸门：中断后不再开始任何新动作，直到用户发新消息解除。
+            if interrupt_stop.is_set():
+                chat.log_audit_event(
+                    "interrupt_halt", f"{name}: 紧急刹车期间拒绝执行", False,
+                    "刹车生效，动作未执行",
+                )
+                chat.append_status("🛑 紧急刹车生效中，已拒绝新动作。发送新消息解除。")
+                chat.resolve_action(
+                    request_id, False, "紧急刹车生效中，操作已拦截。", status="cancelled"
+                )
+                return
             # Keep a local copy so the batch branch cannot make ``label`` a
             # function-local variable for the non-batch paths below.
             action_label = label
@@ -910,6 +973,17 @@ def main():
                     True, "会话信任自动放行",
                 )
                 chat.append_status(f"会话信任免确认：{action_label}")
+                run_action_async(action_label, plan_step, batch_approved=True)
+                return
+            # 自动执行档位（L3）：auto 下非高危动作免弹窗，高风险仍逐项确认。
+            # 高危硬闸门不放宽：is_high_risk 的动作自然落不到此分支，走弹框路径。
+            # 目标变化仍由 ActionWorker 的 revalidate 拦截并回主线程重弹确认。
+            if policy.auto_mode == "auto" and not capabilities.is_high_risk(name):
+                chat.log_audit_event(
+                    "auto_mode", f"{name}: 自动放行（auto_mode=auto，非高危）",
+                    True, "自动执行档位放行",
+                )
+                chat.append_status(f"自动执行（非高危免确认）：{action_label}")
                 run_action_async(action_label, plan_step, batch_approved=True)
                 return
             # 评测记录（纯观测）：走到这里必然弹一个动作确认框（同意/取消都算）。
@@ -1000,6 +1074,7 @@ def main():
     chat.action_proposed.connect(confirm_action)
     chat.plan_proposed.connect(confirm_plan)
     chat.session_reset.connect(_reset_session_trust)
+    pet.interrupt_hotkey_pressed.connect(_interrupt_all)
 
     def toggle_autostart():
         if autostart.is_enabled():
