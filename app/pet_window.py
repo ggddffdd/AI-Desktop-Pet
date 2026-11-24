@@ -245,11 +245,8 @@ class PetWindow(QWidget):
         self._show_menu(event.globalPos())
 
     def _on_click(self):
-        # 单击 = 弹出卡片面板（电脑管家入口）
-        self._last_active = self.t
-        self._set_happy()
-        pos = self.mapToGlobal(self.rect().center())
-        self.panel_requested.emit(pos.x(), pos.y())
+        # 左键单击 = 摸摸交互（播放开心动画）；面板入口在右键菜单。
+        self._play_happy()
 
     def _show_menu(self, pos):
         menu = QMenu(self)

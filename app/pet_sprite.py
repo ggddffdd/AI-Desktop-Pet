@@ -157,12 +157,12 @@ class PetArtwork:
                     pixmap = self._first_frame(asset)
                 if not pixmap.isNull():
                     painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-                    painter.drawPixmap(target, pixmap, QRectF(pixmap.rect()))
+                    painter.drawPixmap(_fit_rect(pixmap, target), pixmap, QRectF(pixmap.rect()))
                     return
         if not self.static_pixmap.isNull():
             painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
             painter.drawPixmap(
-                target,
+                _fit_rect(self.static_pixmap, target),
                 self.static_pixmap,
                 QRectF(self.static_pixmap.rect()),
             )
@@ -197,6 +197,22 @@ class PetArtwork:
         pixmap = QPixmap.fromImage(image) if not image.isNull() else QPixmap()
         self._first_frames[asset] = pixmap
         return pixmap
+
+
+def _fit_rect(pixmap, target):
+    """Aspect-fit ``pixmap`` inside ``target``: no stretching, centered
+    horizontally, anchored to the bottom edge (the pet "stands" on the
+    bottom).  Square artwork (shuaige) fills the box exactly as before."""
+    pw = pixmap.width()
+    ph = pixmap.height()
+    if pw <= 0 or ph <= 0:
+        return target
+    scale = min(target.width() / pw, target.height() / ph)
+    w = pw * scale
+    h = ph * scale
+    x = target.left() + (target.width() - w) / 2
+    y = target.bottom() - h
+    return QRectF(x, y, w, h)
 
 
 def _draw_fallback(p, s, blink):

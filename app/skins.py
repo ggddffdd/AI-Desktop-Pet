@@ -31,6 +31,7 @@ DISPLAY_NAMES = {
     "xuegao": "雪糕（默认）",
     "shuaige": "帅哥",
     "boss": "Boss",
+    "trump-video": "特朗普",
 }
 
 

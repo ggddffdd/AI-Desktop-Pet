@@ -582,13 +582,33 @@ def _execute_ui_fill(value):
             raise ValueError("执行前复核发现目标是密码/敏感输入框，已拒绝填写")
         text = str(value.get("value") or "")
         try:
-            control.set_edit_text(text)
+            _uia_fill_text(control, text)
         except Exception as exc:
             raise RuntimeError(f"填写控件失败（该控件可能不支持写入）：{exc}") from exc
     return f"已填写控件 {summary['name'] or summary['auto_id'] or '#' + str(summary['index'])}", {
         "control": summary,
         "evidence": _capture_evidence(fp["hwnd"]),
     }
+
+
+def _uia_fill_text(control, text):
+    """向 UIA 控件写入文本，按可用 pattern 逐级尝试。
+
+    新版 pywinauto 移除了 ``set_edit_text``；Edit/Document 控件优先走
+    ValuePattern.SetValue（不改变焦点、不留残余按键），失败再退回
+    ``type_keys``（需要焦点，末尾补 NULL 字符触发刷新）。
+    """
+    value_iface = getattr(control, "iface_value", None)
+    if callable(value_iface):
+        try:
+            pattern = value_iface()
+            if pattern is not None:
+                pattern.SetValue(text)
+                return
+        except Exception:
+            pass  # ValuePattern 不支持时退回键盘输入
+    control.set_focus()
+    control.type_keys(text + "{VK_NULL}")
 
 
 def _execute_mouse_click(value):

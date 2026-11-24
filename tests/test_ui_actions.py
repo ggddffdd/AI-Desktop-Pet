@@ -297,5 +297,64 @@ class UiaFallbackTests(unittest.TestCase):
         self.assertIn("手动操作", str(ctx.exception))
 
 
+class UiaFillTextTests(unittest.TestCase):
+    """_uia_fill_text 写入路径判据：ValuePattern 优先，type_keys 兜底。
+
+    背景：旧实现调用 control.set_edit_text()，新版 pywinauto 已移除该方法，
+    导致 ui_fill 对大量控件直接 AttributeError。真实记事本（Win11 Notepad
+    Document 控件）只有 iface_value/type_keys 可用，本组测试锁定该行为。
+    """
+
+    def _make_control(self, has_value=True, value_settable=True):
+        calls = []
+
+        class _Pattern:
+            def SetValue(self, text):
+                calls.append(("SetValue", text))
+
+        class _Control:
+            def iface_value(self):
+                if not has_value:
+                    return None
+                if not value_settable:
+                    raise RuntimeError("pattern rejected")
+                return _Pattern()
+
+            def set_focus(self):
+                calls.append(("set_focus",))
+
+            def type_keys(self, text):
+                calls.append(("type_keys", text))
+
+        return _Control(), calls
+
+    def test_value_pattern_used_when_available(self):
+        control, calls = self._make_control()
+        ui_actions._uia_fill_text(control, "hello")
+        self.assertEqual(calls, [("SetValue", "hello")])
+
+    def test_falls_back_to_type_keys_when_value_pattern_absent(self):
+        control, calls = self._make_control(has_value=False)
+        ui_actions._uia_fill_text(control, "hello")
+        self.assertEqual(
+            calls,
+            [("set_focus",), ("type_keys", "hello{VK_NULL}")],
+        )
+
+    def test_falls_back_to_type_keys_when_value_pattern_rejects(self):
+        control, calls = self._make_control(value_settable=False)
+        ui_actions._uia_fill_text(control, "hello")
+        self.assertEqual(
+            calls,
+            [("set_focus",), ("type_keys", "hello{VK_NULL}")],
+        )
+
+    def test_set_edit_text_removed_guard(self):
+        """变异守卫：写入路径绝不能再调用已被 pywinauto 移除的 set_edit_text。"""
+        import inspect
+        src = inspect.getsource(ui_actions)
+        self.assertNotIn(".set_edit_text(", src)
+
+
 if __name__ == "__main__":
     unittest.main()
