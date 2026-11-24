@@ -28,6 +28,8 @@ TOGGLE_LABELS = {
     "allow_mouse_click": "允许坐标点击（试验档）",
     "ui_mode": "软件操作档位",
     "allow_all_once": "允许一次批准整条流水线",
+    "allow_session_trust": "允许会话信任（重复确认后免问）",
+    "trust_threshold": "会话免问确认次数",
 }
 
 
@@ -45,6 +47,12 @@ def _unique_strings(values, lower=False):
         seen.add(text)
         result.append(text)
     return sorted(result)
+
+
+def _threshold(value):
+    if isinstance(value, bool) or not isinstance(value, int):
+        return 3
+    return max(1, min(99, value))
 
 
 def snapshot(permissions):
@@ -79,6 +87,8 @@ def snapshot(permissions):
         "allow_mouse_click": bool(permissions.get("allow_mouse_click", False)),
         "ui_mode": str(permissions.get("ui_mode", "confirmed") or "confirmed").strip().lower(),
         "allow_all_once": bool(permissions.get("allow_all_once", False)),
+        "allow_session_trust": bool(permissions.get("allow_session_trust", True)),
+        "trust_threshold": _threshold(permissions.get("trust_threshold", 3)),
     }
 
 
@@ -101,7 +111,7 @@ def diff(old_permissions, new_permissions):
     changes.extend(_diff_list("应用", old["apps"], new["apps"]))
     changes.extend(_diff_list("网站", old["web_domains"], new["web_domains"]))
     for key, label in TOGGLE_LABELS.items():
-        if key == "ui_mode":
+        if key in ("ui_mode", "trust_threshold"):
             if str(old[key]) != str(new[key]):
                 changes.append(f"{label}：{new[key]}")
         elif bool(old[key]) != bool(new[key]):

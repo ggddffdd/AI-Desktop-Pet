@@ -565,6 +565,23 @@ class SettingsPanel(QDialog):
                 "高风险动作不可撤销的会在计划预览里标红提示。"
             )
         )
+        form.addRow(self._section("会话信任（缓解确认疲劳）"))
+        self.allow_session_trust_check = QCheckBox(
+            "同一动作确认满 N 次后本会话不再询问（默认开）"
+        )
+        form.addRow("", self.allow_session_trust_check)
+        self.trust_threshold_spin = QSpinBox()
+        self.trust_threshold_spin.setRange(2, 10)
+        self.trust_threshold_spin.setToolTip("同一动作需确认几次才在本会话免问")
+        form.addRow("免问所需确认次数：", self.trust_threshold_spin)
+        form.addRow(
+            self._hint(
+                "高风险动作（打开文件、输入文字、创建/删除文件、操作软件控件、结束进程、"
+                "改启动项等）永不免确认，确认几次都会逐项弹窗，此规则不受开关影响。"
+                "信任只在本程序运行期间有效：重启软件或开新对话即清零，不写入磁盘。"
+                "取消/拒绝不计数；目标变化仍会重新确认。"
+            )
+        )
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setWidget(tab)
@@ -849,6 +866,12 @@ class SettingsPanel(QDialog):
         self.workflow_max_seconds_spin.setValue(
             max(30, min(1800, int(permissions.get("workflow_max_seconds", 300) or 300)))
         )
+        self.allow_session_trust_check.setChecked(
+            bool(permissions.get("allow_session_trust", True))
+        )
+        self.trust_threshold_spin.setValue(
+            max(2, min(10, int(permissions.get("trust_threshold", 3) or 3)))
+        )
         self.auto_hide_fullscreen_check.setChecked(
             bool(system.get("auto_hide_fullscreen", True))
         )
@@ -1132,6 +1155,8 @@ class SettingsPanel(QDialog):
             "allow_all_once": bool(self.allow_all_once_check.isChecked()),
             "workflow_max_side_effects": int(self.workflow_max_effects_spin.value()),
             "workflow_max_seconds": int(self.workflow_max_seconds_spin.value()),
+            "allow_session_trust": bool(self.allow_session_trust_check.isChecked()),
+            "trust_threshold": int(self.trust_threshold_spin.value()),
         }
         data["reminders"] = {
             "enabled": bool(self.reminders_check.isChecked()),

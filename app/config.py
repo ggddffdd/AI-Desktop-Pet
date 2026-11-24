@@ -111,6 +111,10 @@ DEFAULTS = {
         "allow_all_once": False,
         "workflow_max_side_effects": 6,
         "workflow_max_seconds": 300,
+        # 会话信任（P2）：同一低风险动作确认满 N 次后本会话免问，缓解确认疲劳。
+        # 高风险动作永不免问（硬闸门不依赖此开关）；默认开，阈值 3。
+        "allow_session_trust": True,
+        "trust_threshold": 3,
     },
     "reminders": {
         "enabled": True,

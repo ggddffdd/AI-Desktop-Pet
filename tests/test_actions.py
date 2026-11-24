@@ -141,12 +141,15 @@ class ActionValidationTests(unittest.TestCase):
             content = "小伴创建的内容"
             with open(path, "w", encoding="utf-8-sig", newline="") as output:
                 output.write(content)
-            with patch("app.actions._output_folder", return_value=folder):
+            with patch("app.actions._output_folder", return_value=folder), \
+                 patch("send2trash.send2trash", side_effect=os.remove) as trash:
                 message = actions.undo(
                     "create_text_file", {"path": path, "content": content}
                 )
+                trash.assert_called_once_with(path)
                 self.assertFalse(os.path.exists(path))
                 self.assertIn("已撤销", message)
+                self.assertIn("回收站", message)
 
             with open(path, "w", encoding="utf-8-sig", newline="") as output:
                 output.write("用户在创建后改了内容")
@@ -184,9 +187,11 @@ class ActionValidationTests(unittest.TestCase):
                     "file_id": info.st_ino,
                 }],
             }
-            result = actions.execute("clean_temp_files", manifest)
+            with patch("send2trash.send2trash", side_effect=os.remove) as trash:
+                result = actions.execute("clean_temp_files", manifest)
+                trash.assert_called_once_with(path)
             self.assertFalse(os.path.exists(path))
-            self.assertIn("删除 1 个", result)
+            self.assertIn("移入回收站", result)
 
     def test_verify_cleanup_checks_manifest_files_are_gone(self):
         with tempfile.TemporaryDirectory() as folder:

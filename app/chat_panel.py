@@ -107,6 +107,7 @@ class ChatPanel(QWidget):
     reply_failed = Signal(str)
     message_started = Signal()
     task_changed = Signal()
+    session_reset = Signal()  # 新对话：会话信任计数随之清零
 
     def __init__(self, config):
         super().__init__()
@@ -325,6 +326,7 @@ class ChatPanel(QWidget):
         )
         self.input.clear()
         self.input.setFocus()
+        self.session_reset.emit()
 
     def begin_action(self, name, detail, plan_step=0):
         """Record a pre-execution intent so a crash cannot hide a side effect."""

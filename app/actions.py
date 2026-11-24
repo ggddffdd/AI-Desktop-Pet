@@ -414,6 +414,18 @@ def _create_text_file(value):
     return f"已创建文件：{path}"
 
 
+def _trash_file(path):
+    """把用户可见的文件移入回收站，而不是永久删除。
+
+    项目哲学是「所有文件操作可撤销」——os.remove 直删不留后路，与之一致性冲突。
+    send2trash 走系统回收站，删错还能捡回。失败时 fail closed（抛异常），
+    绝不悄悄退回 os.remove，否则这条保证就成了空话。
+    """
+    import send2trash  # 延迟导入：只在真正删除时才需要，打包已显式收录
+
+    send2trash.send2trash(path)
+
+
 def _clean_temp_files(value):
     import stat
 
@@ -458,8 +470,9 @@ def _clean_temp_files(value):
                 reasons["ino"] += 1
                 continue
             try:
-                os.remove(path)
-            except OSError:
+                _trash_file(path)
+            except Exception:
+                # fail closed：回收站不可用时不退回永久删除，这个文件计为跳过。
                 failed += 1
                 reasons["remove_failed"] += 1
                 continue
@@ -472,10 +485,11 @@ def _clean_temp_files(value):
         f"路径复核 {reasons['outside']}、类型异常 {reasons['type']}、"
         f"大小变化 {reasons['size']}、时间变化 {reasons['mtime']}、"
         f"文件标识变化 {reasons['ino']}、"
-        f"读取失败 {reasons['unreadable']}、删除失败 {reasons['remove_failed']}"
+        f"读取失败 {reasons['unreadable']}、移入回收站失败 {reasons['remove_failed']}"
     )
     return (
-        f"清理完成：删除 {deleted} 个临时文件，释放约 {deleted_bytes / (1024 ** 2):.1f} MB；"
+        f"清理完成：{deleted} 个临时文件已移入回收站（可还原），"
+        f"约 {deleted_bytes / (1024 ** 2):.1f} MB（清空回收站后才真正释放空间）；"
         f"跳过 {failed} 个无法安全处理的文件（{detail}）。"
     )
 
@@ -527,10 +541,11 @@ def undo(name, value):
     if current != expected:
         raise ValueError("文件内容已变化，拒绝撤销以保护后续修改")
     try:
-        os.remove(actual_path)
-    except OSError as exc:
-        raise RuntimeError(f"文件删除失败：{exc}") from exc
-    return f"已撤销创建文件：{actual_path}"
+        _trash_file(actual_path)
+    except Exception as exc:
+        # fail closed：宁可撤销失败，也不把文件永久删除。
+        raise RuntimeError(f"文件移入回收站失败，未永久删除：{exc}") from exc
+    return f"已撤销创建文件（已移入回收站，可还原）：{actual_path}"
 
 
 def verify(name, value):

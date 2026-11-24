@@ -53,6 +53,8 @@ hiddenimports = [
     "reportlab",
     "sherpa_onnx",
     "edge_tts",
+    # send2trash 由 actions._trash_file 延迟导入，静态扫描扫不到，显式收录
+    "send2trash",
     "aiohttp",
     "pywinauto",
     "pywinauto.application",
@@ -63,6 +65,7 @@ hiddenimports = [
     "app.maintenance",
     "app.ui_actions",
     "app.workflow",
+    "app.trust",
     "winsdk",
     "winsdk.windows.globalization",
     "winsdk.windows.graphics.imaging",

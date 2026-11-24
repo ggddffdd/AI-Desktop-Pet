@@ -59,7 +59,9 @@
     "allow_mouse_click": false,
     "allow_all_once": false,
     "workflow_max_side_effects": 6,
-    "workflow_max_seconds": 300
+    "workflow_max_seconds": 300,
+    "allow_session_trust": true,
+    "trust_threshold": 3
   },
   "reminders": {
     "enabled": true,

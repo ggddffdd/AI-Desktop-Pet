@@ -67,6 +67,7 @@ from app import autostart
 from app import actions
 from app import capabilities
 from app import workflow
+from app import trust
 from app import explorer_menu
 from app.voice import VoiceBar
 from app.selection import SelectionBar
@@ -489,6 +490,7 @@ def main():
 
         if want_new:
             chat.start_new_session()
+            _reset_session_trust()
         if resolved:
             chat.add_files(resolved)
         if want_settings:
@@ -749,6 +751,13 @@ def main():
 
     _active_action_workers = []  # 持有后台执行器引用，防止被 GC 提前回收
 
+    # 会话信任（P2）：同一动作确认满 N 次后本会话免问，高风险永不免问。
+    # 纯进程内存态，新对话/重启都会清空。
+    trust_store = trust.new_session_store(cfg.load())
+
+    def _reset_session_trust():
+        trust_store.reset()
+
     def confirm_action(request_id, name, details):
         # Read the policy at the confirmation/execution boundary so a Settings
         # change cannot leave a stale allowlist in a long-running process.
@@ -880,6 +889,17 @@ def main():
                 # 批量复核 + 执行全部放后台；目标变化由 worker 发回主线程重新确认
                 run_action_async(action_label, plan_step, batch_approved=True)
                 return
+            # 会话信任（P2）：同一低风险动作确认满 N 次后本会话免弹窗。
+            # 高风险恒不命中（trust_store.is_trusted 硬排除）；目标变化仍由
+            # ActionWorker 的 revalidate 拦截并回主线程重弹确认，不因信任放宽。
+            if trust_store.is_trusted(name) and not capabilities.is_high_risk(name):
+                chat.log_audit_event(
+                    "session_trust", f"{name}: 本会话已免确认（累计 {trust_store.count(name)} 次）",
+                    True, "会话信任自动放行",
+                )
+                chat.append_status(f"会话信任免确认：{action_label}")
+                run_action_async(action_label, plan_step, batch_approved=True)
+                return
             value = details.get("value")
             if name == "type_text" and isinstance(value, dict):
                 answer = QMessageBox.StandardButton.Yes if confirm_text_entry(
@@ -928,6 +948,7 @@ def main():
                 QTimer.singleShot(100, box.activateWindow)
                 answer = box.exec()
             if answer != QMessageBox.StandardButton.Yes:
+                # 取消/拒绝不计数，只有真正点过「允许」才累计会话信任。
                 chat.log_action(
                     name, action_label, False, "用户取消", status="cancelled",
                     plan_step=plan_step,
@@ -936,6 +957,12 @@ def main():
                     request_id, False, "用户取消了这项操作。", status="cancelled"
                 )
                 return
+            # 会话信任记账：只有用户点了「允许」才 +1；满阈值后本会话免问。
+            newly_trusted = trust_store.record(name, True)
+            if newly_trusted:
+                chat.append_status(
+                    f"「{name}」已确认 {trust_store.threshold} 次，本会话后续不再询问"
+                )
             # 校验+执行放后台，界面点完确认立刻恢复响应
             run_action_async(action_label, plan_step, batch_approved=False)
 
@@ -953,6 +980,7 @@ def main():
 
     chat.action_proposed.connect(confirm_action)
     chat.plan_proposed.connect(confirm_plan)
+    chat.session_reset.connect(_reset_session_trust)
 
     def toggle_autostart():
         if autostart.is_enabled():
@@ -968,7 +996,7 @@ def main():
         "💬  打开对话": lambda: open_chat(""),
         "📷  截屏问答": start_region_capture,
         "🔎  截屏 OCR（本地）": start_region_ocr,
-        "🆕  新对话": chat.start_new_session,
+        "🆕  新对话": lambda: (chat.start_new_session(), _reset_session_trust()),
         "🧠  记忆": memory_panel.open_panel,
         "📁  项目": lambda: project_panel.open_panel(task_panel),
         "📋  操作审计": audit_panel.open_panel,
