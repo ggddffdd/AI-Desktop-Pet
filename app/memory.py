@@ -93,6 +93,23 @@ CREATE TABLE IF NOT EXISTS task_actions (
     created_at REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_task_actions_task ON task_actions(task_id, id);
+CREATE TABLE IF NOT EXISTS eval_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id INTEGER NOT NULL UNIQUE,
+    tier TEXT NOT NULL DEFAULT 'L0',
+    ui_mode TEXT NOT NULL DEFAULT '',
+    permissions_json TEXT NOT NULL DEFAULT '',
+    confirm_count INTEGER NOT NULL DEFAULT 0,
+    plan_confirm_count INTEGER NOT NULL DEFAULT 0,
+    safety_count INTEGER NOT NULL DEFAULT 0,
+    manual_remedy_count INTEGER NOT NULL DEFAULT 0,
+    action_count INTEGER NOT NULL DEFAULT 0,
+    duration REAL NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT '',
+    error TEXT NOT NULL DEFAULT '',
+    created_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_eval_runs_tier ON eval_runs(tier, id);
 """
 
 TASK_STATUSES = {"running", "completed", "incomplete", "failed", "cancelled", "interrupted"}
@@ -773,6 +790,70 @@ class MemoryStore:
                 "SELECT id, action, detail, approved, result, status, plan_step, created_at "
                 "FROM task_actions WHERE task_id=? ORDER BY id ASC LIMIT ?",
                 (task_id, limit),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    # ---------- automation evaluation (observe-only) ----------
+    def record_eval_run(self, task_id, tier, ui_mode, permissions_json,
+                        confirm_count, plan_confirm_count, safety_count,
+                        manual_remedy_count, action_count, duration, status, error=""):
+        """Write one observation row per finished task. Never affects authorization."""
+        task_id = int(task_id or 0)
+        if task_id <= 0:
+            return False
+        with self._lock:
+            self._conn.execute(
+                "INSERT OR REPLACE INTO eval_runs("
+                "task_id, tier, ui_mode, permissions_json, confirm_count, plan_confirm_count, "
+                "safety_count, manual_remedy_count, action_count, duration, status, error, created_at"
+                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    task_id,
+                    str(tier or "L0")[:10],
+                    str(ui_mode or "")[:40],
+                    str(permissions_json or "")[:20000],
+                    max(0, int(confirm_count or 0)),
+                    max(0, int(plan_confirm_count or 0)),
+                    max(0, int(safety_count or 0)),
+                    max(0, int(manual_remedy_count or 0)),
+                    max(0, int(action_count or 0)),
+                    max(0.0, float(duration or 0)),
+                    str(status or "")[:40],
+                    str(error or "")[:2000],
+                    time.time(),
+                ),
+            )
+            self._conn.commit()
+            return True
+
+    def eval_runs(self, limit=200):
+        """Read recorded observations, newest first."""
+        limit = max(1, min(1000, int(limit)))
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM eval_runs ORDER BY id DESC LIMIT ?", (limit,)
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def eval_run_for_task(self, task_id):
+        task_id = int(task_id or 0)
+        if task_id <= 0:
+            return None
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM eval_runs WHERE task_id=?", (task_id,)
+            ).fetchone()
+        return dict(row) if row is not None else None
+
+    def eval_tier_summary(self):
+        """Aggregate by tier for the automation-level success curve."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT tier, COUNT(*) AS n, "
+                "AVG(duration) AS avg_duration, AVG(confirm_count) AS avg_confirm, "
+                "AVG(safety_count) AS avg_safety, "
+                "SUM(CASE WHEN status='completed' THEN 1 ELSE 0 END) AS completed "
+                "FROM eval_runs GROUP BY tier ORDER BY tier"
             ).fetchall()
         return [dict(row) for row in rows]
 

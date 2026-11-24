@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
     QProgressBar,
 )
 
-from . import ai_client, document_reader, environment, screen_ocr, config as cfg, memory, task_resume, usage as usage_utils
+from . import ai_client, document_reader, environment, eval_recorder, screen_ocr, config as cfg, memory, task_resume, usage as usage_utils
 
 
 class EnvWorker(QThread):
@@ -148,6 +148,7 @@ class ChatPanel(QWidget):
         except Exception:
             self.memory = None
             self.history = []
+        self.eval = eval_recorder.EvalRecorder(self.memory)
 
         self.setWindowTitle("小伴 · AI 对话")
         self.setWindowFlags(Qt.WindowType.Window)
@@ -275,6 +276,12 @@ class ChatPanel(QWidget):
             return
         try:
             self.memory.finish_task(task_id, status, error)
+        except Exception:
+            pass
+        # 评测记录（纯观测）：finish_task 先写终态，再落 eval_run，失败不影响主流程。
+        try:
+            if getattr(self, "eval", None) is not None:
+                self.eval.finish(task_id, status, error)
         except Exception:
             pass
         self._notify_task_changed()
@@ -718,6 +725,11 @@ class ChatPanel(QWidget):
         self.config = cfg.load()
         self._refresh_env_setting()
         self.current_task_id = task_id
+        try:
+            if getattr(self, "eval", None) is not None:
+                self.eval.begin(task_id, self.config)
+        except Exception:
+            pass
         plan = task_resume.parse_plan(task.get("plan_json"))
         prompt = task_resume.build_resume_prompt(task, actions, plan)
         env_text = self._current_env_text()
@@ -813,6 +825,12 @@ class ChatPanel(QWidget):
                 except Exception:
                     current_project = ""
                 self.current_task_id = self.memory.start_task(text, project=current_project)
+                # 评测记录（纯观测）：登记本任务的权限快照与档位。
+                try:
+                    if getattr(self, "eval", None) is not None:
+                        self.eval.begin(self.current_task_id, self.config)
+                except Exception:
+                    pass
                 self._notify_task_changed()
             except Exception:
                 self.current_task_id = 0
@@ -902,6 +920,12 @@ class ChatPanel(QWidget):
                     scope = ""
                 if scope:
                     detail = f"{name} [{scope}]: {exc}"
+            # 评测记录（纯观测）：安全边界拒绝次数。
+            try:
+                if getattr(self, "eval", None) is not None:
+                    self.eval.inc_safety(self.current_task_id)
+            except Exception:
+                pass
             self.log_audit_event(
                 event, detail, False, "请求未进入确认"
             )

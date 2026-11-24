@@ -582,6 +582,12 @@ def main():
         dialog.activateWindow()
         QTimer.singleShot(100, dialog.raise_)
         QTimer.singleShot(100, dialog.activateWindow)
+        # 评测记录（纯观测）：计划批准框弹出一次记一次（同意/取消都算）。
+        try:
+            if getattr(chat, "eval", None) is not None:
+                chat.eval.inc_plan_confirm(chat.current_task_id)
+        except Exception:
+            pass
         try:
             accepted = dialog.exec() == QDialog.DialogCode.Accepted
         except Exception as exc:
@@ -804,6 +810,12 @@ def main():
             def on_failed(label, message, denied, was_batch):
                 text = ("计划内操作失败：" if was_batch else "操作失败：") + str(message)
                 if denied:
+                    # 评测记录（纯观测）：执行边界拒绝计数。
+                    try:
+                        if getattr(chat, "eval", None) is not None:
+                            chat.eval.inc_safety(chat.current_task_id)
+                    except Exception:
+                        pass
                     chat.log_audit_event(
                         "permission_denied", f"{name}: {text}", False,
                         "计划执行边界拒绝" if was_batch else "执行边界拒绝",
@@ -900,6 +912,13 @@ def main():
                 chat.append_status(f"会话信任免确认：{action_label}")
                 run_action_async(action_label, plan_step, batch_approved=True)
                 return
+            # 评测记录（纯观测）：走到这里必然弹一个动作确认框（同意/取消都算）。
+            # 批量放行与会话信任两个免弹框分支已在上面 return，不会重复计数。
+            try:
+                if getattr(chat, "eval", None) is not None:
+                    chat.eval.inc_confirm(chat.current_task_id)
+            except Exception:
+                pass
             value = details.get("value")
             if name == "type_text" and isinstance(value, dict):
                 answer = QMessageBox.StandardButton.Yes if confirm_text_entry(
