@@ -65,10 +65,12 @@ class ActionWorkerImageTests(unittest.TestCase):
             worker.ok.connect(lambda *a: results.append(a))
             worker.run()
         self.assertEqual(len(results), 1)
-        label, text, status, batch, image_url = results[0]
+        label, text, status, batch, image_url, undo_backup = results[0]
         self.assertEqual(image_url, _PNG_DATA_URL)
         self.assertEqual(status, "completed")
         self.assertNotIn("base64", text)
+        # v0.12.0：无凭据动作（open_app）undo_backup 必须是空串。
+        self.assertEqual(undo_backup, "")
 
     def test_ok_signal_without_image_is_empty_string(self):
         main = self._worker(None)
@@ -86,6 +88,7 @@ class ActionWorkerImageTests(unittest.TestCase):
             worker.ok.connect(lambda *a: results.append(a))
             worker.run()
         self.assertEqual(results[0][4], "")
+        self.assertEqual(results[0][5], "")
 
 
 class ChatWorkerVisionPayloadTests(unittest.TestCase):

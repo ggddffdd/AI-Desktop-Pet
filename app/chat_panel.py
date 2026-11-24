@@ -1068,10 +1068,18 @@ class ChatPanel(QWidget):
             "plan_step": int(batch_info.get("plan_step", 0) or 0),
         })
 
-    def resolve_action(self, request_id, approved, message, status=None):
+    def resolve_action(self, request_id, approved, message, status=None, image_url=None):
+        """确认/执行结果回灌 worker。
+
+        ``image_url``：操作后截图 data URL（观察证据），必须原样透传给
+        worker——main.on_ok 已带此参数调用，签名若缺它所有成功动作都会
+        TypeError 断链（v0.12.0 修复的 P0）。
+        """
         self._action_batch.pop(request_id, None)
         if self.worker is not None:
-            self.worker.resolve_action(request_id, approved, message, status=status)
+            self.worker.resolve_action(
+                request_id, approved, message, status=status, image_url=image_url
+            )
         if status == "unknown":
             prefix = "⚠ "
         else:
@@ -1091,9 +1099,15 @@ class ChatPanel(QWidget):
         self._hide_progress()
         # 计划被批准了、但还有步骤没执行时，不能算"完成"（任务 32）。
         remaining = int(getattr(self.worker, "last_remaining_plan_steps", 0) or 0)
+        # v0.12.0：工作流有失败步骤（或被 abort 中止）时也不能算"完成"，
+        # 否则模型漏报失败时任务被误标 completed，进度面板失真。
+        wf_has_failure = bool(getattr(self.worker, "last_workflow_has_failure", False))
         if remaining > 0:
             self._finish_task("incomplete", f"已批准的计划还有 {remaining} 步未执行")
             self.append_status(f"⚠ 计划还有 {remaining} 步没有执行，任务记为「计划未走完」")
+        elif wf_has_failure:
+            self._finish_task("incomplete", "工作流有失败步骤")
+            self.append_status("⚠ 工作流有失败步骤，任务记为「部分失败」")
         else:
             self._finish_task("completed")
         self._set_busy(False)

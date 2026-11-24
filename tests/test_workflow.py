@@ -37,8 +37,16 @@ class DagValidationTests(unittest.TestCase):
     def test_out_of_range_step_count_rejected(self):
         with self.assertRaises(workflow.WorkflowError):
             workflow.build_workflow([], _validate)
+        # v0.12.0 上限从 6 提到 32：判据改为动态跟随 MAX_STEPS，
+        # 上限内必须放行、上限+1 必须拒绝（两个方向都守住）。
         with self.assertRaises(workflow.WorkflowError):
-            workflow.build_workflow([_step("open_app")] * 7, _validate)
+            workflow.build_workflow(
+                [_step("open_app")] * (workflow.MAX_STEPS + 1), _validate
+            )
+        plan = workflow.build_workflow(
+            [_step("open_app")] * workflow.MAX_STEPS, _validate
+        )
+        self.assertEqual(len(plan.steps), workflow.MAX_STEPS)
 
     def test_topological_order_respects_dependencies(self):
         # submit order: A(dep on C), B(dep on A), C(no dep) -> executed C,A,B

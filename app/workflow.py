@@ -21,10 +21,10 @@ from __future__ import annotations
 
 import time
 
-MAX_STEPS = 6
+MAX_STEPS = 32
 APPROVAL_SCOPES = ("low_only", "all_once")
 ON_FAIL_POLICIES = ("abort", "continue", "ask")
-DEFAULT_MAX_SIDE_EFFECTS = 6
+DEFAULT_MAX_SIDE_EFFECTS = 16
 DEFAULT_MAX_SECONDS = 300
 
 

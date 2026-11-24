@@ -99,6 +99,9 @@ class AgentLoopTests(unittest.TestCase):
                 "content": "",
                 "tool_calls": [tool_call("open_app", {"app": "notepad"})],
             },
+            # v0.12.0：计划还有未执行步骤时收尾会先收到一次催办提示，
+            # 模型第二次宣告完成才真正结束（催办每轮循环只发一次）。
+            {"role": "assistant", "content": "已经按计划打开"},
             {"role": "assistant", "content": "已经按计划打开"},
         ]
         worker = self._worker()
@@ -128,6 +131,15 @@ class AgentLoopTests(unittest.TestCase):
         self.assertEqual(len(plans[0]["steps"]), 2)
         self.assertNotIn("arguments", plans[0]["steps"][0])
         self.assertEqual(actions, [("open_app", {"app": "notepad"})])
+        # v0.12.0：模型漏发计划步骤时收到一次催办（messages 里出现 [系统] 提示），
+        # 第二次宣告完成才收尾——验证催办真实进入了模型上下文。
+        last_messages = mock_api.call_args_list[-1].args[1]
+        nudge = [
+            m for m in last_messages
+            if m.get("role") == "user" and str(m.get("content", "")).startswith("[系统]")
+        ]
+        self.assertEqual(len(nudge), 1, "漏发计划步骤时必须收到一次催办")
+        self.assertEqual(mock_api.call_count, 4)
         self.assertEqual(batches[0]["batch_approved"], True)
         self.assertEqual(batches[0]["risk"], "normal")
         self.assertEqual(batches[0]["plan_step"], 1)

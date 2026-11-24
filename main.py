@@ -92,7 +92,7 @@ class ActionWorker(QThread):
     execute / verify。目标变化会发 target_changed 回主线程重新弹确认框。
     """
 
-    ok = Signal(str, str, str, bool, str)   # label, result, status, batch, image_url
+    ok = Signal(str, str, str, bool, str, str)   # label, result, status, batch, image_url, undo_backup
     failed = Signal(str, str, bool, bool)     # label, message, permission_denied, batch
     target_changed = Signal(str, object)      # label, value（批量目标已变化，需重新确认）
 
@@ -126,8 +126,15 @@ class ActionWorker(QThread):
                 self.target_changed.emit(label, value)
                 return
         try:
-            result, status, image_url = self.executor(self.name, value)
-            self.ok.emit(label, str(result), status, self.batch, str(image_url or ""))
+            # v0.12.0：executor 返回 4 元组，第 4 项是 undo 凭据（备份路径），
+            # 供工作流回滚 / 紧急刹车恢复写入类动作的原文件。
+            outcome = self.executor(self.name, value)
+            result, status, image_url = outcome[0], outcome[1], outcome[2]
+            undo_backup = outcome[3] if len(outcome) > 3 else None
+            self.ok.emit(
+                label, str(result), status, self.batch,
+                str(image_url or ""), str(undo_backup or ""),
+            )
         except Exception as exc:
             self.failed.emit(
                 label, str(exc), isinstance(exc, capabilities.PermissionDenied), self.batch
@@ -672,18 +679,39 @@ def main():
         软件操作类动作（ui_actions）返回结构化 dict：{"summary", "window",
         "evidence", ...}。这里把摘要抽出来作为结果文本，操作后截图从
         evidence 中取出单独返回，绝不把 base64 塞进文本、日志或撤销记录。
+
+        v0.12.0 起同时抽出 undo 凭据（文件/Office 写入族返回的 "backup"）
+        并回填到返回值里，供工作流回滚 / 紧急刹车按 value["result"]["backup"]
+        恢复原文件——此前 RollbackBatch 只存原始 value，批量回滚对写入类
+        动作实际失效（凭据断链）。
         """
         nonlocal last_undo
         result = capabilities.execute(name, value)
         image_url = None
-        if isinstance(result, dict) and "summary" in result:
-            summary = str(result.get("summary") or "")
-            evidence = result.get("evidence")
-            if isinstance(evidence, dict):
-                image_url = evidence.get("image") or None
-            result = summary
+        undo_backup = None
+        if isinstance(result, dict):
+            # 写入类动作的 undo 凭据（备份路径）：只留在内存，不进 result 文本。
+            undo_backup = result.get("backup") or None
+            if "summary" in result:
+                summary = str(result.get("summary") or "")
+                evidence = result.get("evidence")
+                if isinstance(evidence, dict):
+                    image_url = evidence.get("image") or None
+                # v0.12.0：fill_verified 不再丢弃——读回验证失败时把结论
+                # 带进结果文本，让模型和用户都能看到"写入成功但内容不对"。
+                fill_verified = result.get("fill_verified")
+                if fill_verified is False:
+                    summary = "⚠ 读回验证不一致，写入内容可能未生效。" + summary
+                elif fill_verified is None and "fill_verified" in result:
+                    summary = summary + "（读回验证无法自动完成，请目视核对）"
+                result = summary
+            elif "message" in result:
+                result = str(result.get("message") or "")
         if capabilities.has_undo(name):
-            last_undo = (name, dict(value) if isinstance(value, dict) else value, result)
+            undo_value = dict(value) if isinstance(value, dict) else value
+            if undo_backup and isinstance(undo_value, dict):
+                undo_value["result"] = {"backup": undo_backup}
+            last_undo = (name, undo_value, result)
             _save_last_undo(last_undo)
         try:
             verified, note = capabilities.verify(name, value)
@@ -691,7 +719,8 @@ def main():
             verified, note = False, f"验证异常：{exc}"
         if note:
             result = f"{result} {note}"
-        return result, ("completed" if verified is not False else "unknown"), image_url
+        return (result, ("completed" if verified is not False else "unknown"),
+                image_url, undo_backup)
 
     def _undo_prompt(name, value):
         """按能力名生成撤销确认文案；返回 (标题, 正文)，不支持则返回 None。"""
@@ -861,10 +890,16 @@ def main():
             )
             action_id = chat.begin_action(name, action_label, plan_step=plan_step)
 
-            def on_ok(label, result, status, was_batch, image_url=""):
+            def on_ok(label, result, status, was_batch, image_url="", undo_backup=""):
                 # 工作流批量执行的可撤销动作记入整条回滚栈（仅成功完成的）。
+                # v0.12.0：把 execute 返回的备份凭据并进 value["result"]，
+                # 否则文件/Office 写入动作的批量回滚拿不到备份路径，实际失效。
                 if was_batch and capabilities.has_undo(name) and status == "completed":
-                    workflow_undo_batch.add(name, details.get("value"))
+                    rollback_value = details.get("value")
+                    if undo_backup and isinstance(rollback_value, dict):
+                        rollback_value = dict(rollback_value)
+                        rollback_value["result"] = {"backup": undo_backup}
+                    workflow_undo_batch.add(name, rollback_value)
                 chat.log_action(
                     name, label, True,
                     ("计划内批量执行：" if was_batch else "") + str(result),

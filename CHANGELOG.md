@@ -1,5 +1,37 @@
 # 更新日志
 
+## v0.12.0 — 2026-11-25 — 长任务扩展：断链修复 + 凭据回滚 + 上限提升 + 收尾催办
+
+### P0 修复
+- **resolve_action 签名断链**：main.on_ok 带 `image_url` 调用 `chat.resolve_action(...)`，
+  chat_panel/worker 签名缺该参数 → 所有成功动作 TypeError 断链。签名补参 + 全链透传
+  （app/chat_panel.py）。
+- **undo 凭据链修复**：execute_verified 返回 4 元组（新增第 4 项 undo_backup），
+  ActionWorker ok Signal 扩为 6 参数，on_ok 把备份凭据并进 `value["result"]` 后入回滚栈
+  ——此前批量回滚对文件/Office 写入类动作实际失效（凭据被丢弃）。
+- **fill_verified 不再丢弃**：读回验证不一致加「⚠ 读回验证不一致」警告前缀；
+  无法自动验证加「请目视核对」后缀。模型与用户都能看到"写入成功但内容可能不对"。
+
+### 长任务能力
+- **上限提升**：agent.max_steps 默认 6→12、上限 12→32；workflow_max_side_effects
+  默认 6→16、上限 6→32；workflow.MAX_STEPS 6→32。0/假值仍回落默认值（历史语义保留）。
+- **视觉模型可配置**：`ai.vision_model` 配置项替代两处硬编码 `deepseek-flash`
+  （动作截图 + 只读工具截图），空/缺省回落原值。
+- **收尾催办**：模型宣告完成但已批准计划还有可执行步骤时，注入一条系统催办
+  （恰好一次，防死循环），让模型继续按计划调工具。
+- **任务完成判定**：工作流有失败步骤（或被 abort）时任务记「incomplete」而非
+  「completed」（ChatWorker.last_workflow_has_failure + chat_panel 判定）。
+
+### 验证
+- 新增 tests/test_long_task.py 18 条判据；3 个既有测试适配新契约（6 元组 Signal、
+  催办轮次、MAX_STEPS 动态判据）。
+- 5 轮变异验证全部触发判据红（变异点落在真执行链路上；还原用脚本，绝不用 git restore）。
+- 全量 655/655 绿（Python312）。
+- 端到端真实链路冒烟 3/3（tools/e2e_smoke_v012.py）：真 ChatWorker + 真
+  ActionWorker/revalidate/capabilities.execute，验证计划→批准→真写入→凭据入栈→
+  催办→回滚恢复原文件→失败判定 incomplete 全链路。
+- 开发版真启动存活验证（吸取 v0.11.1 教训）。
+
 ## v0.11.1 — 2026-11-25 — 紧急修复：启动即崩（UnboundLocalError）
 
 - **问题**：v0.11.0 的语音紧急刹车接线 `chat.emergency_interrupt.connect(_interrupt_all)`

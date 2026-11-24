@@ -783,7 +783,9 @@ class ChatWorker(QThread):
         }
         self.cancel_token = CancelToken()
         agent = config.get("agent", {}) if isinstance(config, dict) else {}
-        self.max_steps = max(1, min(12, int(agent.get("max_steps", 6) or 6)))
+        # v0.12.0：默认 12、上限 32。0/负数等无效配置回落到默认 12。
+        raw_steps = int(agent.get("max_steps", 12) or 12)
+        self.max_steps = max(1, min(32, raw_steps))
         self.max_actions_per_step = max(1, min(4, int(agent.get("max_actions_per_step", 2) or 2)))
         self.readonly_retries = max(
             0, min(5, int(agent.get("readonly_retries", 2) or 0))
@@ -799,6 +801,10 @@ class ChatWorker(QThread):
         self._workflow_runtime = None
         # 本轮结束时仍未被执行的已批准计划步骤数（0 表示计划走完）。
         self.last_remaining_plan_steps = 0
+        # v0.12.0：收尾时工作流是否有失败/被中止步骤（供任务完成判定）。
+        self.last_workflow_has_failure = False
+        # v0.12.0：收尾催办提示每轮只发一次，防模型反复宣告完成→催办死循环。
+        self._plan_nudge_used = False
         self._usage_total = usage_utils.empty_usage()
         self._api_calls = 0
         self._last_model = ""
@@ -806,6 +812,17 @@ class ChatWorker(QThread):
 
     def cancel(self):
         self.cancel_token.cancel()
+
+    def _vision_model_override(self):
+        """带截图时的视觉模型路由。
+
+        默认空 = 沿用既有硬编码 "deepseek-flash"（视觉专用）；config
+        ai.vision_model 配置后覆盖——切供应商时不再把 DeepSeek 模型名
+        发给别家 API。
+        """
+        ai_cfg = self.config.get("ai", {}) if isinstance(self.config, dict) else {}
+        configured = str(ai_cfg.get("vision_model") or "").strip()
+        return configured or "deepseek-flash"
 
     def resolve_action(self, request_id, approved, message, status=None, image_url=None):
         """Called from the UI thread after the confirmation dialog closes.
@@ -992,9 +1009,9 @@ class ChatWorker(QThread):
             self._approved_plan_title = plan["title"]
             wf_perm = (self.config.get("permissions", {}) if isinstance(self.config, dict) else {})
             try:
-                wf_max_effects = max(1, min(6, int(wf_perm.get("workflow_max_side_effects", 6) or 6)))
+                wf_max_effects = max(1, min(32, int(wf_perm.get("workflow_max_side_effects", 16) or 6)))
             except (TypeError, ValueError):
-                wf_max_effects = 6
+                wf_max_effects = 16
             try:
                 wf_max_seconds = max(30, min(1800, int(wf_perm.get("workflow_max_seconds", 300) or 300)))
             except (TypeError, ValueError):
@@ -1198,12 +1215,41 @@ class ChatWorker(QThread):
                 calls = message.get("tool_calls") or []
                 content = _content_text(message.get("content"))
                 if not calls:
+                    # v0.12.0 调度接入：模型宣告收尾但计划还有可执行步骤时，
+                    # 注入一条提示让模型继续（每轮循环最多提醒一次，防死循环）；
+                    # 依赖闸门 / abort / 轮数上限照常生效，不绕过任何确认链。
+                    pending = []
+                    if self._workflow_runtime is not None and not self._plan_nudge_used:
+                        pending = self._workflow_runtime.actionable_steps()
+                    if pending and _step < self.max_steps - 1:
+                        self._plan_nudge_used = True
+                        messages.append({
+                            "role": "assistant",
+                            "content": content or None,
+                        })
+                        messages.append({
+                            "role": "user",
+                            "content": (
+                                f"[系统] 你宣告任务完成，但已批准的计划《{self._approved_plan_title}》"
+                                f"还有 {len(pending)} 步可执行且尚未执行。"
+                                "请继续按计划调用对应工具完成剩余步骤；"
+                                "如确有原因无法继续，请说明具体原因。"
+                            ),
+                        })
+                        continue
                     if self.cancel_token.is_cancelled():
                         self._finish_cancelled()
                         return
                     self._emit_usage()
                     # 收尾时把"已批准但没执行的计划步骤数"留给上层判定任务状态。
                     self.last_remaining_plan_steps = len(self._approved_plan_steps)
+                    # v0.12.0：工作流有失败步骤（或被 abort）时如实上报，
+                    # 任务面板不再把有失败的流水线标成"已完成"。
+                    if self._workflow_runtime is not None and not self._plan_nudge_used:
+                        self.last_workflow_has_failure = (
+                            self._workflow_runtime.has_failure()
+                            or self._workflow_runtime.is_aborted()
+                        )
                     self.finished_ok.emit(content or "（模型没有返回内容）")
                     return
 
@@ -1429,7 +1475,7 @@ class ChatWorker(QThread):
                                     "image_url": {"url": str(action_image), "detail": "high"},
                                 },
                             ]
-                            model_override = "deepseek-flash"
+                            model_override = self._vision_model_override()
                         messages.append({
                             "role": "tool",
                             "tool_call_id": call_id,
@@ -1469,7 +1515,7 @@ class ChatWorker(QThread):
                         image_url = tool_result.pop("_vision_image_url")
                     tool_content = json.dumps(tool_result, ensure_ascii=False)
                     if image_url:
-                        model_override = "deepseek-flash"
+                        model_override = self._vision_model_override()
                         tool_content = [
                             {"type": "text", "text": tool_content},
                             {"type": "image_url", "image_url": {"url": image_url, "detail": "high"}},
