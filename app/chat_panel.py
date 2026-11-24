@@ -4,9 +4,14 @@ Phase 1 改造点：
 - 会话落 SQLite，重启后恢复最近对话。
 - 动作确认改为 request_id 握手：UI 确认后把结果回灌给后台 AgentRuntime。
 - 请求进行中按钮变为“停止”，取消是协作式的，不再强杀 QThread。
+
+语音插话（v0.11.0）：任务运行期间，语音转写文字先经过本地意图判定；
+停止类指令立即取消当前请求（不进模型、不排队），其余内容照旧排队
+等当前任务结束后再发送。
 """
 import base64
 import os
+import re
 
 from PySide6.QtCore import Qt, QThread, Signal, QTimer
 from PySide6.QtGui import QColor, QFont, QPixmap, QTextCharFormat, QTextCursor
@@ -99,6 +104,85 @@ class SummaryWorker(QThread):
                 self.summary_failed.emit(str(exc), self.session_id)
 
 
+# ---------- 语音插话：本地意图判定（v0.11.0） ----------
+# 任务运行期间语音是「随时可插话的控制通道」：停止类指令必须立即生效，
+# 不能排队等任务跑完。判定在路由层本地完成（短语表 + 唤醒词前缀剥离），
+# 不进模型、不花 ASR 之外的任何调用。
+VOICE_STOP_WORDS = (
+    "停下", "停住", "停下吧", "停一下", "暂停", "先停", "停下先",
+    "取消", "取消吧", "算了", "算了算了", "别做了", "别弄了", "别动",
+    "停止", "停止任务", "停止操作", "不要做了", "不用做了", "不用了",
+    "中断", "打断", "结束", "结束任务", "取消任务", "取消操作",
+)
+
+# 紧急类：不止停止，还要回滚已执行的动作（升级到主程序的紧急刹车）。
+VOICE_EMERGENCY_WORDS = (
+    "紧急刹车", "紧急停止", "快停", "马上停", "立刻停", "立即停",
+    "住手", "住口", "回滚", "撤销全部", "全部撤销",
+)
+
+_WAKE_PREFIX = re.compile(
+    r"^\s*(?:(?:嘿|喂)\s*)?(?:小伴|小胖|小班)[\s,，、:：。.!！]*"
+    r"(?:(?:小伴|小胖|小班)[\s,，、:：。.!！]*)*"
+)
+
+# 匹配停止短语时允许剥掉的口语修饰：开头引导词 + 结尾语气词。
+_INTERRUPT_LEADING = r"(?:先|请|麻烦|赶紧|现在|马上|立刻|立即|快|帮我|给我|你|我)*"
+_INTERRUPT_TRAILING = r"(?:吧|呀|啊|啦|了|呗|好|吗|么|嘛|一下|先|哈|哦)*"
+
+
+def strip_wake_prefix(text):
+    """剥掉语音开头的唤醒词（“小伴，停下” → “停下”），支持连续唤醒词。"""
+    text = str(text or "").strip()
+    return _WAKE_PREFIX.sub("", text, count=1).strip()
+
+
+def classify_voice_interrupt(text):
+    """对任务运行中的语音转写做本地意图判定。
+
+    返回 "emergency" / "stop" / "pass"：
+    - emergency：紧急停止并回滚（升级到主程序紧急刹车）
+    - stop：普通停止/取消当前请求
+    - pass：普通内容，按原有逻辑排队
+    匹配规则：剥唤醒词后限 16 字内；去掉标点后允许剥掉首尾口语修饰
+    （先/请/吧/了等），再与短语表精确比对。「停下之后帮我关窗口」
+    这类带实质后续内容的句子不会被误杀。
+    """
+    text = strip_wake_prefix(text)
+    if not text or len(text) > 16:
+        return "pass"
+    cleaned = re.sub(r"[\s,，、:：。.!！?？~～]+", "", text)
+    if not cleaned:
+        return "pass"
+    # 迭代剥离首尾口语修饰，每次剥完拿核心与短语表精确比对。
+    # 「停一下」需剥两次尾缀（一下→一→空→回退用原文）；「别做了」
+    # 剥掉「了」后正好是「别做」。剥空则视为纯语气词，按 pass 处理。
+    for word in VOICE_EMERGENCY_WORDS:
+        key = re.sub(r"[\s,，、]+", "", word)
+        if cleaned == key:
+            return "emergency"
+    for word in VOICE_STOP_WORDS:
+        if cleaned == re.sub(r"[\s,，、]+", "", word):
+            return "stop"
+    core = cleaned
+    for _ in range(4):
+        stripped = re.fullmatch(
+            _INTERRUPT_LEADING + r"(.+)" + _INTERRUPT_TRAILING, core
+        )
+        if stripped is None or stripped.group(1) == core:
+            break
+        core = stripped.group(1)
+        if not core:
+            return "pass"
+        for word in VOICE_EMERGENCY_WORDS:
+            if core == re.sub(r"[\s,，、]+", "", word):
+                return "emergency"
+        for word in VOICE_STOP_WORDS:
+            if core == re.sub(r"[\s,，、]+", "", word):
+                return "stop"
+    return "pass"
+
+
 class ChatPanel(QWidget):
     action_proposed = Signal(str, str, dict)  # request_id, name, details
     plan_proposed = Signal(str, dict)  # request_id, public plan preview
@@ -108,6 +192,7 @@ class ChatPanel(QWidget):
     message_started = Signal()
     task_changed = Signal()
     session_reset = Signal()  # 新对话：会话信任计数随之清零
+    emergency_interrupt = Signal()  # 语音紧急刹车：升级到主程序回滚
 
     def __init__(self, config):
         super().__init__()
@@ -557,9 +642,28 @@ class ChatPanel(QWidget):
         self.send()
 
     def submit_transcript(self, text):
-        """Send a voice transcript without opening the text chat window."""
+        """Send a voice transcript without opening the text chat window.
+
+        任务运行中语音就是控制通道：停止类指令立即生效（协作取消当前
+        请求），普通内容排队等当前任务结束后再发送。
+        """
         if self._busy:
+            intent = classify_voice_interrupt(text)
+            if intent == "emergency":
+                self.voice_queue.clear()
+                if self.worker is not None:
+                    self.worker.cancel()
+                self.emergency_interrupt.emit()
+                self.append_status("🎙 语音紧急停止：正在取消当前任务并回滚已执行动作…")
+                return
+            if intent == "stop":
+                self.voice_queue.clear()
+                if self.worker is not None:
+                    self.worker.cancel()
+                self.append_status("🎙 语音插话：收到停止指令，正在停止当前任务…")
+                return
             self.voice_queue.append(text)
+            self.append_status(f"🎙 任务运行中，已排队：{text[:60]}")
             return
         self.input.setText(text)
         self.send()

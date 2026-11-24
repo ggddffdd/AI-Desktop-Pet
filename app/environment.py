@@ -173,6 +173,41 @@ def _capture_window_data_url(hwnd):
     return "data:image/jpeg;base64," + base64.b64encode(buffer.getvalue()).decode("ascii")
 
 
+def observe_screen():
+    """主动截取前台窗口可见区域，返回给模型做视觉观察。
+
+    这是动作后观察循环的核心工具：模型在没有截图证据的动作（如
+    send_hotkey、open_app、window_control）之后调用它，把「当前屏幕
+    实际长什么样」作为视觉输入送回模型，让模型基于真实观察决定下一步，
+    而不是按初始计划盲跑。
+
+    安全边界：
+    - 只截前台窗口客户区，复用 _capture_window_data_url（掩蔽小伴自身浮层）
+    - 前台是小伴自己的窗口时拒绝，防止自指截图循环
+    - 截图仅内存处理，不落盘、不单独联网
+    - 失败时明确报错，绝不编造屏幕内容
+    """
+    if not _WIN:
+        raise RuntimeError("Windows 截图当前不可用")
+    hwnd = win32gui.GetForegroundWindow()
+    if not hwnd or not win32gui.IsWindow(hwnd):
+        raise RuntimeError("没有可观察的前台窗口")
+    _, foreground_pid = win32process.GetWindowThreadProcessId(hwnd)
+    if foreground_pid == os.getpid():
+        raise RuntimeError("当前前台是小伴自己的窗口；请把目标软件切到前台后再观察")
+    try:
+        image_url = _capture_window_data_url(hwnd)
+    except Exception as exc:
+        raise RuntimeError(f"前台窗口截图失败：{type(exc).__name__}") from exc
+    title, proc_name = foreground_info()
+    return {
+        "window_title": title[:300],
+        "process_name": proc_name,
+        "note": "已截取前台窗口可见区域；请基于画面内容决定下一步，不要假设操作已生效。",
+        "_vision_image_url": image_url,
+    }
+
+
 def active_window_text(limit=12000):
     """Read accessible, non-editable text from the foreground app via Windows UIA."""
     import os

@@ -443,6 +443,9 @@ def main():
     voice_bar.transcript_ready.connect(on_voice_transcript)
     chat.reply_received.connect(voice_bar.speak_reply)
     chat.reply_failed.connect(voice_bar.on_chat_failed)
+    # 语音紧急刹车：任务运行中喊「紧急刹车/住手」等，走与热键相同的
+    # 回滚链路（停止执行 + 逆序撤销本批已执行动作）。
+    chat.emergency_interrupt.connect(_interrupt_all)
 
     def on_fullscreen_hidden(hidden):
         # The microphone button is a separate tool window; hide it with the
