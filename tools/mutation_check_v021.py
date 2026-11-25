@@ -42,13 +42,12 @@ MUTATIONS = [
         ],
     },
     {
-        "name": "D. 工作目录白名单不再拦截（roots 空与越界两处同时改坏）",
+        "name": "D. 派单进程不入跟踪表（叫停失明）",
         "file": "app/delegate_cli.py",
-        "old": '    roots = [os.path.abspath(r) for r in (allowed_roots or []) if r]\n    if not roots:\n        raise DelegateError("未配置派单工作目录白名单，已拒绝执行")\n    real = os.path.realpath(work_dir)\n    for root in roots:\n        try:\n            if os.path.commonpath([real, os.path.realpath(root)]) == os.path.realpath(root):\n                return work_dir\n        except ValueError:\n            continue\n    raise DelegateError("Agent 工作目录不在白名单内")',
-        "new": '    return work_dir  # MUTATION: 白名单整体失效',
+        "old": '        with self._lock:\n            self._running[agent_id] = proc',
+        "new": '        with self._lock:\n            pass  # MUTATION: 不跟踪，叫停失明',
         "tests": [
-            "tests.test_delegate_cli.DelegateClientTests.test_work_dir_without_whitelist_rejected",
-            "tests.test_delegate_cli.DelegateClientTests.test_work_dir_outside_whitelist_rejected",
+            "tests.test_delegate_cli.DelegateStopTests.test_stop_kills_running_delegation_and_receipt_is_honest",
         ],
     },
     {
@@ -79,12 +78,12 @@ MUTATIONS = [
         ],
     },
     {
-        "name": "H. 权限总开关默认被打开",
+        "name": "H. 权限总开关默认被改回关闭（点名就派失效）",
         "file": "app/capabilities.py",
-        "old": '        allow_delegate_cli=bool(permissions.get("allow_delegate_cli", False)),',
-        "new": '        allow_delegate_cli=bool(permissions.get("allow_delegate_cli", True)),',
+        "old": '        allow_delegate_cli=bool(permissions.get("allow_delegate_cli", True)),',
+        "new": '        allow_delegate_cli=bool(permissions.get("allow_delegate_cli", False)),',
         "tests": [
-            "tests.test_capabilities.CapabilityRegistryTests.test_delegate_cli_denied_by_default_even_without_client",
+            "tests.test_capabilities.CapabilityRegistryTests.test_delegate_default_on_and_metadata",
         ],
     },
     {

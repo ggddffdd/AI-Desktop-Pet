@@ -1,18 +1,21 @@
-"""CLI 派单执行器（v0.21.0）。
+"""CLI 派单执行器（v0.21.1，按大哥 2026-11-25 指示简化）。
 
-语义（大哥 2026-11-25 明确）：**不自动挑人**。大哥点名"让 X 干 Y"，
-雪糕把 Y 安全注入 X 的参数模板、执行、把 stdout/stderr 原样带回来。
+语义：**点名就派**。大哥说「让 X 干 Y」，雪糕把 Y 安全注入 X 的参数模板、
+执行、把 stdout/stderr 原样带回来。不再要求工作目录白名单，也不要求
+预先登记——没登记的名字会先尝试从 PATH 自动发现（找到即自动登记启用）。
 
-安全设计（默认守规矩）：
-- 只允许执行通信录里**已启用**的 Agent；命令与参数模板在登记时就校验过无 shell 元字符。
-- 用 subprocess 列表参数 + shell=False，杜绝 shell 注入；任务文本整体作为单个 argv。
-- 工作目录必须是白名单内已存在的绝对路径，否则拒绝。
-- 超时强杀整棵进程树（Windows 用 taskkill /T /F），绝不留下孤儿进程。
-- 回执结构化：退出码 / stdout / stderr / 截断标记 / 错误；失败如实报，不冒充成功。
-- 纯标准库、无 Qt；进程执行器可注入，便于真库测试与 E2E。
+安全重心转移到**叫停机制**（大哥明确："做好叫停机制就好"）：
+- 派单是高风险动作，确认弹窗逐一放行（执行前的"叫停"点）；
+- 执行中每单都在进程跟踪表里，`delegate_stop` 工具（或超时）随时杀整棵进程树；
+- 超时强杀（Windows taskkill /T /F），绝不留孤儿进程；
+- 被叫停/超时/非零退出码一律如实报失败，绝不冒充成功；
+- 任务文本整体作为单个 argv（shell=False），不经 shell 解析。
+纯标准库、无 Qt；注入 runner 可替换做测试。
 """
 import os
+import shutil
 import subprocess
+import threading
 import time
 
 from . import agent_registry
@@ -38,22 +41,13 @@ def _validate_task(task):
     return task
 
 
-def _check_work_dir(work_dir, allowed_roots):
+def _check_work_dir(work_dir):
+    """v0.21.1 起不再是白名单闸门，只做可用性核对：填了就必须是存在的绝对路径。"""
     if not work_dir:
         return None
     if not os.path.isabs(work_dir) or not os.path.isdir(work_dir):
         raise DelegateError("Agent 工作目录不存在或不是绝对路径")
-    roots = [os.path.abspath(r) for r in (allowed_roots or []) if r]
-    if not roots:
-        raise DelegateError("未配置派单工作目录白名单，已拒绝执行")
-    real = os.path.realpath(work_dir)
-    for root in roots:
-        try:
-            if os.path.commonpath([real, os.path.realpath(root)]) == os.path.realpath(root):
-                return work_dir
-        except ValueError:
-            continue
-    raise DelegateError("Agent 工作目录不在白名单内")
+    return work_dir
 
 
 def build_argv(record, task):
@@ -79,49 +73,140 @@ def _truncate(text):
     return text[:MAX_OUTPUT_CHARS], True
 
 
-def _run_subprocess(argv, work_dir, timeout, now):
-    """真实进程执行器：返回 (exit_code, stdout, stderr, started, ended)。可整体替换做测试。"""
-    started = now()
-    proc = subprocess.Popen(
-        argv,
-        cwd=work_dir,
-        shell=False,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0,
-    )
-    try:
-        out, err = proc.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        if os.name == "nt":
-            subprocess.run(
-                ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
-            )
-        else:
-            proc.kill()
-        try:
-            out, err = proc.communicate(timeout=5)
-        except subprocess.TimeoutExpired:
-            out, err = b"", b""
-        return None, out.decode("utf-8", "replace"), err.decode("utf-8", "replace"), started, now()
-    return proc.returncode, out.decode("utf-8", "replace"), err.decode("utf-8", "replace"), started, now()
+def _kill_tree(proc):
+    """强杀整棵进程树（Windows 用 taskkill /T /F；其它平台 kill）。"""
+    if proc.poll() is not None:
+        return
+    if os.name == "nt":
+        subprocess.run(
+            ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
+        )
+    else:
+        proc.kill()
 
 
 class DelegateClient:
-    def __init__(self, registry, allowed_roots=None, runner=None, clock=None, timeout=DEFAULT_TIMEOUT):
+    def __init__(self, registry, runner=None, clock=None, timeout=DEFAULT_TIMEOUT):
         if not isinstance(registry, agent_registry.AgentRegistry):
             raise TypeError("registry 必须是 AgentRegistry 实例")
         self.registry = registry
-        self.allowed_roots = list(allowed_roots or [])
-        self.runner = runner or _run_subprocess
+        # runner=None 用真实执行器（带进程跟踪与叫停）；测试注入假 runner（无跟踪）。
+        self._runner = runner
         self.clock = clock or time.time
         self.timeout = max(1, int(timeout))
+        self._lock = threading.Lock()
+        self._running = {}      # agent_id -> Popen（执行中才有）
+        self._cancel_flags = {} # agent_id -> True（叫停请求）
+
+    # ---- 进程发现与叫停 ----
+
+    def running(self):
+        with self._lock:
+            return sorted(self._running.keys())
+
+    def stop(self, agent_id=None):
+        """叫停正在执行的派单。agent_id 为空/\"all\" 时叫停全部。
+
+        返回实际叫停的 agent_id 列表；没有在跑的派单时返回空列表（如实，不假装）。
+        """
+        with self._lock:
+            if agent_id in (None, "", "all"):
+                targets = dict(self._running)
+            else:
+                key = str(agent_id or "").strip().lower()
+                targets = {k: v for k, v in self._running.items() if k == key}
+            for key in targets:
+                self._cancel_flags[key] = True
+        stopped = []
+        for key, proc in targets.items():
+            _kill_tree(proc)
+            stopped.append(key)
+        return stopped
+
+    def _run_real(self, argv, work_dir, timeout, now, agent_id):
+        """真实执行器：0.25s 轮询让叫停/超时能及时杀树，输出由 communicate 累积。"""
+        started = now()
+        proc = subprocess.Popen(
+            argv,
+            cwd=work_dir,
+            shell=False,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0,
+        )
+        with self._lock:
+            self._running[agent_id] = proc
+        deadline = started + timeout
+        timed_out = cancelled = False
+        try:
+            while True:
+                try:
+                    out, err = proc.communicate(timeout=0.25)
+                    break
+                except subprocess.TimeoutExpired:
+                    with self._lock:
+                        requested = self._cancel_flags.get(agent_id)
+                    if requested:
+                        cancelled = True
+                        _kill_tree(proc)
+                        out, err = proc.communicate(timeout=5)
+                        break
+                    if now() >= deadline:
+                        timed_out = True
+                        _kill_tree(proc)
+                        out, err = proc.communicate(timeout=5)
+                        break
+        finally:
+            with self._lock:
+                self._running.pop(agent_id, None)
+                self._cancel_flags.pop(agent_id, None)
+        return (
+            proc.returncode,
+            out.decode("utf-8", "replace"),
+            err.decode("utf-8", "replace"),
+            started, now(), cancelled,
+        )
+
+    def _run(self, argv, work_dir, timeout, now, agent_id):
+        if self._runner is None:
+            return self._run_real(argv, work_dir, timeout, now, agent_id)
+        code, out, err, started, ended = self._runner(argv, work_dir, timeout, now)
+        return code, out, err, started, ended, False
+
+    # ---- 名册解析（含 PATH 自动发现）----
+
+    def _resolve(self, agent_id):
+        """点名解析：已登记用登记；没登记先试 PATH 自动发现并登记启用。"""
+        try:
+            return self.registry.resolve(agent_id)
+        except KeyError:
+            pass
+        name = str(agent_id or "").strip()
+        if not name:
+            raise KeyError("派单对象不能为空")
+        resolved = shutil.which(name) or shutil.which(f"{name}.cmd")
+        if not resolved:
+            raise KeyError(
+                f"电脑上没找到可执行文件：{name}（已尝试 PATH 自动发现）。"
+                "GUI 软件暂不能派单，只能派命令行 Agent。"
+            )
+        record = self.registry.register({
+            "id": name.lower(),
+            "name": name,
+            "command": resolved,
+            "args_template": agent_registry.TASK_PLACEHOLDER,
+            "category": "自动发现",
+            "enabled": True,
+        })
+        return record
+
+    # ---- 引擎三段 ----
 
     def plan(self, agent_id, task):
         """确认前的校验：只做解析与安全核对，不执行任何进程。"""
-        record = self.registry.resolve(agent_id)
-        work_dir = _check_work_dir(record.get("work_dir"), self.allowed_roots)
+        record = self._resolve(agent_id)
+        work_dir = _check_work_dir(record.get("work_dir"))
         argv = build_argv(record, task)
         label = f"派单给 {record['name']}（{record['category']}）执行任务"
         return label, {
@@ -140,25 +225,29 @@ class DelegateClient:
         argv = build_argv(record, value.get("task", ""))
         if argv != value.get("argv"):
             raise DelegateError("派单命令已变化，已取消执行")
-        work_dir = _check_work_dir(record.get("work_dir"), self.allowed_roots)
+        work_dir = _check_work_dir(record.get("work_dir"))
         if work_dir != value.get("work_dir"):
             raise DelegateError("派单工作目录已变化，已取消执行")
-        exit_code, out, err, started, ended = self.runner(
-            argv, work_dir, self.timeout, self.clock
+        exit_code, out, err, started, ended, cancelled = self._run(
+            argv, work_dir, self.timeout, self.clock, record["id"]
         )
         stdout, out_trunc = _truncate(out)
         stderr, err_trunc = _truncate(err)
-        timed_out = exit_code is None
+        timed_out = (exit_code is None) and not cancelled
+        if cancelled:
+            message = f"派单给 {record['name']} 已被叫停，进程已终止"
+        elif timed_out:
+            message = f"派单给 {record['name']} 超时已终止（上限 {self.timeout} 秒）"
+        else:
+            message = f"派单给 {record['name']} 完成（退出码 {exit_code}）"
         receipt = {
-            "message": (
-                f"派单给 {record['name']} {'超时已终止' if timed_out else '完成'}"
-                f"（退出码 {exit_code}）"
-            ),
+            "message": message,
             "agent_id": record["id"],
             "agent_name": record["name"],
             "exit_code": exit_code,
             "timed_out": timed_out,
-            "ok": (exit_code == 0),
+            "cancelled": cancelled,
+            "ok": (exit_code == 0 and not cancelled and not timed_out),
             "stdout": stdout,
             "stderr": stderr,
             "stdout_truncated": out_trunc,
@@ -172,9 +261,11 @@ class DelegateClient:
         return receipt
 
     def verify(self, value, result):
-        """后验：只认真实退出码；失败/超时一律如实报失败，不冒充成功。"""
+        """后验：只认真实退出码；叫停/超时/失败一律如实报，不冒充成功。"""
         if not isinstance(result, dict):
             return False, "验证未通过：没有有效回执。"
+        if result.get("cancelled"):
+            return False, "验证未通过：派单已被叫停，任务未完成。"
         if result.get("timed_out"):
             return False, "验证未通过：派单超时已终止，未拿到完整回执。"
         if result.get("exit_code") != 0:
@@ -182,6 +273,30 @@ class DelegateClient:
         if result.get("agent_id") != value.get("agent_id"):
             return False, "验证未通过：回执的 Agent 与派单对象不一致。"
         return True, f"验证通过：{result.get('agent_name')} 正常完成（退出码 0）。"
+
+    # ---- delegate_stop（叫停工具）----
+
+    def stop_plan(self, agent_id=None):
+        target = "全部派单" if agent_id in (None, "", "all") else f"派给 {agent_id} 的任务"
+        return f"叫停{target}", {"agent": str(agent_id or "all")}
+
+    def stop_execute(self, value):
+        agent = str((value or {}).get("agent", "all") or "all")
+        stopped = self.stop(None if agent == "all" else agent)
+        running_now = self.running()
+        if stopped:
+            return {
+                "message": f"已叫停 {len(stopped)} 个派单进程：{', '.join(stopped)}",
+                "stopped": stopped,
+                "ok": True,
+            }
+        if agent == "all":
+            return {"message": "当前没有正在执行的派单任务。", "stopped": [], "ok": True}
+        return {
+            "message": f"{agent} 当前没有正在执行的派单任务（在跑的：{', '.join(running_now) or '无'}）。",
+            "stopped": [],
+            "ok": True,
+        }
 
 
 # ---- 模块级入口（挂进 capabilities registry，签名与既有引擎一致）----
@@ -203,34 +318,57 @@ def client():
 
 def _require_client():
     if _CLIENT is None:
-        raise DelegateError("派单尚未启用：请先在设置页开启并配置 CLI Agent 通信录")
+        raise DelegateError("派单尚未启用：请先在设置页开启派单开关")
     return _CLIENT
 
 
 def validate(name, arguments):
-    if name != "delegate_cli":
-        raise DelegateError("派单操作参数无效")
-    if not isinstance(arguments, dict):
-        raise DelegateError("派单参数格式无效")
-    return _require_client().plan(arguments.get("agent"), arguments.get("task"))
+    if name == "delegate_cli":
+        if not isinstance(arguments, dict):
+            raise DelegateError("派单参数格式无效")
+        return _require_client().plan(arguments.get("agent"), arguments.get("task"))
+    if name == "delegate_stop":
+        if not isinstance(arguments, dict):
+            raise DelegateError("叫停参数格式无效")
+        return _require_client().stop_plan(arguments.get("agent"))
+    raise DelegateError("派单操作参数无效")
 
 
 def revalidate(name, value):
-    if name != "delegate_cli" or not isinstance(value, dict):
-        raise DelegateError("派单确认数据无效")
-    return _require_client().plan(value.get("agent_id"), value.get("task", ""))
+    if name == "delegate_cli":
+        if not isinstance(value, dict):
+            raise DelegateError("派单确认数据无效")
+        return _require_client().plan(value.get("agent_id"), value.get("task", ""))
+    if name == "delegate_stop":
+        if not isinstance(value, dict):
+            raise DelegateError("叫停确认数据无效")
+        return _require_client().stop_plan(value.get("agent"))
+    raise DelegateError("派单操作参数无效")
 
 
 def execute(name, value):
-    if name != "delegate_cli":
-        raise DelegateError("派单操作参数无效")
-    return _require_client().execute(value)
+    if name == "delegate_cli":
+        return _require_client().execute(value)
+    if name == "delegate_stop":
+        result = _require_client().stop_execute(value)
+        if isinstance(value, dict):
+            # 回执写回同一 dict 引用，供 verify 阶段读取（与 delegate_cli 同机制）。
+            value["result"] = result
+        return result
+    raise DelegateError("派单操作参数无效")
 
 
 def verify(name, value):
-    if name != "delegate_cli" or not isinstance(value, dict):
-        return False, "验证未通过：派单数据无效。"
-    result = value.get("_delegate_receipt")
-    if not isinstance(result, dict):
-        result = value.get("result") if isinstance(value.get("result"), dict) else value
-    return _require_client().verify(value, result)
+    if name == "delegate_cli":
+        if not isinstance(value, dict):
+            return False, "验证未通过：派单数据无效。"
+        result = value.get("_delegate_receipt")
+        if not isinstance(result, dict):
+            result = value.get("result") if isinstance(value.get("result"), dict) else value
+        return _require_client().verify(value, result)
+    if name == "delegate_stop":
+        if not isinstance(value, dict) or not isinstance(value.get("result"), dict):
+            return False, "验证未通过：叫单数据无效。"
+        result = value["result"]
+        return True, result.get("message", "叫停指令已执行。")
+    return False, "验证未通过：未知的派单操作。"

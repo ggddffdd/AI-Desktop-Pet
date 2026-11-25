@@ -116,7 +116,7 @@ DEFAULTS = {
         "allow_all_once": False,
         # v0.21.0 CLI 派单：把任务送给外部 CLI Agent（dsh 等）。默认关闭，
         # 需在设置页显式开启；未登记/停用的 Agent 一律拒绝。
-        "allow_delegate_cli": False,
+        "allow_delegate_cli": True,
         "workflow_max_side_effects": 6,
         "workflow_max_seconds": 300,
         # 会话信任（P2）：同一低风险动作确认满 N 次后本会话免问，缓解确认疲劳。
@@ -149,10 +149,9 @@ DEFAULTS = {
         "max_tasks": 30,
     },
     "delegate": {
-        # v0.21.0 CLI 派单：通信录路径 + 白名单工作目录 + 超时。
-        # allowed_roots 默认为空 = 即使开关打开也拒绝执行（必须显式配置）。
+        # v0.21.1 按大哥指示简化：点名就派，不再要求工作目录白名单；
+        # 未登记的 Agent 会从 PATH 自动发现；叫停走 delegate_stop 工具。
         "registry_path": "",
-        "allowed_roots": [],
         "timeout_seconds": 120,
         "max_task_chars": 20000,
     },

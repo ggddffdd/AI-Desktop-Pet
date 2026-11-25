@@ -87,6 +87,13 @@ class DelegateE2E(unittest.TestCase):
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="e2e-delegate-")
+        # 设置往返判据会经真实 SettingsPanel._save() 写真实 config.json，
+        # 先字节级备份、测后还原，避免端到端测试污染大哥的真实配置。
+        self._config_backup = None
+        if os.path.isfile(cfg.CONFIG_PATH):
+            with open(cfg.CONFIG_PATH, "rb") as fh:
+                self._config_backup = fh.read()
+            self.addCleanup(self._restore_config)
         self.work = os.path.join(self.tmp, "work")
         os.makedirs(self.work, exist_ok=True)
         self.registry_path = os.path.join(self.tmp, "agents.json")
@@ -97,6 +104,10 @@ class DelegateE2E(unittest.TestCase):
             handle.write(FAKE_AGENT)
         with open(self.fail_script, "w", encoding="utf-8") as handle:
             handle.write(FAIL_AGENT)
+
+    def _restore_config(self):
+        with open(cfg.CONFIG_PATH, "wb") as fh:
+            fh.write(self._config_backup)
 
     def _register(self, agent_id, script):
         return self.reg.register({
@@ -110,9 +121,7 @@ class DelegateE2E(unittest.TestCase):
         })
 
     def _client(self, timeout=30):
-        return dc.DelegateClient(
-            self.reg, allowed_roots=[self.work], timeout=timeout
-        )
+        return dc.DelegateClient(self.reg, timeout=timeout)
 
     def test_real_subprocess_dispatch_and_receipt(self):
         self._register("ok_agent", self.ok_script)
@@ -147,12 +156,59 @@ class DelegateE2E(unittest.TestCase):
 
     def test_real_unregistered_and_disabled_refused_without_spawn(self):
         client = self._client()
+        # 未登记且 PATH 上找不到的名字：如实拒绝（真 which 探测）。
         with self.assertRaises(KeyError):
-            client.plan("never_registered", "做点事")
+            client.plan("never_registered_zz", "做点事")
         self._register("off_agent", self.ok_script)
         self.reg.set_enabled("off_agent", False)
         with self.assertRaises(PermissionError):
             client.plan("off_agent", "做点事")
+
+    def test_real_auto_discovery_via_path(self):
+        """真 PATH 自动发现：登记 python（若本机有），无需预先登记即可点名。"""
+        import shutil
+        if not shutil.which("python"):
+            self.skipTest("python 不在 PATH，跳过自动发现判据")
+        client = self._client()
+        label, value = client.plan("python", "probe")
+        self.assertIn("自动发现", label)
+        record = self.reg.get("python")
+        self.assertTrue(os.path.isabs(record["command"]))
+        self.assertTrue(record["enabled"])
+        self.assertEqual(record["args_template"], "{{task}}")
+
+    def test_real_cancel_kills_running_process_and_reports_honestly(self):
+        """真叫停：派一个睡 60 秒的真进程，从另一线程叫停，验证进程真死、回执如实。"""
+        import threading
+        import time
+        sleeper = os.path.join(self.tmp, "sleeper.py")
+        with open(sleeper, "w", encoding="utf-8") as fh:
+            fh.write("import time\nprint('SLEEPING', flush=True)\ntime.sleep(60)\n")
+        self._register("sleeper", sleeper)
+        client = self._client(timeout=60)
+        _label, value = client.plan("sleeper", "长任务")
+        box = {}
+
+        def run():
+            box["result"] = client.execute(value)
+
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        for _ in range(100):
+            if client.running():
+                break
+            time.sleep(0.05)
+        self.assertIn("sleeper", client.running())
+        self.assertEqual(client.stop("sleeper"), ["sleeper"])
+        thread.join(timeout=15)
+        self.assertFalse(thread.is_alive(), "叫停后 15 秒内执行线程应已返回")
+        result = box["result"]
+        self.assertTrue(result["cancelled"])
+        self.assertFalse(result["ok"])
+        ok, msg = client.verify(value, result)
+        self.assertFalse(ok)
+        self.assertIn("叫停", msg)
+        self.assertEqual(client.running(), [])
 
     def test_settings_toggle_drives_client_configuration(self):
         seen = []
@@ -213,7 +269,7 @@ class DelegateE2E(unittest.TestCase):
             "work_dir": self.work, "category": "命令行 · 真机探针",
             "enabled": True,
         })
-        client = dc.DelegateClient(probe, allowed_roots=[self.work], timeout=25)
+        client = dc.DelegateClient(probe, timeout=25)
         _label, value = client.plan("dsh", "probe")
         try:
             result = client.execute(value)

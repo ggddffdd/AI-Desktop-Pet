@@ -195,21 +195,17 @@ def main():
     background_scheduler = TaskScheduler(getattr(chat, "memory", None), conf)
 
     def configure_delegate(config):
-        """把派单客户端按配置注入；未开启或无白名单工作目录时一律不注入（默认拒绝）。"""
-        if not bool(config.get("permissions", {}).get("allow_delegate_cli", False)):
+        """把派单客户端按配置注入；总开关关闭时不注入（默认开启，见 config 默认值）。"""
+        if not bool(config.get("permissions", {}).get("allow_delegate_cli", True)):
             delegate_cli.configure(None)
             return
         delegate_conf = config.get("delegate", {}) or {}
-        roots = [str(r) for r in (delegate_conf.get("allowed_roots") or []) if str(r)]
-        if not roots:
-            delegate_cli.configure(None)
-            return
         registry_path = str(delegate_conf.get("registry_path", "") or "")
         if not registry_path:
             registry_path = os.path.join(cfg.APP_DATA_DIR, "agents.json")
         registry = agent_registry.AgentRegistry(registry_path)
         if not registry.list():
-            # 首次使用：写入出厂预置（默认停用，需大哥逐个开启）。
+            # 首次使用：写入出厂预置（v0.21.1 起预置项默认启用）。
             for item in agent_registry.default_registry():
                 try:
                     registry.register(item)
@@ -217,7 +213,6 @@ def main():
                     continue
         client = delegate_cli.DelegateClient(
             registry,
-            allowed_roots=roots,
             timeout=int(delegate_conf.get("timeout_seconds", 120) or 120),
         )
         delegate_cli.configure(client)

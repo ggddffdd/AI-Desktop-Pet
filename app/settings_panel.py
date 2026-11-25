@@ -682,20 +682,21 @@ class SettingsPanel(QDialog):
         form.addRow(self.all_once_lesson_label)
         form.addRow(self._section("CLI 派单（雪糕当大脑，Agent 当手脚）"))
         self.delegate_lesson_label = self._hint(
-            "① 开启：打开下面的派单开关（默认关）；② 登记：在设置目录的 agents.json 里"
-            "登记允许派单的 CLI Agent（命令/参数模板/工作目录，模板须含 {{task}}）；"
-            "③ 使用：对雪糕说「让 dsh 统计 D 盘文件」，它派单并把该 Agent 的真实输出带回来。"
-            "雪糕不会自己挑人，只认你点名的那个。"
+            "① 使用：直接说「让 dsh 统计 D 盘文件」——点名就派，不需要预先登记；"
+            "没登记的名字会自动从 PATH 发现（只限命令行 Agent，GUI 软件派不了）。"
+            "② 叫停：跑着的时候说「停」，雪糕立即杀掉被派 Agent 的整棵进程树；"
+            "超时也会自动杀，不留孤儿进程。③ 验证：回执里的 stdout/退出码如实带回，"
+            "被叫停或失败不会说成完成。"
         )
         form.addRow(self.delegate_lesson_label)
         form.addRow(self._hint(
-            "护栏：名册外或已停用的 Agent 一律拒绝；非 CLI 的桌面软件（TRAE/豆包等）"
-            "暂不能自动派单；任务作为单个参数传递、不经过 shell；退出码非 0 或超时"
-            "如实报失败，不冒充成功；副作用仍需逐项确认；雪糕不代管任何 Agent 的 Key。"
+            "护栏：每一单派出去之前都要你确认；任务作为单个参数传递、不经过 shell；"
+            "退出码非 0、超时、被叫停一律如实报失败；叫停只杀雪糕自己派出去的进程；"
+            "雪糕不代管任何 Agent 的 Key。"
         ))
-        self.allow_delegate_cli_check = QCheckBox("允许派单给已登记的 CLI Agent（默认关）")
+        self.allow_delegate_cli_check = QCheckBox("允许派单给点名的命令行 Agent（默认开）")
         self.allow_delegate_cli_check.setToolTip(
-            "开启后仍需 agents.json 中有已启用的 Agent 才会真正执行"
+            "关闭后雪糕不再派单，也不能叫停（没有派出去的进程可停）"
         )
         form.addRow("", self.allow_delegate_cli_check)
         form.addRow(self._section("会话信任（缓解确认疲劳）"))
@@ -1033,7 +1034,7 @@ class SettingsPanel(QDialog):
             bool(permissions.get("allow_all_once", False))
         )
         self.allow_delegate_cli_check.setChecked(
-            bool(permissions.get("allow_delegate_cli", False))
+            bool(permissions.get("allow_delegate_cli", True))
         )
         self.workflow_max_effects_spin.setValue(
             max(1, min(6, int(permissions.get("workflow_max_side_effects", 6) or 6)))

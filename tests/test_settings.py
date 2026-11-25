@@ -362,8 +362,7 @@ class SettingsPanelTests(unittest.TestCase):
             delegate_reconfigure=lambda config: reconfigured.append(config),
         )
         self.addCleanup(panel.close)
-        self.assertFalse(panel.allow_delegate_cli_check.isChecked())
-        panel.allow_delegate_cli_check.setChecked(True)
+        self.assertTrue(panel.allow_delegate_cli_check.isChecked())
         with patch("app.settings_panel.explorer_menu.is_enabled", return_value=False):
             panel._save()
         with open(cfg.CONFIG_PATH, encoding="utf-8") as handle:
@@ -371,6 +370,15 @@ class SettingsPanelTests(unittest.TestCase):
         self.assertTrue(data["permissions"]["allow_delegate_cli"])
         self.assertEqual(len(reconfigured), 1)
         self.assertTrue(reconfigured[0]["permissions"]["allow_delegate_cli"])
+        # 再存一次"关"：开关的两个方向都要真实落盘，不能被硬编码值遮蔽。
+        panel.allow_delegate_cli_check.setChecked(False)
+        with patch("app.settings_panel.explorer_menu.is_enabled", return_value=False):
+            panel._save()
+        with open(cfg.CONFIG_PATH, encoding="utf-8") as handle:
+            data = json.load(handle)
+        self.assertFalse(data["permissions"]["allow_delegate_cli"])
+        self.assertEqual(len(reconfigured), 2)
+        self.assertFalse(reconfigured[1]["permissions"]["allow_delegate_cli"])
 
     def test_delegate_lesson_is_visible(self):
         panel = SettingsPanel(
@@ -379,7 +387,8 @@ class SettingsPanelTests(unittest.TestCase):
         self.addCleanup(panel.close)
         text = panel.delegate_lesson_label.text()
         self.assertIn("dsh", text)
-        self.assertIn("派单", text)
+        self.assertIn("叫停", text)
+        self.assertIn("自动从 PATH 发现", text)
 
 
 if __name__ == "__main__":

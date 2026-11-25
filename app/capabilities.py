@@ -458,18 +458,31 @@ _ACTION_TOOL_SPECS = [
     ),
     _tool(
         "delegate_cli",
-        "Delegate a task BY NAME to a registered local CLI agent (e.g. dsh), then return "
+        "Delegate a task BY NAME to a local CLI agent (e.g. dsh), then return "
         "that agent's real stdout/stderr and exit code verbatim. The user must name the "
         "agent explicitly; NEVER pick an agent yourself and NEVER implement the task in "
-        "your own tools. Only agents enabled in Settings > Permissions > CLI delegation "
-        "can receive work; unregistered or disabled agents are refused. The task is passed "
-        "as one single argument with no shell parsing. A non-zero exit code or timeout is "
-        "an honest failure, not success. Never include passwords or API keys in the task.",
+        "your own tools. If the named agent is not registered yet, it is auto-discovered "
+        "on PATH and registered; disabled agents are refused. The task is passed "
+        "as one single argument with no shell parsing. A non-zero exit code, timeout or "
+        "user-cancel is an honest failure, not success. Never include passwords or API "
+        "keys in the task. The user can cancel any run with delegate_stop.",
         {
             "agent": {"type": "string", "minLength": 1, "maxLength": 64},
             "task": {"type": "string", "minLength": 1, "maxLength": 20000},
         },
         ["agent", "task"],
+    ),
+    _tool(
+        "delegate_stop",
+        "Cancel/stop a running delegation started by delegate_cli. Kill the delegated "
+        "agent's whole process tree immediately when the user says stop/cancel "
+        "(e.g. 停、别跑了、取消派单). Pass the agent name to stop that agent's run, "
+        "or omit 'agent' to stop ALL currently running delegations. Only affects "
+        "processes this pet itself started; honest report when nothing is running.",
+        {
+            "agent": {"type": "string", "minLength": 1, "maxLength": 64},
+        },
+        [],
     ),
 ]
 
@@ -532,8 +545,10 @@ _ACTION_META = {
     "xlsx_write_cells": ("high", "file", True),
     "docx_write_text": ("high", "file", True),
     # v0.21.0 CLI 派单：以子进程执行外部 Agent，风险由被派 Agent 的命令决定，
-    # 默认关闭且逐项确认；不提供撤销（外部副作用不在雪糕掌控内，如实告知）。
+    # 逐项确认；不提供撤销（外部副作用不在雪糕掌控内，如实告知）。
     "delegate_cli": ("high", "delegate", False),
+    # v0.21.1 叫停工具：只杀雪糕自己派出去的进程树，安全且要快（低风险免确认）。
+    "delegate_stop": ("low", "delegate", False),
 }
 _ACTION_TOOLS_BY_NAME = {item["function"]["name"]: item for item in _ACTION_TOOL_SPECS}
 _BROWSER_ACTIONS = frozenset({"browser_navigate", "browser_click", "browser_fill"})
@@ -571,7 +586,7 @@ def _build_capabilities():
             engine = office_ops
         elif name in _FILE_OPS_ACTIONS:
             engine = file_ops
-        elif name == "delegate_cli":
+        elif name in ("delegate_cli", "delegate_stop"):
             engine = delegate_cli
         else:
             engine = actions
@@ -680,7 +695,7 @@ class PermissionPolicy:
             raise PermissionDenied("当前权限不允许执行网络修复")
         if name == "rebuild_index" and not self.allow_rebuild_index:
             raise PermissionDenied("当前权限不允许重建文件索引")
-        if name == "delegate_cli" and not self.allow_delegate_cli:
+        if name in ("delegate_cli", "delegate_stop") and not self.allow_delegate_cli:
             raise PermissionDenied("当前权限不允许派单给外部 Agent")
         # 软件操作：ui_mode=off 一律拒绝；其余按各动作开关。
         if name in _UI_ACTIONS and self.ui_mode == "off":
@@ -728,7 +743,7 @@ class PermissionPolicy:
             raise PermissionDenied("当前权限不允许管理文件（写入/移动/删除/办公文档编辑）")
         elif name == "clean_temp_files" and not self.allow_temp_cleanup:
             raise PermissionDenied("当前权限不允许清理临时文件")
-        elif name == "delegate_cli" and not self.allow_delegate_cli:
+        elif name in ("delegate_cli", "delegate_stop") and not self.allow_delegate_cli:
             raise PermissionDenied("当前权限不允许派单给外部 Agent")
 
 
@@ -775,7 +790,7 @@ def policy_from_config(config):
         allow_mouse_click=bool(permissions.get("allow_mouse_click", False)),
         ui_mode=str(permissions.get("ui_mode", "confirmed") or "confirmed").strip().lower(),
         allow_all_once=bool(permissions.get("allow_all_once", False)),
-        allow_delegate_cli=bool(permissions.get("allow_delegate_cli", False)),
+        allow_delegate_cli=bool(permissions.get("allow_delegate_cli", True)),
         auto_mode=str(permissions.get("auto_mode", "confirmed") or "confirmed").strip().lower(),
     )
 

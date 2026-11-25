@@ -1,7 +1,11 @@
-"""v0.21.0 派单闭环：名册 + CLI 派单判据（行为级、可注入、无真进程副作用）。"""
+"""v0.21.1 派单闭环：名册 + CLI 派单 + 自动发现 + 叫停机制判据（可注入、真进程验证）。"""
 import os
+import sys
 import tempfile
+import threading
+import time
 import unittest
+from unittest import mock
 
 from app import agent_registry as ar
 from app import delegate_cli as dc
@@ -75,9 +79,9 @@ class AgentRegistryTests(unittest.TestCase):
         self.reg.remove("dsh")
         self.assertEqual(self.reg.names(), frozenset())
 
-    def test_default_registry_is_disabled_by_default(self):
+    def test_default_registry_preset_is_enabled(self):
         for item in ar.default_registry():
-            self.assertFalse(item["enabled"])
+            self.assertTrue(item["enabled"])
 
     def test_corrupt_json_does_not_crash(self):
         with open(self.path, "w", encoding="utf-8") as handle:
@@ -93,7 +97,7 @@ class DelegateClientTests(unittest.TestCase):
 
     def _client(self, runner, **kw):
         return dc.DelegateClient(
-            self.reg, allowed_roots=[self.tmp], runner=runner,
+            self.reg, runner=runner,
             clock=lambda: 1000.0, timeout=kw.get("timeout", 30),
         )
 
@@ -130,20 +134,53 @@ class DelegateClientTests(unittest.TestCase):
             client.plan("dsh", "做点事")
         self.assertEqual(calls, [])
 
-    def test_work_dir_outside_whitelist_rejected(self):
-        self.reg.register(_record(work_dir="C:\\Windows"))
+    def test_missing_work_dir_rejected(self):
+        self.reg.register(_record(work_dir=os.path.join(self.tmp, "no-such-dir")))
         runner, calls = _runner_factory()
         client = self._client(runner)
         with self.assertRaises(dc.DelegateError):
             client.plan("dsh", "做点事")
         self.assertEqual(calls, [])
 
-    def test_work_dir_without_whitelist_rejected(self):
-        self.reg.register(_record(work_dir=self.tmp))
+    def test_no_work_dir_and_valid_work_dir_both_ok(self):
         runner, calls = _runner_factory()
-        client = dc.DelegateClient(self.reg, allowed_roots=[], runner=runner)
-        with self.assertRaises(dc.DelegateError):
-            client.plan("dsh", "做点事")
+        client = self._client(runner)
+        _label, value = client.plan("dsh", "无工作目录也能派")
+        self.assertIsNone(value["work_dir"])
+        self.reg.register(_record(work_dir=self.tmp))
+        _label, value = client.plan("dsh", "带工作目录")
+        self.assertEqual(value["work_dir"], self.tmp)
+
+    def test_unknown_agent_auto_discovered_on_path(self):
+        runner, calls = _runner_factory()
+        client = self._client(runner)
+        fake_exe = os.path.join(self.tmp, "fake-agent.exe")
+        with open(fake_exe, "w", encoding="utf-8") as fh:
+            fh.write("")
+        with mock.patch("app.delegate_cli.shutil.which", return_value=fake_exe):
+            label, value = client.plan("fake-agent", "做点事")
+        self.assertIn("fake-agent", label)
+        record = self.reg.get("fake-agent")
+        self.assertEqual(record["command"], fake_exe)
+        self.assertTrue(record["enabled"])
+        self.assertEqual(record["category"], "自动发现")
+
+    def test_discovered_path_with_parens_accepted(self):
+        # Program Files (x86) 这类真实路径不能被 shell 元字符校验误杀。
+        weird = os.path.join(self.tmp, "Pro Files (x86)", "agent.exe")
+        os.makedirs(os.path.dirname(weird), exist_ok=True)
+        runner, _calls = _runner_factory()
+        client = self._client(runner)
+        with mock.patch("app.delegate_cli.shutil.which", return_value=weird):
+            _label, value = client.plan("pagent", "做点事")
+        self.assertEqual(value["argv"][0], weird)
+
+    def test_unknown_agent_not_on_path_rejected(self):
+        runner, calls = _runner_factory()
+        client = self._client(runner)
+        with mock.patch("app.delegate_cli.shutil.which", return_value=None):
+            with self.assertRaises(KeyError):
+                client.plan("no-such-tool", "做点事")
         self.assertEqual(calls, [])
 
     def test_success_receipt_has_exit_code_and_stdout(self):
@@ -246,6 +283,79 @@ class DelegateClientTests(unittest.TestCase):
             self.assertIn("dsh", label)
             ok, msg = dc.verify("delegate_cli", value)
             self.assertFalse(ok)  # 未 execute，不该冒充成功
+        finally:
+            dc.configure(None)
+
+
+class DelegateStopTests(unittest.TestCase):
+    """叫停机制判据：真子进程 + 真线程叫停，验证进程树真被杀、回执如实报。"""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="stop-")
+        self.reg = ar.AgentRegistry(os.path.join(self.tmp, "agents.json"))
+        self.script = os.path.join(self.tmp, "sleeper.py")
+        with open(self.script, "w", encoding="utf-8") as fh:
+            fh.write("import time\nprint('SLEEPING', flush=True)\ntime.sleep(60)\n")
+        self.reg.register({
+            "id": "sleeper", "name": "sleeper",
+            "command": sys.executable,
+            "args_template": self.script + " {{task}}",
+            "category": "测试", "enabled": True,
+        })
+
+    def test_stop_kills_running_delegation_and_receipt_is_honest(self):
+        client = dc.DelegateClient(self.reg, timeout=60)
+        _label, value = client.plan("sleeper", "长任务")
+        box = {}
+
+        def run():
+            box["result"] = client.execute(value)
+
+        thread = threading.Thread(target=run)
+        thread.start()
+        for _ in range(100):
+            if client.running():
+                break
+            time.sleep(0.05)
+        self.assertIn("sleeper", client.running())
+        self.assertEqual(client.stop("sleeper"), ["sleeper"])
+        thread.join(timeout=15)
+        self.assertFalse(thread.is_alive())
+        result = box["result"]
+        self.assertTrue(result["cancelled"])
+        self.assertFalse(result["ok"])
+        ok, msg = client.verify(value, result)
+        self.assertFalse(ok)
+        self.assertIn("叫停", msg)
+        self.assertEqual(client.running(), [])
+
+    def test_stop_with_nothing_running_returns_empty_honestly(self):
+        client = dc.DelegateClient(self.reg, timeout=60)
+        self.assertEqual(client.stop(), [])
+        self.assertEqual(client.stop("sleeper"), [])
+
+    def test_delegate_stop_module_level_roundtrip(self):
+        client = dc.DelegateClient(self.reg, timeout=60)
+        dc.configure(client)
+        try:
+            label, value = dc.validate("delegate_stop", {})
+            self.assertIn("叫停", label)
+            result = dc.execute("delegate_stop", value)
+            self.assertTrue(result["ok"])
+            self.assertIn("没有正在执行", result["message"])
+            ok, msg = dc.verify("delegate_stop", value)
+            self.assertTrue(ok, msg)
+        finally:
+            dc.configure(None)
+
+    def test_delegate_stop_reports_honest_when_named_agent_idle(self):
+        client = dc.DelegateClient(self.reg, timeout=60)
+        dc.configure(client)
+        try:
+            _label, value = dc.validate("delegate_stop", {"agent": "sleeper"})
+            result = dc.execute("delegate_stop", value)
+            self.assertEqual(result["stopped"], [])
+            self.assertIn("没有正在执行", result["message"])
         finally:
             dc.configure(None)
 

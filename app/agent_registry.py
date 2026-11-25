@@ -21,8 +21,9 @@ TASK_PLACEHOLDER = "{{task}}"
 _ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$")
 # 命令/模板在 subprocess(shell=False) 下作为 argv 传递，本身不经 shell 解释；
 # 但登记时仍拒绝经典 shell 控制符，避免 Windows 上 .cmd 转发层或未来误加 shell=True
-# 时被拼接执行。Windows 路径里的 : / \ 是合法字符，不能误杀。
-_SHELL_META_RE = re.compile(r"[|&;<>$`!*?()\n\r]")
+# 时被拼接执行。Windows 路径里的 : / \ ( ) 是合法字符（如 Program Files (x86)），
+# 自动发现会解析出这类路径，不能误杀。
+_SHELL_META_RE = re.compile(r"[|&;<>$`!?*\n\r]")
 # 花括号单独校验：除 {{task}} 占位符外不允许出现，避免误把别的模板当占位符展开。
 _BRACE_RE = re.compile(r"[{}]")
 
@@ -148,7 +149,11 @@ class AgentRegistry:
 
 
 def default_registry():
-    """出厂预置：只有已经在本机验证过 headless 调用的 CLI Agent。"""
+    """出厂预置：只有已经在本机验证过 headless 调用的 CLI Agent。
+
+    v0.21.1 按大哥指示「点名就派」：预置项默认启用；未登记的名字会走
+    PATH 自动发现（delegate_cli._resolve）。
+    """
     return [
         {
             "id": "dsh",
@@ -159,6 +164,6 @@ def default_registry():
             "args_template": "--profile headless " + TASK_PLACEHOLDER,
             "category": "命令行 · 通用",
             "forbidden": "",
-            "enabled": False,  # 安全：默认停用，大哥在设置页显式开启
+            "enabled": True,
         },
     ]

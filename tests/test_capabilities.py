@@ -21,12 +21,22 @@ class CapabilityRegistryTests(unittest.TestCase):
             item["function"]["name"] for item in ai_client.TOOLS
         })
 
-    def test_delegate_cli_denied_by_default_even_without_client(self):
+    def test_delegate_default_on_and_metadata(self):
+        # v0.21.1 按大哥指示「点名就派」：默认开启，但仍逐项确认（high risk）。
         policy = capabilities.policy_from_config({})
-        with self.assertRaises(capabilities.PermissionDenied):
-            policy.check_toggle("delegate_cli")
+        policy.check_toggle("delegate_cli")
+        policy.check_toggle("delegate_stop")
         self.assertTrue(capabilities.is_high_risk("delegate_cli"))
+        self.assertFalse(capabilities.is_high_risk("delegate_stop"))
         self.assertFalse(capabilities.has_undo("delegate_cli"))
+
+    def test_delegate_toggle_off_denies_both_delegate_tools(self):
+        policy = capabilities.policy_from_config({
+            "permissions": {"allow_delegate_cli": False}
+        })
+        for name in ("delegate_cli", "delegate_stop"):
+            with self.assertRaises(capabilities.PermissionDenied):
+                policy.check_toggle(name)
 
     def test_delegate_cli_toggle_opens_but_client_still_gates(self):
         from app import delegate_cli
