@@ -1,0 +1,381 @@
+"""只读电脑维护体检与维护动作的定向验收指引。
+
+体检把分散的系统采样整理成「证据 + 启发式建议 + 下一步只读工具」，
+不执行修复、不武装临时文件清理清单、不测试因特网可达性，也不代替
+用户的确认。验收指引只告诉大脑下一步该读什么，不在代码里自动回读或重放。
+"""
+from __future__ import annotations
+
+import datetime
+from typing import Any, Callable, Dict, Iterable, Optional
+
+from . import environment
+
+
+MAINTENANCE_ACTIONS = frozenset({
+    "clean_temp_files", "end_process", "toggle_startup", "rebuild_index",
+    "network_repair", "open_settings",
+})
+
+
+def _finite_number(value: Any) -> Optional[float]:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    number = float(value)
+    if number != number or number in (float("inf"), float("-inf")):
+        return None
+    return number
+
+
+def _collect(name: str, collector: Callable[[], Any], errors: list[str]) -> Any:
+    """单项采集失败只降级该项，绝不把异常文本或堆栈带回工具结果。"""
+    try:
+        value = collector()
+    except Exception:
+        errors.append(name)
+        return None
+    if value is None:
+        errors.append(name)
+    return value
+
+
+def _normalize_disks(raw: Any) -> list[Dict[str, Any]]:
+    disks = []
+    for item in raw or []:
+        if not isinstance(item, (list, tuple)) or len(item) != 4:
+            continue
+        drive, used_percent, used_gb, total_gb = item
+        percent = _finite_number(used_percent)
+        used = _finite_number(used_gb)
+        total = _finite_number(total_gb)
+        if percent is None or used is None or total is None:
+            continue
+        disks.append({
+            "drive": str(drive),
+            "used_percent": int(round(percent)),
+            "used_gb": used,
+            "total_gb": total,
+            "free_gb": round(max(0.0, total - used), 1),
+        })
+    return disks
+
+
+def _normalize_network(raw: Any) -> Optional[Dict[str, Any]]:
+    if not isinstance(raw, dict):
+        return None
+    active = raw.get("active_nics")
+    if not isinstance(active, list):
+        active = []
+    return {
+        "active_nics": [str(item)[:120] for item in active[:5]],
+        "up_mb": _finite_number(raw.get("up_mb")),
+        "down_mb": _finite_number(raw.get("down_mb")),
+        "upload_kb_per_s": _finite_number(raw.get("upload_kb_per_s")),
+        "download_kb_per_s": _finite_number(raw.get("download_kb_per_s")),
+        "sample_seconds": _finite_number(raw.get("sample_seconds")),
+    }
+
+
+def _normalize_faults(raw: Any) -> Dict[str, Any]:
+    raw = raw if isinstance(raw, dict) else {}
+    events = raw.get("events") if isinstance(raw.get("events"), list) else []
+    count = max(len(events), int(raw.get("count") or 0))
+    at_least_limit = bool(raw.get("at_least_limit")) or count >= 15
+    unavailable = raw.get("logs_unavailable") if isinstance(raw.get("logs_unavailable"), list) else []
+    return {
+        "lookback_hours": 24,
+        "count": count,
+        "at_least_limit": at_least_limit,
+        "logs_unavailable": [
+            {"log": str(item.get("log") or "unknown")[:40],
+             "error_type": str(item.get("error_type") or "unknown")[:60]}
+            for item in unavailable if isinstance(item, dict)
+        ],
+    }
+
+
+def _normalize_top_processes(raw: Any) -> list[Dict[str, Any]]:
+    result = []
+    for item in raw or []:
+        if isinstance(item, (list, tuple)) and len(item) >= 2:
+            name, cpu = item[0], item[1]
+        elif isinstance(item, dict):
+            name, cpu = item.get("name"), item.get("cpu_percent")
+        else:
+            continue
+        percent = _finite_number(cpu)
+        if percent is None:
+            continue
+        result.append({"name": str(name or "unknown")[:120], "cpu_percent": percent})
+    return result[:5]
+
+
+def collect() -> tuple[Dict[str, Any], list[str]]:
+    """采集体检信号；返回 (signals, unavailable_sections)。"""
+    errors: list[str] = []
+    cpu_raw = _collect("cpu", lambda: environment.cpu_detail(interval=0.3), errors)
+    cpu = None
+    if isinstance(cpu_raw, (list, tuple)) and len(cpu_raw) >= 2:
+        percent = _finite_number(cpu_raw[0])
+        cores = _finite_number(cpu_raw[1])
+        if percent is not None:
+            cpu = {
+                "percent": int(round(percent)),
+                "logical_cores": int(cores) if cores is not None else None,
+                "sample_seconds": 0.3,
+            }
+    if cpu is None and "cpu" not in errors:
+        errors.append("cpu")
+
+    memory_raw = _collect("memory", environment.memory_usage, errors)
+    memory = None
+    if isinstance(memory_raw, dict):
+        percent = _finite_number(memory_raw.get("percent"))
+        if percent is not None:
+            memory = {
+                "percent": int(round(percent)),
+                "used_gb": _finite_number(memory_raw.get("used_gb")),
+                "total_gb": _finite_number(memory_raw.get("total_gb")),
+            }
+    if memory is None and "memory" not in errors:
+        errors.append("memory")
+
+    disks_raw = _collect("disks", environment.disk_info, errors)
+    disks = _normalize_disks(disks_raw)
+
+    process_count = _collect("processes", environment.process_count, errors)
+    top_raw = _collect("top_processes", lambda: environment.top_processes(5, interval=0.25), errors)
+    processes = {
+        "count": int(process_count) if isinstance(process_count, int) and not isinstance(process_count, bool) else None,
+        "top_cpu": _normalize_top_processes(top_raw),
+    }
+
+    startup = _collect("startup", environment.startup_count, errors)
+    network_raw = _collect("network", environment.network_status, errors)
+    network = _normalize_network(network_raw)
+    if network is None and "network" not in errors:
+        errors.append("network")
+
+    uptime = _collect("uptime", environment.uptime, errors)
+    faults_raw = _collect(
+        "recent_faults", lambda: environment.recent_fault_events(hours=24, limit=15), errors
+    )
+
+    return {
+        "cpu": cpu,
+        "memory": memory,
+        "disks": disks,
+        "processes": processes,
+        "startup_entry_count": int(startup) if isinstance(startup, int) and not isinstance(startup, bool) else None,
+        "network": network,
+        "recent_faults": _normalize_faults(faults_raw),
+        "uptime": str(uptime) if uptime else None,
+    }, sorted(set(errors))
+
+
+def _finding(code: str, severity: str, title: str, evidence: str,
+             next_step: str, next_tool: Optional[str] = None) -> Dict[str, Any]:
+    return {
+        "code": code,
+        "severity": severity,
+        "title": title,
+        "evidence": evidence,
+        "next_step": next_step,
+        "next_tool": next_tool,
+        "auto_fix": False,
+    }
+
+
+def evaluate(signals: Dict[str, Any], *, now: Optional[float] = None,
+             unavailable: Iterable[str] = ()) -> Dict[str, Any]:
+    """把体检信号变成确定性建议；阈值只是启发式，不是故障诊断。"""
+    del now  # 保留时间参数，便于调用方做可复现评估。
+    signals = dict(signals or {})
+    if isinstance(signals.get("recent_faults"), dict):
+        signals["recent_faults"] = _normalize_faults(signals.get("recent_faults"))
+    missing = sorted(set(str(item) for item in unavailable if item))
+    findings: list[Dict[str, Any]] = []
+
+    cpu = signals.get("cpu") if isinstance(signals.get("cpu"), dict) else {}
+    cpu_percent = _finite_number(cpu.get("percent"))
+    if cpu_percent is not None and cpu_percent >= 90:
+        findings.append(_finding(
+            "cpu_high", "warning", "CPU 瞬时占用偏高",
+            f"CPU 瞬时采样（0.3 秒窗口）为 {cpu_percent:.0f}%；单次偏高不等于持续故障。",
+            "先读取高占用进程，结合用户当前操作判断；没有用户明确要求不要结束进程。",
+            "get_top_processes",
+        ))
+
+    memory = signals.get("memory") if isinstance(signals.get("memory"), dict) else {}
+    memory_percent = _finite_number(memory.get("percent"))
+    if memory_percent is not None and memory_percent >= 90:
+        findings.append(_finding(
+            "memory_high", "warning", "内存占用偏高",
+            f"物理内存占用率为 {memory_percent:.0f}%。",
+            "读取高占用进程，先确认是否为用户正在使用的重要应用，再决定是否建议释放内存。",
+            "get_top_processes",
+        ))
+
+    risky_disks = []
+    for disk in signals.get("disks") or []:
+        if not isinstance(disk, dict):
+            continue
+        free = _finite_number(disk.get("free_gb"))
+        used = _finite_number(disk.get("used_percent"))
+        if free is None or used is None:
+            continue
+        critical = free < 10 or used >= 95
+        warning = free < 25 or used >= 90
+        if critical or warning:
+            risky_disks.append((disk, critical))
+    if risky_disks:
+        severity = "critical" if any(item[1] for item in risky_disks) else "warning"
+        evidence = "；".join(
+            f"{disk.get('drive') or '未知盘'} 已用 {disk.get('used_percent')}%，"
+            f"剩余 {disk.get('free_gb')} GB"
+            for disk, _critical in risky_disks
+        )
+        findings.append(_finding(
+            "disk_low", severity, "磁盘剩余空间偏低", evidence + "。",
+            "先扫描当前用户临时目录并报告数量/容量；只有用户明确同意后才清理，且不把移入回收站当成已释放空间。",
+            "scan_temp_cleanup",
+        ))
+
+    network = signals.get("network") if isinstance(signals.get("network"), dict) else {}
+    active_nics = network.get("active_nics") if isinstance(network.get("active_nics"), list) else []
+    if signals.get("network") is not None and not active_nics:
+        findings.append(_finding(
+            "network_down", "warning", "未检测到活动网卡",
+            "系统网络采样没有返回已连接网卡；这不等于已经完成因特网可达性测试。",
+            "先让用户确认网线或 Wi-Fi；用户明确要求修复时再选择刷新 DNS 或重新获取 IP。",
+            "network_repair",
+        ))
+
+    startup = _finite_number(signals.get("startup_entry_count"))
+    if startup is not None and startup >= 20:
+        findings.append(_finding(
+            "startup_many", "warning", "开机启动项较多",
+            f"检测到 {startup:.0f} 个常见来源的开机启动项；数量多不直接等于异常。",
+            "读取启动项清单，只建议用户复核明显不需要的项目，不要自动禁用。",
+            "get_startup_entries",
+        ))
+
+    processes = signals.get("processes") if isinstance(signals.get("processes"), dict) else {}
+    top_cpu = processes.get("top_cpu") if isinstance(processes.get("top_cpu"), list) else []
+    if top_cpu and isinstance(top_cpu[0], dict):
+        top = top_cpu[0]
+        top_percent = _finite_number(top.get("cpu_percent"))
+        if top_percent is not None and top_percent >= 80:
+            findings.append(_finding(
+                "process_cpu_high", "warning", "单个进程 CPU 采样较高",
+                f"{str(top.get('name') or '未知进程')} 的短时 CPU 采样为 {top_percent:.1f}%；多核下进程百分比可超过 100%。",
+                "先按名称读取真实 PID 并确认用户意图；没有用户明确要求不要结束进程。",
+                "get_top_processes",
+            ))
+
+    faults = signals.get("recent_faults") if isinstance(signals.get("recent_faults"), dict) else {}
+    fault_count = _finite_number(faults.get("count"))
+    if fault_count is not None and fault_count >= 1:
+        count_text = f"至少 {fault_count:.0f}" if faults.get("at_least_limit") or fault_count >= 15 else f"{fault_count:.0f}"
+        findings.append(_finding(
+            "recent_faults", "warning", "近 24 小时存在故障事件",
+            f"精简事件查询返回 {count_text} 条崩溃、无响应或意外关机相关记录；未读取事件全文。",
+            "读取精简故障事件，按应用名和时间向用户说明；不要凭事件存在就推断根因。",
+            "get_recent_fault_events",
+        ))
+
+    severity_order = {"critical": 0, "warning": 1, "info": 2}
+    findings.sort(key=lambda item: severity_order.get(item["severity"], 9))
+    core_available = any(signals.get(key) is not None for key in ("cpu", "memory")) or bool(signals.get("disks"))
+    critical_count = sum(item["severity"] == "critical" for item in findings)
+    if not core_available:
+        overall = "unknown"
+        summary = "核心系统指标采集不完整，无法判断当前整体状况。"
+    elif critical_count:
+        overall = "critical"
+        summary = f"发现 {len(findings)} 项需优先关注的问题（含 {critical_count} 项严重）；本次只读，没有执行修复。"
+    elif findings:
+        overall = "attention"
+        summary = f"发现 {len(findings)} 项建议关注的问题；本次只读，没有执行修复。"
+    else:
+        overall = "no_flagged_issues"
+        summary = "本次采样未触发维护建议阈值；这不代表电脑没有所有问题。"
+
+    return {
+        "overall": overall,
+        "summary": summary,
+        "findings": findings,
+        "signals": signals,
+        "read_only": True,
+        "auto_fix": False,
+        "coverage": {
+            "temp_cleanup": "not_scanned",
+            "file_index": "not_inspected",
+            "internet_reachability": "not_tested",
+            "recycle_bin": "not_inspected",
+            "unavailable_sections": missing,
+        },
+        "note": "只读体检，未执行修复、未清空回收站、未测试因特网可达性；阈值是启发式建议，不是故障诊断。",
+    }
+
+
+def checkup() -> Dict[str, Any]:
+    """执行一次只读体检；ok 只表示报告生成成功，不表示电脑健康。"""
+    signals, unavailable = collect()
+    report = evaluate(signals, unavailable=unavailable)
+    report.update({
+        "ok": True,
+        "tool": "maintenance_checkup",
+        "generated_at": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
+    })
+    return report
+
+
+def maintenance_acceptance_note(name: str, arguments: Any, status: str) -> str:
+    """返回动作后的定向复测指引；代码不自动执行这里的任何工具。"""
+    if name not in MAINTENANCE_ACTIONS:
+        return ""
+    arguments = arguments if isinstance(arguments, dict) else {}
+    if status == "completed":
+        prefix = "动作已执行且自动验证通过，仍按下面范围如实汇报。"
+    else:
+        prefix = "动作可能已执行，但结果未验证或验证未通过；不要声称修复成功，也不要自动重放。"
+
+    if name == "clean_temp_files":
+        detail = (
+            "用 scan_temp_cleanup 复扫并报告最新候选数量/容量；复扫出现的新文件不等于原清单清理失败。"
+            "文件移入回收站不等于磁盘空间立即增加，只有清空回收站后才真正释放空间。"
+        )
+    elif name == "end_process":
+        process_name = str(arguments.get("name") or "").strip()
+        detail = (
+            f"用 get_top_processes 传 name={process_name} 回读真实进程与 PID，确认原进程是否仍存在；"
+            "若同名新进程出现，可能是 PID 被复用，不要误判为原进程未退出。"
+        )
+    elif name == "toggle_startup":
+        detail = (
+            "用 get_startup_entries 回读，确认目标启动项是否已从清单消失；"
+            "需要恢复时只能走「撤销上次操作」，不能重新写入任意启动命令。"
+        )
+    elif name == "rebuild_index":
+        detail = (
+            "用 search_files 做一次用户实际关心的查询，核对结果和 index 元数据；"
+            "搜索会按需增量刷新索引，因此 index 时间戳本身不是唯一证据。"
+        )
+    elif name == "network_repair":
+        if arguments.get("action") == "flush_dns":
+            detail = (
+                "flush_dns 只有命令退出码，DNS 解析和因特网效果不可自动验证；"
+                "请用户重试原来的网络操作，仍失败就如实说「需人工确认」，不要声称网络已恢复。"
+            )
+        else:
+            detail = (
+                "renew_ip 只验证存在活动网卡，未验证因特网可达性；"
+                "请用户重试原来的网络操作，仍失败就如实说「需人工确认」。"
+            )
+    else:  # open_settings
+        detail = (
+            "用 observe_screen 核对实际打开的系统设置页面；"
+            "打开页面不代表已经修改任何系统选项，不要声称设置已改好。"
+        )
+    return prefix + detail

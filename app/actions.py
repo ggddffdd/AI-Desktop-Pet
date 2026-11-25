@@ -552,8 +552,9 @@ def _clean_temp_files(value):
         f"文件标识变化 {reasons['ino']}、"
         f"读取失败 {reasons['unreadable']}、移入回收站失败 {reasons['remove_failed']}"
     )
+    headline = "清理完成" if failed == 0 else "清理部分完成"
     return (
-        f"清理完成：{deleted} 个临时文件已移入回收站（可还原），"
+        f"{headline}：{deleted} 个临时文件已移入回收站（可还原），"
         f"约 {deleted_bytes / (1024 ** 2):.1f} MB（清空回收站后才真正释放空间）；"
         f"跳过 {failed} 个无法安全处理的文件（{detail}）。"
     )

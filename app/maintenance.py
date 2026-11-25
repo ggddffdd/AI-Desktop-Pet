@@ -314,7 +314,8 @@ def _revalidate_rebuild_index(value):
     return _validate_rebuild_index({})
 
 
-def _execute_rebuild_index(_value):
+def _execute_rebuild_index(value):
+    started_at = time.time()
     index = file_index.FileIndex()
     try:
         before = int(index.status().get("indexed_count") or 0)
@@ -322,18 +323,27 @@ def _execute_rebuild_index(_value):
         after = int(index.status().get("indexed_count") or 0)
     finally:
         index.close()
+    # 验证必须锚定到本次执行，不能把执行前刚好新鲜的索引误判为重建成功。
+    if isinstance(value, dict):
+        value["_rebuild_started_at"] = started_at
     return f"索引重建完成：{before} → {after} 个文件，之后的搜索会更快、更准。"
 
 
-def _verify_rebuild_index(_value):
+def _verify_rebuild_index(value):
     index = file_index.FileIndex()
     try:
         status = index.status()
     finally:
         index.close()
     last_scan = float(status.get("last_scan") or 0)
+    started_at = value.get("_rebuild_started_at") if isinstance(value, dict) else None
+    if isinstance(started_at, (int, float)) and not isinstance(started_at, bool):
+        if last_scan > 0 and last_scan >= float(started_at):
+            return True, "验证通过：索引时间戳已更新到本次重建开始之后。"
+        return False, "验证未通过：索引时间戳没有更新到本次重建开始之后。"
+    # 兼容直接调用 verify 的旧测试/内部诊断；真实执行路径始终带本次时间锚点。
     if last_scan > 0 and time.time() - last_scan < 300:
-        return True, "验证通过：索引时间戳已更新。"
+        return True, "验证通过：索引时间戳是最近的（未提供本次执行时间锚点）。"
     return False, "验证未通过：索引没有在刚才更新。"
 
 
@@ -375,9 +385,9 @@ def _verify_network_repair(value):
 
         status = environment.network_status()
         if status and status.get("active_nics"):
-            return True, "验证通过：检测到已连接网络的网卡。"
+            return True, "验证通过：检测到已连接网络的网卡；未验证因特网可达性。"
         return False, "验证未通过：没有检测到已连接网络的网卡，请检查网线或 Wi-Fi。"
-    return None, ""  # flushdns 没有可靠的可观测后置条件，以命令返回码为准
+    return None, "命令退出码为 0，但没有可靠的 DNS 后置观测；不能据此断言网络恢复。"
 
 
 # ---- Capability 引擎入口 -------------------------------------------------
