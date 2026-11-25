@@ -452,6 +452,7 @@ def main():
     voice_bar.transcript_ready.connect(on_voice_transcript)
     chat.reply_received.connect(voice_bar.speak_reply)
     chat.reply_failed.connect(voice_bar.on_chat_failed)
+    chat.progress_announce.connect(voice_bar.announce_progress)
     # 注意：语音紧急刹车的接线在 _interrupt_all 定义之后（L900 附近），
     # 这里提前引用会因 Python 局部变量绑定规则触发 UnboundLocalError。
 

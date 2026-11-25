@@ -193,6 +193,7 @@ class ChatPanel(QWidget):
     task_changed = Signal()
     session_reset = Signal()  # 新对话：会话信任计数随之清零
     emergency_interrupt = Signal()  # 语音紧急刹车：升级到主程序回滚
+    progress_announce = Signal(dict)  # 阶段 3：执行中进度交给语音 lane 播报
 
     def __init__(self, config):
         super().__init__()
@@ -996,6 +997,10 @@ class ChatPanel(QWidget):
         self.progress_bar.setValue(step)
         self.progress_bar.setFormat(f"{label}  ·  {step}/{total}")
         self.progress_bar.show()
+        # 阶段 3：语音会话中把进度送进播报 lane；内核自行节流，非语音会话忽略。
+        self.progress_announce.emit({
+            "step": step, "total": total, "label": label, "phase": phase,
+        })
         task_id = int(self.current_task_id or 0)
         if self.memory is not None and task_id > 0:
             try:

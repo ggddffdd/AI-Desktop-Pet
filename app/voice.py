@@ -8,6 +8,7 @@ import math
 import os
 from pathlib import Path
 import re
+import time
 import urllib.error
 import urllib.request
 import wave
@@ -19,7 +20,7 @@ from PySide6.QtMultimedia import (
 )
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QWidget
 
-from . import config as cfg, net, speaker
+from . import config as cfg, full_duplex, net, speaker
 
 ASR_URL = "https://api.deepseek.com/v1/tools/asr"
 TTS_URL = "https://api.deepseek.com/v1/tools/tts"
@@ -443,6 +444,19 @@ class VoiceBar(QWidget):
         self._kws_feedback_timer.setSingleShot(True)
         self._kws_feedback_timer.timeout.connect(self._restore_kws_idle_note)
 
+        # 阶段 3 全双工：播报期间麦克风保持开启，用户开口就打断播报。
+        self.turns = full_duplex.TurnTracker()
+        self.progress_announcer = full_duplex.ProgressAnnouncer()
+        self.barge_detector = full_duplex.BargeInDetector()
+        self.progress_voice_enabled = bool(
+            self.system_config.get("enable_progress_voice", True)
+        )
+        self._progress_mode = False
+        self._announce_audio_active = False
+        self._progress_started = 0.0
+        self._speak_turn = None
+        self._asr_turn = None
+
         self.setWindowTitle("小伴语音对话")
         self.setFixedSize(180, 42)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
@@ -573,6 +587,9 @@ class VoiceBar(QWidget):
     def _on_wake_detected(self):
         if not self.listening_mode or self._awaiting_wake_command:
             return
+        if self._progress_mode:
+            # 进度播报中喊“小伴小伴”同样闭嘴，别让播报盖住指令。
+            self._stop_announcement()
         self._kws_feedback_timer.stop()
         self._awaiting_wake_command = True
         self._wake_command_timer.start(8000)
@@ -583,6 +600,10 @@ class VoiceBar(QWidget):
     def _turn_off(self, message=None):
         self.listening_mode = False
         self.recording = False
+        self._progress_mode = False
+        self._announce_audio_active = False
+        self.barge_detector.reset()
+        self.turns.invalidate()   # 迟到回调（ASR/TTS）全部作废
         self._stop_kws_worker()
         self._wake_command_timer.stop()
         self._kws_feedback_timer.stop()
@@ -827,6 +848,11 @@ class VoiceBar(QWidget):
                 self._finish_enrollment()
             return
         if not self._awaiting_wake_command:
+            # 全双工：播报进行中保持采集，连续人声帧直接打断播报。
+            if self._progress_mode and self._announce_audio_active:
+                if self.barge_detector.feed(self._rms(frame), True):
+                    self._on_barge_in(frame)
+                    return
             if self._rms(frame) >= 300 and not self._kws_feedback_timer.isActive():
                 self.note.setText("听到声音 · 正在本机识别唤醒词")
                 self._kws_feedback_timer.start(1500)
@@ -975,6 +1001,7 @@ class VoiceBar(QWidget):
 
     def _send_to_asr(self, wav_bytes):
         self._retire_worker("asr_worker")  # 连续说话时先回收上一次的识别线程
+        self._asr_turn = self.turns.next()
         self.asr_worker = AsrWorker(
             wav_bytes, self.api_key, config=cfg.load(), parent=self
         )
@@ -1002,6 +1029,10 @@ class VoiceBar(QWidget):
     def _on_recognized(self, text):
         if not self.listening_mode:
             return
+        if not self.turns.is_current(self._asr_turn):
+            # 打断后迟到的旧识别结果：绝不能当新指令投给聊天层。
+            self.status_message.emit("已忽略打断前的旧语音识别结果")
+            return
         wake_prefix = re.match(
             r"^\s*(?:(?:嘿|喂)\s*)?(?:小伴|小胖|小班)[\s,，、]*(?:小伴|小胖|小班)(?:[\s,，、:：。.!！]*)",
             text,
@@ -1020,6 +1051,74 @@ class VoiceBar(QWidget):
             self._awaiting_wake_command = False
         self.note.setText("你：" + text[:72])
         self.transcript_ready.emit(text)
+
+    # ---------- 阶段 3：全双工进度播报与说话打断 ----------
+    def _stop_announcement(self, note=None):
+        """立刻闭嘴；不碰麦克风和采集状态（打断后还要继续听）。"""
+        if not self._progress_mode and not self._announce_audio_active:
+            return
+        self._progress_mode = False
+        self._announce_audio_active = False
+        self.barge_detector.reset()
+        self.player.stop()
+        self.player.setSource(QUrl())
+        self._clear_playback_buffer()
+        if note:
+            self.note.setText(note)
+
+    def _finish_announcement(self):
+        """一次播报自然结束，回到本地唤醒待机。"""
+        if not self._progress_mode:
+            return
+        self._progress_mode = False
+        self._announce_audio_active = False
+        self._progress_started = 0.0
+        self.barge_detector.reset()
+        if self.listening_mode:
+            self.note.setText("本地待命 · 喊“小伴小伴”")
+
+    def _on_barge_in(self, frame=None):
+        """用户开口：打断播报，并把这句话当作新指令进入识别。"""
+        self.turns.invalidate()   # 旧 ASR/TTS 回调一律作废
+        self._stop_announcement()
+        self._wake_command_timer.stop()
+        self._awaiting_wake_command = True
+        self._wake_command_timer.start(8000)
+        self._reset_vad()
+        if frame:
+            self._pre_roll.append(bytes(frame))
+        self.note.setText("已打断播报 · 请说需求（8 秒内）")
+        self.state_changed.emit("listening")
+
+    def announce_progress(self, payload):
+        """长任务执行中的语音进度播报；仅在语音会话内播，且随时可打断。"""
+        if not self.listening_mode or not self.progress_voice_enabled:
+            return False
+        if not isinstance(payload, dict):
+            return False
+        if self._progress_mode:
+            # 上一条还在播（或合成卡住）：不叠加播报；20 秒兜底强制收尾。
+            if time.monotonic() - self._progress_started < 20.0:
+                return False
+            self._finish_announcement()
+        text = self.progress_announcer.announce(
+            payload.get("step"), payload.get("total"),
+            payload.get("label"), payload.get("phase"),
+        )
+        if not text:
+            return False
+        self._progress_mode = True
+        self._announce_audio_active = False
+        self._progress_started = time.monotonic()
+        self._speech_callback = None
+        self._speak_turn = self.turns.next()
+        self._tts_fallback_text = text
+        self._tts_fallback_config = cfg.load()
+        if not self.recording:
+            self._start_capture()
+        self.note.setText("小伴：" + text[:40])
+        self._try_edge_tts()
+        return True
 
     def _restore_kws_idle_note(self):
         if self.listening_mode and not self._awaiting_wake_command and self.recording:
@@ -1045,6 +1144,11 @@ class VoiceBar(QWidget):
             if on_finished:
                 on_finished()
             return
+        # 回复播报是普通半双工：停采集、播完再听；进度播报才开全双工。
+        self._progress_mode = False
+        self._announce_audio_active = False
+        self.barge_detector.reset()
+        self._speak_turn = self.turns.next()
         spoken = self._clean_for_speech(answer)
         if not spoken:
             if on_finished:
@@ -1116,6 +1220,9 @@ class VoiceBar(QWidget):
     def _play_reply(self, audio):
         if not self.listening_mode:
             return
+        if not self.turns.is_current(self._speak_turn):
+            # 合成耗时几秒，期间可能已被打断/被新播报取代：旧音频不许出声。
+            return
         try:
             self.playback_buffer = QBuffer(self)
             self.playback_buffer.setData(QByteArray(audio))
@@ -1123,7 +1230,9 @@ class VoiceBar(QWidget):
                 raise RuntimeError("无法读取语音回复音频")
             self.player.setSourceDevice(self.playback_buffer, QUrl("reply.wav"))
             self.player.play()
-            self.note.setText("小伴在回答你…")
+            if self._progress_mode:
+                self._announce_audio_active = True
+            self.note.setText("小伴在回答你…" if not self._progress_mode else "小伴在播报进度…")
         except Exception as exc:
             self._on_tts_failed(str(exc))
 
@@ -1131,6 +1240,8 @@ class VoiceBar(QWidget):
         if status == QMediaPlayer.MediaStatus.EndOfMedia:
             self.player.setSource(QUrl())
             self._clear_playback_buffer()
+            if self._progress_mode:
+                self._finish_announcement()
             if self.listening_mode:
                 callback = self._speech_callback
                 self._speech_callback = None
@@ -1145,6 +1256,8 @@ class VoiceBar(QWidget):
             self._on_tts_failed(error_string or "音频播放失败")
 
     def _on_tts_failed(self, message):
+        if self._progress_mode:
+            self._finish_announcement()
         self.player.stop()
         self.player.setSource(QUrl())
         self.note.setText(message)
