@@ -1,11 +1,14 @@
 """操作任意软件内部的能力引擎（Phase 3 · 短板①）。
 
-五个能力，按稳定/风险分三层开放：
-- send_hotkey   L1 向"已绑定并确认的目标窗口"发送一个快捷键组合
-- read_ui_tree  L1 只读：列出目标窗口的控件（type/name/autoid/矩形）
-- ui_click      L2 点击一个已定位的控件
-- ui_fill       L2 向一个输入框写值（密码/验证码/支付控件一律拒绝）
-- mouse_click   L3 坐标点击兜底（默认关闭，仅试验档）
+能力按稳定/风险分三层开放：
+- send_hotkey       L1 向"已绑定并确认的目标窗口"发送一个快捷键组合
+- read_ui_tree      L1 只读：列出目标窗口的控件（type/name/autoid/矩形）
+- diagnose_uia      L1 只读：诊断控件树可用性，UIA 残缺时给出四条用户退路
+- ui_read_control   L1 只读：读取一个已定位控件的文字（树/表格项也能读）
+- ui_click          L2 点击一个已定位的控件（按钮类）
+- ui_fill           L2 向一个输入框写值（密码/验证码/支付控件一律拒绝）
+- ui_select         L2 选择菜单项/树节点/表格行等，按控件类型白名单放行
+- mouse_click       L3 坐标点击兜底（默认关闭，仅试验档）
 
 所有动作注册进 CapabilityRegistry，复用同一套 validate / revalidate /
 execute / verify 链路；确认、复核、审计、截图留证都由主程序统一处理。
@@ -19,8 +22,11 @@ execute / verify 链路；确认、复核、审计、截图留证都由主程序
    （由主程序 is_high_risk 驱动，这里在 validate 结果里打标记）。
 4. 敏感输入拒绝：UIA IsPassword / 密码框 / 验证码 / 支付控件一律不填，
    并对控件名做关键词二次拦截（对齐 browser_fill 的两段式拒绝）。
-5. UIA 树不完整（Electron/Chromium）时只报错，不静默降级到坐标乱点。
+5. UIA 树不完整（Electron/Chromium）时只报错，不静默降级到坐标乱点；
+   diagnose_uia 会给出可执行的四条用户退路（辅助功能/快捷键/手动/试验档坐标）。
 6. 动作后截图留证：内存 data URL（不落盘、不进模型请求），出事可回看。
+7. L2 逐类放量：每类动作有自己的控件类型白名单，定位漂移或类型变化即拒绝；
+   选择类只碰菜单/树/表格/列表项，填写类只碰 Edit/Document/ComboBox。
 
 红区（不注册能力）：系统外壳/对话框/权限提示窗口、任务管理器、
 注册表编辑器、命令行控制台、小伴自身窗口 —— 一律拒绝操作。
@@ -56,7 +62,7 @@ try:
 except ImportError:  # pragma: no cover
     psutil = None
 
-from . import environment
+from . import environment, uia_guidance
 
 # ---- 危险动作黑名单 ------------------------------------------------------
 
@@ -112,12 +118,14 @@ _RED_ZONE_PROCESSES = frozenset({
 })
 
 # 控件树遍历上限，防止大应用（Excel/IDE）卡死。
+# _MAX_DEPTH 已停用（pywinauto 的 depth 过滤会漏深层控件并在部分元素上抛错），
+# 保留常量只为历史配置/测试引用，不再传给 descendants()。
 _MAX_CONTROLS = 300
 _MAX_DEPTH = 10
 
 _HOTKEY_ACTIONS = {"send_hotkey"}
 _READ_ACTIONS = {"read_ui_tree"}
-_UI_MUTATING = {"ui_click", "ui_fill", "mouse_click"}
+_UI_MUTATING = {"ui_click", "ui_fill", "ui_select", "mouse_click"}
 
 
 # ---- 快捷键规范化 --------------------------------------------------------
@@ -253,9 +261,10 @@ def _check_fingerprint(value):
 
 # ---- UIA 控件树 ----------------------------------------------------------
 
-def _uia_window(hwnd):
+def _uia_window(hwnd, stage="read", process=None):
     """拿目标窗口的 UIA wrapper；失败抛错，绝不降级到坐标。
 
+    错误里附带结构化用户退路（uia_guidance），让"不支持"变成"下一步怎么办"。
     调用方须在 ``with _uia_context()`` 内使用本函数及其返回的控件对象。
     """
     from pywinauto import Desktop
@@ -268,11 +277,9 @@ def _uia_window(hwnd):
         except Exception as exc:
             last_error = exc
             time.sleep(0.1)
-    raise RuntimeError(
-        "目标应用未提供可用的 UI Automation 接口"
-        "（常见于新版微信/VS Code 等 Electron 软件），未执行任何点击，"
-        "请手动操作或改用其它方式"
-    ) from last_error
+    raise RuntimeError(uia_guidance.unavailable_message(
+        stage, process=process, detail=last_error,
+    )) from last_error
 
 
 def _serialize_control(control, index):
@@ -297,22 +304,64 @@ def _serialize_control(control, index):
     }
 
 
-def _find_control(hwnd, locator):
+def _descendants(window, hwnd, stage="read", process=None):
+    """读控件树；不可用时抛带退路提示的错，绝不降级到坐标。
+
+    不用 pywinauto 的 ``depth=`` 参数：它在部分 UIA 元素上会抛
+    ``'NoneType' object has no attribute 'has_depth'``，还会把深层控件过滤掉
+    （真机资源管理器只剩 7 个顶层控件）。descendants() 本身就是全量遍历，
+    深度参数不省时间；这里改为全量取回后由调用方按 _MAX_CONTROLS 截断。
+    """
+    try:
+        return window.descendants()[:_MAX_CONTROLS * 4]
+    except Exception as exc:
+        raise RuntimeError(uia_guidance.unavailable_message(
+            stage, process=process, detail=f"控件树无法读取：{exc}",
+            empty_tree=True,
+        )) from exc
+
+
+def _find_control(hwnd, locator, expected_action=None, process=None):
     """按 auto_id / name / index 定位一个控件，返回 (wrapper, 摘要)。
 
-    Electron/UIA 树不可用时抛错，不返回坐标兜底。
+    expected_action 给出时按类型白名单校验；locator.control_type 给出时，
+    期望类型与实际类型都要对上，定位漂移即拒绝。
+    Electron/UIA 树不可用抛错，不返回坐标兜底。
     """
-    window = _uia_window(hwnd)
-    controls = []
-    try:
-        controls = window.descendants(depth=_MAX_DEPTH)
-    except Exception as exc:
-        raise RuntimeError(
-            "目标窗口的 UI 控件树无法读取（可能是 Electron/Chromium 应用），"
-            "未执行任何点击，请手动操作"
-        ) from exc
+    stage = expected_action or "read"
+    window = _uia_window(hwnd, stage=stage, process=process)
+    controls = _descendants(window, hwnd, stage=stage, process=process)
     if not controls:
-        raise RuntimeError("目标窗口没有可读的 UI 控件，未执行任何操作")
+        raise RuntimeError(uia_guidance.unavailable_message(
+            stage, process=process, detail="窗口没有可读控件", empty_tree=True,
+        ))
+
+    requested_raw = (locator or {}).get("control_type")
+    requested = uia_guidance.normalize_type(requested_raw)
+    if requested_raw and not requested:
+        raise ValueError("控件类型无效，请先用 diagnose_uia 或 read_ui_tree 读取真实类型")
+    if requested and expected_action and not uia_guidance.type_allowed(expected_action, requested):
+        raise ValueError(
+            f"控件类型 {requested} 不允许用于 {expected_action}，拒绝执行"
+        )
+
+    def _checked(control, index):
+        summary = _serialize_control(control, index)
+        actual = uia_guidance.normalize_type(summary.get("type"))
+        if requested and actual != requested:
+            raise ValueError(
+                f"目标控件类型已变化（期望 {requested}，实际 {actual or '未知'}），"
+                "请重新读取控件树确认"
+            )
+        # ui_select 是新放量能力：即使模型没写 control_type，也要挡住按钮/输入框。
+        if expected_action == "ui_select" and not uia_guidance.type_allowed(
+            expected_action, summary.get("type")
+        ):
+            raise ValueError(
+                f"目标控件类型 {summary.get('type') or '未知'} 不属于可选择项"
+                "（菜单/树/表格/列表），拒绝执行"
+            )
+        return control, summary
 
     key = str(locator.get("auto_id") or "").strip()
     name = str(locator.get("name") or "").strip()
@@ -321,7 +370,9 @@ def _find_control(hwnd, locator):
         for control in controls:
             try:
                 if str(control.element_info.automation_id or "").strip() == key:
-                    return control, _serialize_control(control, -1)
+                    return _checked(control, -1)
+            except ValueError:
+                raise
             except Exception:
                 continue
         raise ValueError(f"找不到 auto_id 为 {key!r} 的控件，未执行任何操作")
@@ -329,14 +380,43 @@ def _find_control(hwnd, locator):
         for control in controls:
             try:
                 if str(control.element_info.name or "").strip() == name:
-                    return control, _serialize_control(control, -1)
+                    return _checked(control, -1)
+            except ValueError:
+                raise
             except Exception:
                 continue
         raise ValueError(f"找不到名称为 {name!r} 的控件，未执行任何操作")
     if isinstance(index, int) and 0 <= index < len(controls):
-        control = controls[index]
-        return control, _serialize_control(control, index)
+        return _checked(controls[index], index)
     raise ValueError("控件定位需要 auto_id、name 或有效 index 之一")
+
+
+def _value_pattern(control):
+    """兼容 pywinauto 两代接口：iface_value 可能是属性，也可能是方法。"""
+    raw = getattr(control, "iface_value", None)
+    if raw is None:
+        return None
+    try:
+        return raw() if callable(raw) else raw
+    except Exception:
+        return None
+
+
+def _read_control_text(control):
+    """读控件当前文字：Edit/地址栏的 name 常是标签，真实值在 ValuePattern。"""
+    text = ""
+    pattern = _value_pattern(control)
+    if pattern is not None:
+        try:
+            text = str(getattr(pattern, "CurrentValue", "") or "")
+        except Exception:
+            pass
+    if not text:
+        try:
+            text = str(control.element_info.name or "")
+        except Exception:
+            pass
+    return text
 
 
 def _is_password_control(control):
@@ -421,6 +501,35 @@ def _validate_read_ui_tree(arguments):
     )
 
 
+def _validate_diagnose_uia(arguments):
+    """诊断只读，复用 read_ui_tree 的窗口定位与指纹逻辑。"""
+    label, value = _validate_read_ui_tree(arguments)
+    return (label.replace("读取", "诊断") + "的 UIA 可用性（只读）", value)
+
+
+def _validate_ui_read_control(arguments):
+    args = arguments or {}
+    locator = args.get("locator")
+    if not isinstance(locator, dict) or not any(
+        str(locator.get(k) or "").strip() for k in ("auto_id", "name")
+    ) and not isinstance(locator.get("index"), int):
+        raise ValueError("ui_read_control 需要 locator（auto_id / name / index）")
+    if _looks_sensitive(str(locator.get("name") or "")):
+        raise ValueError("拒绝读取密码/验证码/支付类输入框")
+    control_type = str(locator.get("control_type") or "").strip()
+    if control_type and not uia_guidance.type_allowed("ui_read_control", control_type):
+        raise ValueError(f"控件类型 {control_type} 不允许用于只读控件读取")
+    title = str(args.get("title") or "").strip()
+    hwnd = _find_window_by_title(title)
+    if not hwnd:
+        raise ValueError("找不到标题匹配的窗口")
+    fp = _window_fingerprint(hwnd)
+    return (
+        f"读取窗口【{fp['title']}】的控件文字（只读）",
+        {"locator": locator, **fp},
+    )
+
+
 def _validate_ui_click(arguments):
     args = arguments or {}
     locator = args.get("locator")
@@ -428,6 +537,9 @@ def _validate_ui_click(arguments):
         str(locator.get(k) or "").strip() for k in ("auto_id", "name")
     ) and not isinstance(locator.get("index"), int):
         raise ValueError("ui_click 需要 locator（auto_id / name / index）")
+    control_type = str(locator.get("control_type") or "").strip()
+    if control_type and not uia_guidance.type_allowed("ui_click", control_type):
+        raise ValueError(f"控件类型 {control_type} 不允许用于按钮点击")
     title = str(args.get("title") or "").strip()
     hwnd = _find_window_by_title(title)
     if not hwnd:
@@ -437,6 +549,34 @@ def _validate_ui_click(arguments):
     suffix = "（含删除/发送/支付等危险词，将强制单独确认）" if danger else ""
     return (
         f"点击窗口【{fp['title']}】的控件 {locator} {suffix}".strip(),
+        {"locator": locator, "dangerous": danger, **fp},
+    )
+
+
+def _validate_ui_select(arguments):
+    args = arguments or {}
+    locator = args.get("locator")
+    if not isinstance(locator, dict) or not any(
+        str(locator.get(k) or "").strip() for k in ("auto_id", "name")
+    ) and not isinstance(locator.get("index"), int):
+        raise ValueError("ui_select 需要 locator（auto_id / name / index）")
+    control_type = str(locator.get("control_type") or "").strip()
+    if control_type and not uia_guidance.type_allowed("ui_select", control_type):
+        raise ValueError(
+            f"控件类型 {control_type} 不允许用于 ui_select"
+            "（仅菜单项/树节点/表格行/列表项/选项卡等选择型控件）"
+        )
+    if _looks_sensitive(str(locator.get("name") or "")):
+        raise ValueError("拒绝选择密码/验证码/支付类控件")
+    title = str(args.get("title") or "").strip()
+    hwnd = _find_window_by_title(title)
+    if not hwnd:
+        raise ValueError("找不到标题匹配的窗口")
+    fp = _window_fingerprint(hwnd)
+    danger = _looks_dangerous(str(locator.get("name") or ""))
+    suffix = "（含删除/发送/支付等危险词，将强制单独确认）" if danger else ""
+    return (
+        f"在窗口【{fp['title']}】选择 {locator} {suffix}".strip(),
         {"locator": locator, "dangerous": danger, **fp},
     )
 
@@ -451,6 +591,9 @@ def _validate_ui_fill(arguments):
     locator = args.get("locator")
     if not isinstance(locator, dict):
         raise ValueError("ui_fill 需要 locator（auto_id / name / index）")
+    control_type = str(locator.get("control_type") or "").strip()
+    if control_type and not uia_guidance.type_allowed("ui_fill", control_type):
+        raise ValueError(f"控件类型 {control_type} 不允许用于填写（仅 Edit/Document/ComboBox）")
     name_hint = str(locator.get("name") or "")
     if _looks_sensitive(name_hint):
         raise ValueError("拒绝填写密码/验证码/支付类输入框")
@@ -488,7 +631,10 @@ def _validate_mouse_click(arguments):
 _VALIDATORS = {
     "send_hotkey": _validate_send_hotkey,
     "read_ui_tree": _validate_read_ui_tree,
+    "diagnose_uia": _validate_diagnose_uia,
+    "ui_read_control": _validate_ui_read_control,
     "ui_click": _validate_ui_click,
+    "ui_select": _validate_ui_select,
     "ui_fill": _validate_ui_fill,
     "mouse_click": _validate_mouse_click,
 }
@@ -499,6 +645,32 @@ _VALIDATORS = {
 def _revalidate_window(value):
     fp = _check_fingerprint(value)
     return ("", {**value, **fp})
+
+
+def _revalidate_control(value, action):
+    """控件动作复核：窗口指纹 + 控件类型白名单都不能松。"""
+    label, current = _revalidate_window(value)
+    locator = current.get("locator") if isinstance(current, dict) else None
+    control_type = str((locator or {}).get("control_type") or "").strip()
+    if control_type and not uia_guidance.type_allowed(action, control_type):
+        raise ValueError(f"确认数据中的控件类型 {control_type} 不允许用于 {action}")
+    return label, current
+
+
+def _revalidate_ui_click(value):
+    return _revalidate_control(value, "ui_click")
+
+
+def _revalidate_ui_select(value):
+    return _revalidate_control(value, "ui_select")
+
+
+def _revalidate_ui_fill(value):
+    return _revalidate_control(value, "ui_fill")
+
+
+def _revalidate_ui_read_control(value):
+    return _revalidate_control(value, "ui_read_control")
 
 
 def _revalidate_hotkey(value):
@@ -513,8 +685,11 @@ def _revalidate_hotkey(value):
 _REVALIDATORS = {
     "send_hotkey": _revalidate_hotkey,
     "read_ui_tree": _revalidate_window,
-    "ui_click": _revalidate_window,
-    "ui_fill": _revalidate_window,
+    "diagnose_uia": _revalidate_window,
+    "ui_read_control": _revalidate_ui_read_control,
+    "ui_click": _revalidate_ui_click,
+    "ui_select": _revalidate_ui_select,
+    "ui_fill": _revalidate_ui_fill,
     "mouse_click": _revalidate_window,
 }
 
@@ -540,14 +715,8 @@ def _execute_send_hotkey(value):
 def _execute_read_ui_tree(value):
     fp = _check_fingerprint(value)
     with _uia_context():
-        window = _uia_window(fp["hwnd"])
-        try:
-            controls = window.descendants(depth=_MAX_DEPTH)
-        except Exception as exc:
-            raise RuntimeError(
-                "目标窗口的 UI 控件树无法读取（可能是 Electron/Chromium 应用），"
-                "未做任何降级点击"
-            ) from exc
+        window = _uia_window(fp["hwnd"], process=fp.get("process"))
+        controls = _descendants(window, fp["hwnd"], "read", fp.get("process"))
         items = []
         for index, control in enumerate(controls[:_MAX_CONTROLS]):
             try:
@@ -567,10 +736,58 @@ def _execute_read_ui_tree(value):
     }
 
 
+def _execute_diagnose_uia(value):
+    """只读诊断：控件树是否可用、读到哪些类型、残缺时给用户什么退路。"""
+    fp = _check_fingerprint(value)
+    controls = []
+    error = None
+    truncated = False
+    with _uia_context():
+        try:
+            window = _uia_window(fp["hwnd"], process=fp.get("process"))
+            controls = _descendants(window, fp["hwnd"], "read", fp.get("process"))
+            truncated = len(controls) > _MAX_CONTROLS
+        except Exception as exc:
+            error = str(exc)[:300]
+    report = uia_guidance.diagnose(
+        fp.get("process"), len(controls),
+        [_serialize_control(c, i).get("type") for i, c in enumerate(controls[:_MAX_CONTROLS])],
+        truncated=truncated, error=error,
+    )
+    summary = f"UIA 诊断【{fp['title']}】：{report['reason']}"
+    if not report["available"]:
+        summary += "\n" + "\n".join(report["suggestions"])
+    return {"summary": summary, "window": fp, "diagnosis": report}
+
+
+def _execute_ui_read_control(value):
+    """只读一个控件的文字；密码/敏感框拒绝，读不到就如实说没读到。"""
+    fp = _check_fingerprint(value)
+    with _uia_context():
+        control, summary = _find_control(
+            fp["hwnd"], value.get("locator") or {}, "ui_read_control", fp.get("process")
+        )
+        if _is_password_control(control):
+            raise ValueError("拒绝读取密码/验证码/支付类输入框")
+        text = _read_control_text(control)
+    return {
+        "summary": (
+            f"读取到控件文本（{len(text)} 字）：{text[:300]}" if text
+            else "控件存在，但未读到可读文本（截图只作留证，不算验证）"
+        ),
+        "window": fp,
+        "control": summary,
+        "text": text[:20000],
+        "readable": bool(text),
+    }
+
+
 def _execute_ui_click(value):
     fp = _check_fingerprint(value)
     with _uia_context():
-        control, summary = _find_control(fp["hwnd"], value.get("locator") or {})
+        control, summary = _find_control(
+            fp["hwnd"], value.get("locator") or {}, "ui_click", fp.get("process")
+        )
         try:
             control.click_input()
         except Exception as exc:
@@ -583,10 +800,36 @@ def _execute_ui_click(value):
     }
 
 
+def _execute_ui_select(value):
+    """选择菜单项/树节点/表格行：执行时再核一次类型白名单，防定位漂移。"""
+    fp = _check_fingerprint(value)
+    with _uia_context():
+        control, summary = _find_control(
+            fp["hwnd"], value.get("locator") or {}, "ui_select", fp.get("process")
+        )
+        if _is_password_control(control):
+            raise ValueError("拒绝选择密码/验证码/支付类控件")
+        try:
+            control.click_input()
+        except Exception as exc:
+            raise RuntimeError(f"选择控件失败：{exc}") from exc
+    return {
+        "summary": (
+            f"已选择 {summary['type']} 控件 "
+            f"{summary['name'] or summary['auto_id'] or '#' + str(summary['index'])}"
+        ),
+        "window": fp,
+        "control": summary,
+        "evidence": _capture_evidence(fp["hwnd"]),
+    }
+
+
 def _execute_ui_fill(value):
     fp = _check_fingerprint(value)
     with _uia_context():
-        control, summary = _find_control(fp["hwnd"], value.get("locator") or {})
+        control, summary = _find_control(
+            fp["hwnd"], value.get("locator") or {}, "ui_fill", fp.get("process")
+        )
         # 执行时再做一次敏感控件检查：确认后目标可能变成密码框。
         if _is_password_control(control):
             raise ValueError("执行前复核发现目标是密码/敏感输入框，已拒绝填写")
@@ -599,7 +842,7 @@ def _execute_ui_fill(value):
         # UIA name 往往就是当前文本，读回失败不阻断动作，标记 unknown。
         readback = None
         try:
-            readback = str(control.element_info.name or "")
+            readback = _read_control_text(control)
         except Exception:
             readback = None
     if readback is not None:
@@ -629,17 +872,20 @@ def _uia_fill_text(control, text):
     ValuePattern.SetValue（不改变焦点、不留残余按键），失败再退回
     ``type_keys``（需要焦点，末尾补 NULL 字符触发刷新）。
     """
-    value_iface = getattr(control, "iface_value", None)
-    if callable(value_iface):
+    pattern = _value_pattern(control)
+    if pattern is not None:
         try:
-            pattern = value_iface()
-            if pattern is not None:
-                pattern.SetValue(text)
-                return
+            pattern.SetValue(text)
+            return
         except Exception:
             pass  # ValuePattern 不支持时退回键盘输入
     control.set_focus()
-    control.type_keys(text + "{VK_NULL}")
+    try:
+        control.type_keys(text + "{VK_NULL}")
+    except Exception:
+        # 新版 pywinauto 不再识别 VK_NULL（真机报 Unknown code: VK_NULL），
+        # 解析在输入前失败，退回纯文本输入不会重复写入。
+        control.type_keys(text)
 
 
 def _execute_mouse_click(value):
@@ -657,7 +903,10 @@ def _execute_mouse_click(value):
 _EXECUTORS = {
     "send_hotkey": _execute_send_hotkey,
     "read_ui_tree": _execute_read_ui_tree,
+    "diagnose_uia": _execute_diagnose_uia,
+    "ui_read_control": _execute_ui_read_control,
     "ui_click": _execute_ui_click,
+    "ui_select": _execute_ui_select,
     "ui_fill": _execute_ui_fill,
     "mouse_click": _execute_mouse_click,
 }
@@ -701,7 +950,10 @@ def _verify_ui_fill(value):
 _VERIFIERS = {
     "send_hotkey": _verify_hotkey,
     "read_ui_tree": _verify_window_still_there,
+    "diagnose_uia": _verify_window_still_there,
+    "ui_read_control": _verify_window_still_there,
     "ui_click": _verify_window_still_there,
+    "ui_select": _verify_window_still_there,
     "ui_fill": _verify_ui_fill,
     "mouse_click": _verify_window_still_there,
 }

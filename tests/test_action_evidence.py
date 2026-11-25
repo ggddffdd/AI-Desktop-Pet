@@ -28,7 +28,7 @@ def _fake_pywinauto(controls=()):
     """造假 pywinauto 模块：Desktop(backend).window(handle).wrapper_object()
     返回带固定 descendants 的窗口。"""
     fake_window = types.SimpleNamespace(
-        descendants=lambda depth: list(controls),
+        descendants=lambda *_args, **_kwargs: list(controls),
     )
     fake_desktop = types.SimpleNamespace(
         Desktop=lambda backend: types.SimpleNamespace(

@@ -592,10 +592,16 @@ class SettingsPanel(QDialog):
         form.addRow("操作档位：", self.ui_mode_combo)
         self.allow_read_ui_tree_check = QCheckBox("允许读取软件控件树（只读，默认开）")
         form.addRow("", self.allow_read_ui_tree_check)
+        self.allow_diagnose_uia_check = QCheckBox("允许诊断 UIA 可用性并给残缺提示（只读，默认开）")
+        form.addRow("", self.allow_diagnose_uia_check)
+        self.allow_ui_read_control_check = QCheckBox("允许读取单个控件文字，含树节点/表格行（只读，默认开）")
+        form.addRow("", self.allow_ui_read_control_check)
         self.allow_send_hotkey_check = QCheckBox("允许向已绑定窗口发送快捷键（仍需确认）")
         form.addRow("", self.allow_send_hotkey_check)
-        self.allow_ui_click_check = QCheckBox("允许点击软件控件（仍需确认）")
+        self.allow_ui_click_check = QCheckBox("允许点击按钮类控件（仍需确认）")
         form.addRow("", self.allow_ui_click_check)
+        self.allow_ui_select_check = QCheckBox("允许选择菜单/树节点/表格行（仍需确认）")
+        form.addRow("", self.allow_ui_select_check)
         self.allow_ui_fill_check = QCheckBox("允许填写软件输入框（密码/验证码一律拒绝）")
         form.addRow("", self.allow_ui_fill_check)
         self.allow_mouse_click_check = QCheckBox("允许坐标点击（试验档，最不稳，默认关）")
@@ -604,9 +610,11 @@ class SettingsPanel(QDialog):
             self._hint(
                 "写操作默认全关，需要时显式开启，且每次执行前仍单独确认。"
                 "所有操作都绑定具体窗口并逐项核对：窗口一变就拒绝重弹确认。"
+                "按钮点击 / 菜单树表格选择 / 输入填写各按控件类型放行，类型变了也拒绝；"
                 "Alt+F4、Win+R、Ctrl+Alt+Del、任务管理器等危险组合直接拒绝；"
-                "删除/发送/支付类按钮强制逐项确认；密码与验证码框永不填写。"
-                "坐标点击只在试验档开放，分辨率一变就可能点错，优先用控件定位。"
+                "删除/发送/支付类按钮强制逐项确认；密码与验证码框永不读取或填写。"
+                "Electron 等软件读不到控件树时会给出辅助功能/快捷键/手动/试验档坐标四条退路，"
+                "绝不静默坐标乱点；坐标点击只在试验档开放，分辨率一变就可能点错。"
             )
         )
 
@@ -930,11 +938,20 @@ class SettingsPanel(QDialog):
         self.allow_read_ui_tree_check.setChecked(
             bool(permissions.get("allow_read_ui_tree", True))
         )
+        self.allow_diagnose_uia_check.setChecked(
+            bool(permissions.get("allow_diagnose_uia", True))
+        )
+        self.allow_ui_read_control_check.setChecked(
+            bool(permissions.get("allow_ui_read_control", True))
+        )
         self.allow_send_hotkey_check.setChecked(
             bool(permissions.get("allow_send_hotkey", False))
         )
         self.allow_ui_click_check.setChecked(
             bool(permissions.get("allow_ui_click", False))
+        )
+        self.allow_ui_select_check.setChecked(
+            bool(permissions.get("allow_ui_select", False))
         )
         self.allow_ui_fill_check.setChecked(
             bool(permissions.get("allow_ui_fill", False))
@@ -1237,8 +1254,11 @@ class SettingsPanel(QDialog):
             "allow_rebuild_index": bool(self.allow_rebuild_index_check.isChecked()),
             "ui_mode": str(self.ui_mode_combo.currentData() or "confirmed"),
             "allow_read_ui_tree": bool(self.allow_read_ui_tree_check.isChecked()),
+            "allow_diagnose_uia": bool(self.allow_diagnose_uia_check.isChecked()),
+            "allow_ui_read_control": bool(self.allow_ui_read_control_check.isChecked()),
             "allow_send_hotkey": bool(self.allow_send_hotkey_check.isChecked()),
             "allow_ui_click": bool(self.allow_ui_click_check.isChecked()),
+            "allow_ui_select": bool(self.allow_ui_select_check.isChecked()),
             "allow_ui_fill": bool(self.allow_ui_fill_check.isChecked()),
             "allow_mouse_click": bool(self.allow_mouse_click_check.isChecked()),
             "allow_all_once": bool(self.allow_all_once_check.isChecked()),

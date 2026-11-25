@@ -250,11 +250,43 @@ _ACTION_TOOL_SPECS = [
         [],
     ),
     _tool(
+        "diagnose_uia",
+        "Read-only: diagnose whether Windows UI Automation can see inside a target app. "
+        "Returns control count, control-type breakdown and, when the tree is incomplete "
+        "(Electron/Chromium/custom-drawn apps), a concrete user-facing fallback path. "
+        "Never clicks or changes anything. Run this before ui_click/ui_select/ui_fill "
+        "when an app looks unusual.",
+        {"title": {"type": "string", "minLength": 1, "maxLength": 300}},
+        ["title"],
+    ),
+    _tool(
+        "ui_read_control",
+        "Read-only: read the visible text of ONE located control inside a bound window, "
+        "including tree nodes, table rows and list items. First call read_ui_tree to get "
+        "a real locator (auto_id, name or index). Password, verification-code and payment "
+        "controls are refused. Empty text is reported honestly, never treated as verified.",
+        {
+            "title": {"type": "string", "minLength": 1, "maxLength": 300},
+            "locator": {
+                "type": "object",
+                "properties": {
+                    "auto_id": {"type": "string"},
+                    "name": {"type": "string"},
+                    "index": {"type": "integer", "minimum": 0},
+                    "control_type": {"type": "string", "maxLength": 40},
+                },
+                "additionalProperties": False,
+            },
+        },
+        ["title", "locator"],
+    ),
+    _tool(
         "ui_click",
-        "Click ONE located control inside a bound target window. First call read_ui_tree "
-        "to obtain a real locator (auto_id, name or index). Controls whose name contains "
-        "dangerous words (delete/send/pay/uninstall) require separate confirmation even "
-        "inside an approved plan. System dialogs, task manager and command-line windows "
+        "Click ONE located control inside a bound target window. Only Button-type "
+        "controls are allowed. First call read_ui_tree to obtain a real locator "
+        "(auto_id, name or index). Controls whose name contains dangerous words "
+        "(delete/send/pay/uninstall) require separate confirmation even inside an "
+        "approved plan. System dialogs, task manager and command-line windows "
         "are refused. A screenshot of the target window is kept as audit evidence.",
         {
             "title": {"type": "string", "minLength": 1, "maxLength": 300},
@@ -264,6 +296,29 @@ _ACTION_TOOL_SPECS = [
                     "auto_id": {"type": "string"},
                     "name": {"type": "string"},
                     "index": {"type": "integer", "minimum": 0},
+                    "control_type": {"type": "string", "maxLength": 40},
+                },
+                "additionalProperties": False,
+            },
+        },
+        ["title", "locator"],
+    ),
+    _tool(
+        "ui_select",
+        "Select ONE menu item, tree node, table row, list item or tab inside a bound "
+        "target window. Only selection-type controls are allowed: buttons, edits and "
+        "unknown controls are refused, and a control-type change after confirmation "
+        "aborts the action. First call read_ui_tree (or diagnose_uia) for a real locator. "
+        "Dangerous labels still require separate confirmation; a screenshot is kept.",
+        {
+            "title": {"type": "string", "minLength": 1, "maxLength": 300},
+            "locator": {
+                "type": "object",
+                "properties": {
+                    "auto_id": {"type": "string"},
+                    "name": {"type": "string"},
+                    "index": {"type": "integer", "minimum": 0},
+                    "control_type": {"type": "string", "maxLength": 40},
                 },
                 "additionalProperties": False,
             },
@@ -272,7 +327,8 @@ _ACTION_TOOL_SPECS = [
     ),
     _tool(
         "ui_fill",
-        "Type a value into ONE input control inside a bound target window. Password, "
+        "Type a value into ONE input control inside a bound target window. Only "
+        "Edit/Document/ComboBox controls are allowed. Password, "
         "verification-code and payment controls are always refused (UIA IsPassword plus "
         "name checks). First call read_ui_tree for a real locator. The full target and "
         "value are shown in a separate confirmation. A screenshot is kept as evidence.",
@@ -284,6 +340,7 @@ _ACTION_TOOL_SPECS = [
                     "auto_id": {"type": "string"},
                     "name": {"type": "string"},
                     "index": {"type": "integer", "minimum": 0},
+                    "control_type": {"type": "string", "maxLength": 40},
                 },
                 "additionalProperties": False,
             },
@@ -444,7 +501,10 @@ _ACTION_META = {
     # 软件操作：读树只读且风险低；写操作与坐标点击为高风险。
     "send_hotkey": ("high", "input", False),
     "read_ui_tree": ("normal", "window", False),
+    "diagnose_uia": ("normal", "window", False),
+    "ui_read_control": ("normal", "window", False),
     "ui_click": ("high", "input", False),
+    "ui_select": ("high", "input", False),
     "ui_fill": ("high", "input", False),
     "mouse_click": ("high", "input", False),
     # v0.9.0 全套文件操作 + 办公能力：全部白名单根目录内、高风险、写入类可撤销。
@@ -464,7 +524,8 @@ _MAINTENANCE_ACTIONS = frozenset({
     "end_process", "toggle_startup", "rebuild_index", "network_repair",
 })
 _UI_ACTIONS = frozenset({
-    "send_hotkey", "read_ui_tree", "ui_click", "ui_fill", "mouse_click",
+    "send_hotkey", "read_ui_tree", "diagnose_uia", "ui_read_control",
+    "ui_click", "ui_select", "ui_fill", "mouse_click",
 })
 # v0.9.0 文件操作 + 办公文档引擎（app/file_ops.py + app/office_ops.py）。
 _FILE_OPS_ACTIONS = frozenset({
@@ -541,11 +602,14 @@ class PermissionPolicy:
     allow_toggle_startup: bool = False
     allow_network_repair: bool = False
     allow_rebuild_index: bool = True
-    # 软件操作：读控件树只读默认开；快捷键/点击/填表/坐标默认关，需显式开启。
+    # 软件操作：读控件树/诊断/读单个控件只读默认开；快捷键/选择/点击/填表/坐标默认关。
     # ui_mode: off=全关 / confirmed=逐项确认（默认）/ trial=低风险随计划批量。
     allow_send_hotkey: bool = False
     allow_read_ui_tree: bool = True
+    allow_diagnose_uia: bool = True
+    allow_ui_read_control: bool = True
     allow_ui_click: bool = False
+    allow_ui_select: bool = False
     allow_ui_fill: bool = False
     allow_mouse_click: bool = False
     ui_mode: str = "confirmed"
@@ -599,7 +663,10 @@ class PermissionPolicy:
         ui_switches = {
             "send_hotkey": self.allow_send_hotkey,
             "read_ui_tree": self.allow_read_ui_tree,
+            "diagnose_uia": self.allow_diagnose_uia,
+            "ui_read_control": self.allow_ui_read_control,
             "ui_click": self.allow_ui_click,
+            "ui_select": self.allow_ui_select,
             "ui_fill": self.allow_ui_fill,
             "mouse_click": self.allow_mouse_click,
         }
@@ -673,7 +740,10 @@ def policy_from_config(config):
         allow_rebuild_index=bool(permissions.get("allow_rebuild_index", True)),
         allow_send_hotkey=bool(permissions.get("allow_send_hotkey", False)),
         allow_read_ui_tree=bool(permissions.get("allow_read_ui_tree", True)),
+        allow_diagnose_uia=bool(permissions.get("allow_diagnose_uia", True)),
+        allow_ui_read_control=bool(permissions.get("allow_ui_read_control", True)),
         allow_ui_click=bool(permissions.get("allow_ui_click", False)),
+        allow_ui_select=bool(permissions.get("allow_ui_select", False)),
         allow_ui_fill=bool(permissions.get("allow_ui_fill", False)),
         allow_mouse_click=bool(permissions.get("allow_mouse_click", False)),
         ui_mode=str(permissions.get("ui_mode", "confirmed") or "confirmed").strip().lower(),

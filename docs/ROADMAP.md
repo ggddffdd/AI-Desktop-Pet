@@ -1,10 +1,10 @@
 ﻿# AI Desktop Pet 路线图
 
-更新：2026-11-25（v0.16.0 视角，按当前代码实地状态重写）
+更新：2026-11-25（v0.17.0 视角，按当前代码实地状态重写）
 
 原则：桌宠是入口和人格，深度集成才是核心；先做闭环，再扩能力；所有副作用仍需用户确认。计划批准只覆盖低风险步骤（或显式开启 all_once 后按批准范围），高风险步骤始终单独确认。
 
-## 版本演进总览（v0.2.0 → v0.16.0）
+## 版本演进总览（v0.2.0 → v0.17.0）
 
 | 版本 | 主题 | 核心内容 |
 |---|---|---|
@@ -22,9 +22,24 @@
 | v0.13.0 | 架构审查落地 | unknown 截图保留 + ActionResult 契约 + AgentRuntime |
 | v0.14.0 | 观察闭环（阶段 2） | ObservationService + ProviderAdapter + unknown 再观察 |
 | v0.15.0 | 全双工语音（阶段 3） | 执行中进度播报 + 说话打断 + turn_id 防串台 |
-| v0.16.0 | 评测缺口清零 | 开始菜单 UWP + 四项真入口复测（当前版本） |
+| v0.16.0 | 评测缺口清零 | 开始菜单 UWP + 四项真入口复测 |
+| v0.17.0 | L2 UIA 逐类放量 | 菜单/树/表格选择 + 只读控件读取 + UIA 残缺四条退路（当前版本） |
 
-## v0.16.0 — 评测剩余缺口清零（当前版本）
+## v0.17.0 — L2 UIA 逐类放量（当前版本）
+
+按控件类型放量，不做"一个 ui_click 打天下"：
+- 读：`read_ui_tree` 看全树；`diagnose_uia` 判可用性并给退路；`ui_read_control` 读单控件文字（树/表格项也能读），敏感框拒读。
+- 写：`ui_click` 只碰按钮；`ui_select` 只碰菜单/树/表格/列表/选项卡；`ui_fill` 只碰 Edit/Document/ComboBox。
+- 每类动作有自己的类型白名单，`locator.control_type` 确认前后都核对真实类型，
+  漂移即拒绝；UIA 残缺只给提示，不静默降级到坐标。
+- 权限：两项只读默认开，`ui_select` 默认关，均在"设置 → 权限"可切换。
+
+真机逐类 E2E（`tools/e2e_uia_tiers.py`）7/7 PASS：资源管理器真读 182 控件、
+真读树节点、真选菜单项；隔离 Edge 地址栏真写并读回；计算器真点按钮；
+Chromium 诊断给出四条建议。真机过程中修掉 3 个既有 bug（UIA 深度参数、
+VK_NULL、iface_value 属性形态），详见 CHANGELOG。
+
+## v0.16.0 — 评测剩余缺口清零
 
 按路线图第 1 项推进：`docs/EVALUATION.md` 从 36 PASS / 8 PARTIAL / 1 FAIL /
 5 BLOCKED 推到 **41 PASS / 7 PARTIAL / 0 FAIL / 2 BLOCKED**。
@@ -118,7 +133,7 @@
 ## 下一步（按优先级，实地缺口）
 
 1. ~~**评测剩余缺口清零**~~ **v0.16.0 已完成主项**（41 PASS / 0 FAIL）；仅剩 #10 低电量环境不可复现、#33 UI 入口未复现目标变化，以及 7 条 PARTIAL 待逐条提升。
-2. **L2 UIA 逐类放量**（v0.4 只打通了链路）：按控件类型逐类实测（按钮 → 输入框 → 菜单 → 树/表格），Electron/Chromium 类软件 UIA 树不完整时的用户提示路径。
+2. ~~**L2 UIA 逐类放量**~~ **v0.17.0 已完成**：按钮 / 输入框 / 菜单 / 树 / 表格逐类实测（真机 7/7），Electron/Chromium UIA 残缺有 `diagnose_uia` 四条退路提示。
 3. **L3 坐标点击 auto 档验证**：mouse_click 默认关闭，需在"试验档"下实测截图定位稳定性，再决定是否给默认档。
 4. **all_once 教学与 T3 批量 UI**：一次批准整条流水线已在引擎层可用（permissions.allow_all_once），但设置页没有引导文案；任务面板缺少批量执行的可视化进度区分。
 5. **后台任务队列**：每日提醒只是通知，不是任务队列；定时/后台执行仍缺独立调度器。
@@ -138,13 +153,14 @@ cd D:\AI-Desktop-Pet
 & "C:\Users\xyb\AppData\Local\Programs\Python\Python312\python.exe" -m unittest discover -s tests -v
 ```
 
-当前：767 项单元测试 + 3 套端到端/真入口冒烟（tools/e2e_smoke_v012.py 含 Runtime 断言；
-tools/e2e_smoke_v015.py 含全双工播报→打断→插话；tools/eval_gap_check.py 含五项评测缺口真入口）。涉及第三方库 API 的改动（sherpa-onnx/pywinauto 等）必须带真库测试，不能只靠 mock；接线类改动必须真启动验证。
+当前：792 项单元测试 + 4 套端到端/真入口冒烟（tools/e2e_smoke_v012.py 含 Runtime 断言；
+tools/e2e_smoke_v015.py 含全双工播报→打断→插话；tools/eval_gap_check.py 含五项评测缺口真入口；
+tools/e2e_uia_tiers.py 含 L2 逐类真机实测 7/7）。涉及第三方库 API 的改动（sherpa-onnx/pywinauto 等）必须带真库测试，不能只靠 mock；接线类改动必须真启动验证。
 
 ## 变异测试纪律（v0.12.0 起固化）
 
 - 每个新判据至少配一次变异验证：改坏源码 → 判据必须变红 → 脚本还原（**绝不用 git restore**，会回滚全部未提交改动）。
-  最新一轮：tools/mutation_check_v016.py（5 轮，含真入口判据；累计 22 轮）。
+  最新一轮：tools/mutation_check_v017.py（5 轮，含类型白名单/退路提示/漂移/敏感读取/ValuePattern；累计 27 轮）。
 - 变异点必须落在真执行链路上——mock 边界测不出真问题（v0.12.0 实测教训）。
 
 ## 性能预算（普通轻薄本）

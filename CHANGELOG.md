@@ -1,5 +1,37 @@
 # 更新日志
 
+## v0.17.0 — 2026-11-25 — 路线图第 2 项：L2 UIA 逐类放量
+
+按控件类型把 L2 从"按钮 + 输入框"扩到菜单/树/表格，并把 UIA 残缺从一句报错
+变成用户能照做的提示路径。
+
+### ① 三个新能力
+- `diagnose_uia`（只读，默认开）：报告控件数、类型分布、是否疑似 Electron，
+  残缺时给四条退路（应用内辅助功能 / 自带快捷键 / 截图手动点 / 试验档坐标）。
+- `ui_read_control`（只读，默认开）：读单个控件文字，覆盖树节点/表格行；
+  密码/验证码/支付控件拒绝读取；读不到如实说没读到，截图不算验证。
+- `ui_select`（写，默认关，需显式开启并逐项确认）：只选 MenuItem / TreeItem /
+  DataItem / ListItem / TabItem 等选择型控件；真实控件类型不符即拒绝。
+- `ui_click` / `ui_fill` / `ui_select` 的 locator 支持 `control_type`，
+  确认前后都核对真实类型，定位漂移即拒绝，绝不换类型硬试。
+
+### ② 真机逐类实测（tools/e2e_uia_tiers.py，7/7 PASS）
+- 资源管理器真读 182 控件（43 Edit / 38 ListItem / 26 Button / 19 TreeItem）；
+  真读树节点"桌面"、真选菜单项、隔离浏览器地址栏真写并读回一致。
+- 计算器真点按钮并留截图证据；Chromium 窗口真诊断出 electron=True 与四条建议。
+- 只用隔离进程与临时浏览器配置，用户浏览器、记事本文档和文件零改动。
+
+### ③ 真机暴露并修掉的既有 bug
+- `descendants(depth=10)` 在部分 UIA 元素上抛 `has_depth`，还把深层控件过滤掉
+  （资源管理器只剩 7 个顶层控件）：改为全量遍历后自行截断。
+- 当前 pywinauto 不识别 `{VK_NULL}`，填写直接失败：失败后退回纯文本输入。
+- `iface_value` 在新版是属性不是方法，旧 `callable()` 判断让 ValuePattern 全废：
+  加双形态兼容，读写都走 `CurrentValue` / `SetValue`；地址栏标签不再冒充文本值。
+
+### 验证
+- 792/792 全量绿（3 skip）；5 轮变异全红（选择白名单 / 退路提示 / 类型漂移 /
+  敏感读取 / ValuePattern 兼容），还原后全绿，累计 27 轮。
+
 ## v0.16.0 — 2026-11-25 — 评测剩余缺口清零：UWP 覆盖 + 四项真入口复测
 
 按路线图第 1 项推进，`docs/EVALUATION.md` 从 36 PASS / 8 PARTIAL / 1 FAIL /

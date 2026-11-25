@@ -106,7 +106,10 @@ DEFAULTS = {
         "ui_mode": "confirmed",
         "allow_send_hotkey": False,
         "allow_read_ui_tree": True,
+        "allow_diagnose_uia": True,
+        "allow_ui_read_control": True,
         "allow_ui_click": False,
+        "allow_ui_select": False,
         "allow_ui_fill": False,
         "allow_mouse_click": False,  # 坐标点击最不稳，默认关
         # 工作流编排（短板③）：一次批准整条流水线默认关（试验档）；执行前每步仍 revalidate。
