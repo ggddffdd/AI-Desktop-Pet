@@ -7,6 +7,7 @@ successful or in-flight action automatically.
 import time
 
 from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QDialog,
@@ -17,8 +18,11 @@ from PySide6.QtWidgets import (
     QPushButton,
     QTableWidget,
     QTableWidgetItem,
+    QTextBrowser,
     QVBoxLayout,
 )
+
+from . import batch_presentation
 
 STATUS_LABELS = {
     "running": "进行中",
@@ -47,6 +51,7 @@ class TaskPanel(QDialog):
         super().__init__(parent)
         self.chat = chat
         self._rows = []
+        self._batch_views = {}
         self._project_filter = None
         self.setWindowTitle("小伴 · 任务记录")
         self.setWindowFlags(
@@ -81,9 +86,9 @@ class TaskPanel(QDialog):
         subtitle.setStyleSheet("color: #777;")
         root.addWidget(subtitle)
 
-        self.table = QTableWidget(0, 6)
+        self.table = QTableWidget(0, 7)
         self.table.setHorizontalHeaderLabels(
-            ["时间", "状态", "目标", "计划 / 动作", "进度", "错误 / 说明"]
+            ["时间", "状态", "目标", "计划 / 动作", "执行方式", "进度", "错误 / 说明"]
         )
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
@@ -96,8 +101,19 @@ class TaskPanel(QDialog):
         header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
         header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(5, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(6, QHeaderView.ResizeMode.Stretch)
         root.addWidget(self.table, 1)
+
+        self.batch_detail = QTextBrowser()
+        self.batch_detail.setReadOnly(True)
+        self.batch_detail.setMaximumHeight(76)
+        self.batch_detail.setPlainText("选中一条任务可查看每步的确认方式。")
+        self.batch_detail.setStyleSheet(
+            "QTextBrowser{background:#FAFAFA;border:1px solid #E0E0E0;"
+            "border-radius:6px;padding:4px;color:#444;font-size:11px;}"
+        )
+        root.addWidget(self.batch_detail)
 
         footer = QHBoxLayout()
         self.status = QLabel("")
@@ -139,6 +155,7 @@ class TaskPanel(QDialog):
             return
 
         self._rows = rows
+        self._batch_views = {}
         self.table.setRowCount(len(rows))
         for row_index, item in enumerate(rows):
             stamp = float(item.get("created_at", 0) or 0)
@@ -174,11 +191,24 @@ class TaskPanel(QDialog):
                 if status == "running" and progress_label:
                     detail = f"{detail} · 当前：{progress_label}"
             error = str(item.get("error", ""))
+            task_id = int(item.get("id", 0) or 0)
+            try:
+                actions = store.task_actions(task_id) if task_id > 0 else []
+            except Exception:
+                actions = []
+            view = batch_presentation.batch_summary(
+                item.get("plan_json", ""), actions, status=status
+            )
+            self._batch_views[task_id] = view
+            color = batch_presentation.CHUNK_COLORS.get(
+                view["chunk"], batch_presentation.CHUNK_COLORS["none"]
+            )
             values = [
                 when,
                 STATUS_LABELS.get(status, status),
                 goal,
                 detail,
+                view["label"],
                 "",
                 error,
             ]
@@ -187,21 +217,28 @@ class TaskPanel(QDialog):
                 cell.setToolTip(value)
                 if column == 1:
                     cell.setForeground(STATUS_COLORS.get(status, Qt.GlobalColor.black))
+                elif column == 4:
+                    cell.setForeground(QColor(color))
                 self.table.setItem(row_index, column, cell)
             progress = QProgressBar()
             progress.setRange(0, max(1, progress_total))
             progress.setValue(progress_step if progress_total else 0)
             progress.setTextVisible(True)
             progress.setFormat(
-                f"{progress_step}/{progress_total}" if progress_total else "—"
+                view["progress_format"] if view["steps"]
+                else (f"{progress_step}/{progress_total}" if progress_total else "—")
+            )
+            progress.setToolTip(
+                "\n".join(view["detail_lines"]) if view["detail_lines"]
+                else "没有可展示的计划步骤"
             )
             progress.setMaximumHeight(16)
             progress.setStyleSheet(
                 "QProgressBar{border:1px solid #D5D5D5;border-radius:4px;background:#F4F4F4;"
                 "color:#444;font-size:10px;text-align:center;}"
-                "QProgressBar::chunk{background:#7BA7D7;border-radius:3px;}"
+                f"QProgressBar::chunk{{background:{color};border-radius:3px;}}"
             )
-            self.table.setCellWidget(row_index, 4, progress)
+            self.table.setCellWidget(row_index, 5, progress)
             if int(item.get("id", 0) or 0) == selected_id:
                 self.table.selectRow(row_index)
 
@@ -216,6 +253,19 @@ class TaskPanel(QDialog):
         if 0 <= row < len(self._rows):
             status = str(self._rows[row].get("status", "") or "")
         self.continue_btn.setEnabled(status == "interrupted")
+        self._update_batch_detail()
+
+    def _update_batch_detail(self):
+        """选中行时列出每步的确认方式，让批量是否生效一眼可见。"""
+        row = self.table.currentRow()
+        view = None
+        if 0 <= row < len(self._rows):
+            task_id = int(self._rows[row].get("id", 0) or 0)
+            view = self._batch_views.get(task_id)
+        lines = list((view or {}).get("detail_lines") or [])
+        self.batch_detail.setPlainText(
+            "\n".join(lines) if lines else "选中一条任务可查看每步的确认方式。"
+        )
 
     def _continue(self):
         row = self.table.currentRow()

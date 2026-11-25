@@ -263,7 +263,12 @@ class TaskProgressPersistenceTests(unittest.TestCase):
         panel = TaskPanel(FakeChat())
         try:
             self.assertIn("进度 2/4", panel.table.item(0, 3).text())
-            bar = panel.table.cellWidget(0, 4)
+            headers = [
+                panel.table.horizontalHeaderItem(i).text()
+                for i in range(panel.table.columnCount())
+            ]
+            progress_col = headers.index("进度")
+            bar = panel.table.cellWidget(0, progress_col)
             self.assertIsNotNone(bar)
             self.assertEqual(bar.value(), 2)
         finally:

@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
 from . import (
     actions,
     autostart,
+    batch_presentation,
     config as cfg,
     explorer_menu,
     hotkey,
@@ -640,6 +641,16 @@ class SettingsPanel(QDialog):
                 "高风险动作不可撤销的会在计划预览里标红提示。"
             )
         )
+        self.all_once_lesson_label = QLabel(batch_presentation.lesson_text())
+        self.all_once_lesson_label.setWordWrap(True)
+        self.all_once_lesson_label.setStyleSheet(
+            "color:#444; background:#F5F6F7; border:1px solid #E0E2E4; "
+            "border-radius:6px; padding:8px; line-height:150%;"
+        )
+        self.all_once_lesson_label.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+        )
+        form.addRow(self.all_once_lesson_label)
         form.addRow(self._section("会话信任（缓解确认疲劳）"))
         self.allow_session_trust_check = QCheckBox(
             "同一动作确认满 N 次后本会话不再询问（默认开）"

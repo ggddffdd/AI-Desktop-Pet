@@ -291,6 +291,27 @@ class SettingsPanelTests(unittest.TestCase):
         self.assertTrue(data["proactive"]["file_drop"])
         self.assertEqual(data["proactive"]["cooldown_seconds"], 120)
 
+    def test_all_once_lesson_is_visible_in_permissions_tab(self):
+        text = self.panel.all_once_lesson_label.text()
+        self.assertIn("设置 → 权限 → 工作流", text)
+        self.assertIn("默认关闭", text)
+        self.assertIn("整条授权，执行前仍复核目标", text)
+        self.assertIn("执行方式", text)
+        self.assertIn("T3", text)
+        self.assertIn("low_only", text)
+        self.assertIn("紧急刹车", text)
+
+    def test_all_once_lesson_survives_save_and_toggle(self):
+        lesson = self.panel.all_once_lesson_label.text()
+        self.assertFalse(self.panel.allow_all_once_check.isChecked())
+        self.panel.allow_all_once_check.setChecked(True)
+        with patch("app.settings_panel.explorer_menu.is_enabled", return_value=False):
+            self.panel._save()
+        with open(cfg.CONFIG_PATH, encoding="utf-8") as handle:
+            data = json.load(handle)
+        self.assertTrue(data["permissions"]["allow_all_once"])
+        self.assertEqual(self.panel.all_once_lesson_label.text(), lesson)
+
 
 if __name__ == "__main__":
     unittest.main()
