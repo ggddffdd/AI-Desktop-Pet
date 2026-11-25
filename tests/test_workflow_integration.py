@@ -1,4 +1,10 @@
-"""Integration tests: workflow engine wired into ChatWorker plan flow."""
+"""Integration tests: workflow engine wired into ChatWorker plan flow.
+
+v0.27.1：纯大脑硬拒守卫上线后，被收回的手脚动作（open_app/open_website/type_text）
+不再能作为大脑面向动作执行。这些测试验证的是工作流引擎机制（all_once 闸门/DAG 元数据/
+依赖阻塞），与具体载体无关——载体迁到保留的大脑动作：normal=rebuild_index/open_settings，
+high=network_repair（_worker 显式开 allow_network_repair）。机制断言原样保留。
+"""
 
 import json
 import os
@@ -25,8 +31,8 @@ class WorkflowPlanFlowTests(unittest.TestCase):
     def _worker(self, allow_all_once=False):
         permissions = {
             "allow_all_once": allow_all_once,
-            "allow_open_app": True,
-            "allow_browser": True,
+            # 高风险载体 network_repair 默认权限关，测试显式开启以验证 all_once 批量闸门。
+            "allow_network_repair": True,
         }
         return ai_client.ChatWorker(
             {
@@ -46,8 +52,8 @@ class WorkflowPlanFlowTests(unittest.TestCase):
                     "title": "整条流水线",
                     "approval_scope": "all_once",
                     "steps": [
-                        {"tool": "open_app", "arguments": {"app": "notepad"}},
-                        {"tool": "open_website", "arguments": {"url": "https://example.com"}},
+                        {"tool": "rebuild_index", "arguments": {}},
+                        {"tool": "open_settings", "arguments": {"page": "display"}},
                     ],
                 })],
             },
@@ -72,12 +78,12 @@ class WorkflowPlanFlowTests(unittest.TestCase):
                     "title": "整条流水线",
                     "approval_scope": "all_once",
                     "steps": [
-                        {"tool": "type_text", "arguments": {"text": "你好"}},
+                        {"tool": "network_repair", "arguments": {"action": "flush_dns"}},
                     ],
                 })],
             },
             {"role": "assistant", "content": "", "tool_calls": [
-                tool_call("type_text", {"text": "你好"}),
+                tool_call("network_repair", {"action": "flush_dns"}),
             ]},
             {"role": "assistant", "content": "完成"},
         ]
@@ -88,11 +94,11 @@ class WorkflowPlanFlowTests(unittest.TestCase):
         )
         worker.action_batch_info.connect(lambda rid, info: batches.append(info))
         worker.action_requested.connect(
-            lambda rid, _n, _a: worker.resolve_action(rid, True, "输入完成")
+            lambda rid, _n, _a: worker.resolve_action(rid, True, "修复完成")
         )
         worker.run()
         self.assertEqual(plans[0]["approval_scope"], "all_once")
-        # High-risk type_text is batch-approved under all_once...
+        # High-risk network_repair is batch-approved under all_once...
         self.assertTrue(batches[0]["batch_approved"])
         self.assertTrue(batches[0]["all_once"])
         self.assertEqual(batches[0]["risk"], "high")
@@ -105,8 +111,8 @@ class WorkflowPlanFlowTests(unittest.TestCase):
                 "tool_calls": [tool_call("propose_plan", {
                     "title": "有依赖的计划",
                     "steps": [
-                        {"tool": "open_app", "arguments": {"app": "notepad"}},
-                        {"tool": "open_website", "arguments": {"url": "https://example.com"},
+                        {"tool": "rebuild_index", "arguments": {}},
+                        {"tool": "open_settings", "arguments": {"page": "display"},
                          "depends_on": [1], "on_fail": "abort"},
                     ],
                 })],
@@ -138,22 +144,22 @@ class WorkflowPlanFlowTests(unittest.TestCase):
                 "tool_calls": [tool_call("propose_plan", {
                     "title": "依赖链-continue",
                     "steps": [
-                        {"tool": "open_app", "arguments": {"app": "notepad"},
+                        {"tool": "rebuild_index", "arguments": {},
                          "on_fail": "continue"},
-                        {"tool": "open_website", "arguments": {"url": "https://example.com"},
+                        {"tool": "open_settings", "arguments": {"page": "display"},
                          "depends_on": [1], "on_fail": "continue"},
-                        {"tool": "open_website", "arguments": {"url": "https://example.org"}},
+                        {"tool": "open_settings", "arguments": {"page": "sound"}},
                     ],
                 })],
             },
             {"role": "assistant", "content": "", "tool_calls": [
-                tool_call("open_app", {"app": "notepad"}),
+                tool_call("rebuild_index", {}),
             ]},
             {"role": "assistant", "content": "", "tool_calls": [
-                tool_call("open_website", {"url": "https://example.com"}),
+                tool_call("open_settings", {"page": "display"}),
             ]},
             {"role": "assistant", "content": "", "tool_calls": [
-                tool_call("open_website", {"url": "https://example.org"}),
+                tool_call("open_settings", {"page": "sound"}),
             ]},
             {"role": "assistant", "content": "结束"},
         ]
@@ -165,15 +171,15 @@ class WorkflowPlanFlowTests(unittest.TestCase):
 
         def on_action(rid, name, _arguments):
             actions.append(name)
-            worker.resolve_action(rid, name != "open_app", "结果")
+            worker.resolve_action(rid, name != "rebuild_index", "结果")
 
         worker.plan_requested.connect(on_plan)
         worker.action_requested.connect(on_action)
         worker.run()
         # step1 (fails) + step3 (independent) run; step2 (depends on failed
-        # step1) must be skipped -> only one open_app and one open_website.
-        self.assertEqual(actions.count("open_app"), 1)
-        self.assertEqual(actions, ["open_app", "open_website"])
+        # step1) must be skipped -> only one rebuild_index and one open_settings.
+        self.assertEqual(actions.count("rebuild_index"), 1)
+        self.assertEqual(actions, ["rebuild_index", "open_settings"])
         third = mock_api.call_args_list[2].args[1]
         tool_msgs = [m for m in third if m.get("role") == "tool"]
         blocked = [json.loads(m["content"]) for m in tool_msgs
@@ -190,17 +196,17 @@ class WorkflowPlanFlowTests(unittest.TestCase):
                 "tool_calls": [tool_call("propose_plan", {
                     "title": "依赖链",
                     "steps": [
-                        {"tool": "open_app", "arguments": {"app": "notepad"}},
-                        {"tool": "open_website", "arguments": {"url": "https://example.com"},
+                        {"tool": "rebuild_index", "arguments": {}},
+                        {"tool": "open_settings", "arguments": {"page": "display"},
                          "depends_on": [1], "on_fail": "abort"},
                     ],
                 })],
             },
             {"role": "assistant", "content": "", "tool_calls": [
-                tool_call("open_app", {"app": "notepad"}),
+                tool_call("rebuild_index", {}),
             ]},
             {"role": "assistant", "content": "", "tool_calls": [
-                tool_call("open_website", {"url": "https://example.com"}),
+                tool_call("open_settings", {"page": "display"}),
             ]},
             {"role": "assistant", "content": "结束"},
         ]
@@ -213,7 +219,7 @@ class WorkflowPlanFlowTests(unittest.TestCase):
 
         def on_action(rid, name, _arguments):
             actions.append(name)
-            if name == "open_app":
+            if name == "rebuild_index":
                 worker.resolve_action(rid, False, "前置步骤失败")
             else:
                 worker.resolve_action(rid, True, "不该执行")
@@ -224,7 +230,7 @@ class WorkflowPlanFlowTests(unittest.TestCase):
         original = worker._emit_progress
         worker.run()
         # step2 should NOT have reached confirmation (only step1 did)
-        self.assertEqual(actions, ["open_app"])
+        self.assertEqual(actions, ["rebuild_index"])
         # Inspect the tool result fed back for the skipped step
         call_args = mock_api.call_args_list
         self.assertGreaterEqual(len(call_args), 3)

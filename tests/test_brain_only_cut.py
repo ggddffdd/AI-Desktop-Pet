@@ -10,8 +10,10 @@ actions.open_app / ui_actions.ui_fill 引擎函数，工作流/观察引擎与�
   C 引擎留存：被砍工具仍在注册表、引擎可调用（surface-only cut，可逆）；
   D 纯大脑定位：SYSTEM_PROMPT 重写到位，派单/维护/感知话术保留。
 """
+import json
 import os
 import unittest
+from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -181,6 +183,150 @@ class PureBrainPromptTests(unittest.TestCase):
         self.assertIn("绝不自动点发送", p)
         self.assertIn("绝不自动入册", p)
         self.assertIn("嘴炮铁律", p)
+
+
+class BrainDisabledGuardTests(unittest.TestCase):
+    """v0.27.1 硬拒幻觉守卫：被收回的手脚能力即使被模型幻觉调用也绝不自行执行。
+
+    双向判据（改坏必红）：
+      A 幻觉直调被砍动作 → 循环前置守卫硬拒（status=brain_disabled、
+        side_effect=False、retryable=False、引导派单），action_requested 绝不触发；
+      B propose_plan 含被砍步骤 → _prepare_plan 拒绝整份计划，plan_requested 绝不触发；
+      C 保留动作仍正常执行（守卫不过度拦截）；
+      D 引擎/注册表留存（delegate_gui 内部直调不受守卫影响）。
+    """
+
+    def _worker(self):
+        return ai_client.ChatWorker(
+            {"ai": {"stream": False}, "agent": {"max_steps": 4, "max_actions_per_step": 2}},
+            [{"role": "user", "content": "测试"}],
+        )
+
+    @staticmethod
+    def _tool_call(name, arguments=None, call_id="c1"):
+        return {"id": call_id, "type": "function",
+                "function": {"name": name,
+                             "arguments": json.dumps(arguments or {}, ensure_ascii=False)}}
+
+    @patch("app.ai_client.call_api")
+    def test_hallucinated_cut_action_hard_rejected_no_execution(self, mock_api):
+        mock_api.side_effect = [
+            {"role": "assistant", "content": "",
+             "tool_calls": [self._tool_call("open_app", {"app": "notepad"})]},
+            {"role": "assistant", "content": "好的，我派给 Agent"},
+        ]
+        worker = self._worker()
+        fired = []
+        # 记录并立即放行：守卫正常时动作根本不触发（fired 保持空）；
+        # 守卫被变异失效时动作会触发，放行让 worker 跑完从而快速判红（绝不挂起）。
+        worker.action_requested.connect(
+            lambda rid, name, args: (fired.append(name),
+                                     worker.resolve_action(rid, True, "x", status="completed")))
+        ok, errors = [], []
+        worker.finished_ok.connect(ok.append)
+        worker.finished_err.connect(errors.append)
+        worker.run()
+
+        self.assertEqual(fired, [], "被收回的动作绝不触发执行确认")
+        self.assertEqual(ok, ["好的，我派给 Agent"], errors)
+        tool_messages = [m for m in mock_api.call_args_list[1].args[1]
+                         if m.get("role") == "tool"]
+        payload = json.loads(tool_messages[0]["content"])
+        self.assertFalse(payload["ok"])
+        self.assertEqual(payload["status"], "brain_disabled")
+        self.assertFalse(payload["side_effect"])
+        self.assertFalse(payload["retryable"])
+        self.assertIn("派给", payload["error"])
+        self.assertIn("delegate_cli", payload["error"])
+
+    @patch("app.ai_client.call_api")
+    def test_every_cut_action_hard_rejected(self, mock_api):
+        #  representative 手脚动作（文件/浏览器/UI/键鼠）幻觉直调一律硬拒。
+        for name, args in (("open_website", {"url": "https://example.com"}),
+                           ("type_text", {"text": "x"}),
+                           ("ui_click", {"title": "记事本", "locator": {"name": "保存"}}),
+                           ("create_text_file", {"path": "C:/x/a.txt", "content": "hi"})):
+            with self.subTest(name=name):
+                mock_api.reset_mock()
+                mock_api.side_effect = [
+                    {"role": "assistant", "content": "",
+                     "tool_calls": [self._tool_call(name, args)]},
+                    {"role": "assistant", "content": "改派 Agent"},
+                ]
+                worker = self._worker()
+                fired = []
+                worker.action_requested.connect(
+                    lambda rid, name, args: (fired.append(name),
+                                             worker.resolve_action(rid, True, "x", status="completed")))
+                worker.run()
+                self.assertEqual(fired, [], name)
+                payload = json.loads(
+                    [m for m in mock_api.call_args_list[1].args[1]
+                     if m.get("role") == "tool"][0]["content"])
+                self.assertEqual(payload["status"], "brain_disabled", name)
+                self.assertFalse(payload["side_effect"], name)
+
+    @patch("app.ai_client.call_api")
+    def test_cut_step_in_plan_rejected(self, mock_api):
+        mock_api.side_effect = [
+            {"role": "assistant", "content": "", "tool_calls": [self._tool_call(
+                "propose_plan", {"title": "干活计划", "steps": [
+                    {"tool": "open_app", "arguments": {"app": "notepad"}}]})]},
+            {"role": "assistant", "content": "我重新拟派活计划"},
+        ]
+        worker = self._worker()
+        plan_fired = []
+        # 记录并立即批准：守卫正常时计划被拒、plan_requested 不触发（plan_fired 空）；
+        # 守卫被变异失效时计划进入预览，批准让 worker 跑完从而快速判红（绝不挂起）。
+        worker.plan_requested.connect(
+            lambda rid, plan: (plan_fired.append(plan),
+                               worker.resolve_plan(rid, True, "批准")))
+        ok, errors = [], []
+        worker.finished_ok.connect(ok.append)
+        worker.finished_err.connect(errors.append)
+        worker.run()
+
+        self.assertEqual(plan_fired, [], "含被砍步骤的计划绝不进入批准预览")
+        self.assertEqual(ok, ["我重新拟派活计划"], errors)
+        payload = json.loads(
+            [m for m in mock_api.call_args_list[1].args[1]
+             if m.get("role") == "tool"][0]["content"])
+        self.assertFalse(payload["ok"])
+        self.assertIn("已从大脑收回", payload["error"])
+
+    @patch("app.ai_client.call_api")
+    def test_retained_action_still_executes(self, mock_api):
+        # 守卫不过度拦截：保留的系统维护动作仍走正常执行确认。
+        mock_api.side_effect = [
+            {"role": "assistant", "content": "",
+             "tool_calls": [self._tool_call("rebuild_index", {})]},
+            {"role": "assistant", "content": "已重建索引"},
+        ]
+        worker = self._worker()
+        fired = []
+        worker.action_requested.connect(
+            lambda rid, name, args: (fired.append(name),
+                                     worker.resolve_action(rid, True, "已重建", status="completed")))
+        ok, errors = [], []
+        worker.finished_ok.connect(ok.append)
+        worker.finished_err.connect(errors.append)
+        worker.run()
+
+        self.assertEqual(fired, ["rebuild_index"], "保留动作必须正常触发执行")
+        self.assertEqual(ok, ["已重建索引"], errors)
+        payload = json.loads(
+            [m for m in mock_api.call_args_list[1].args[1]
+             if m.get("role") == "tool"][0]["content"])
+        self.assertTrue(payload["ok"])
+        self.assertNotEqual(payload.get("status"), "brain_disabled")
+
+    def test_guard_does_not_touch_engine_registry(self):
+        # 守卫只在大脑面向边界（ChatWorker 循环 / _prepare_plan）；
+        # 引擎与注册表完整保留，delegate_gui 内部直调 open_app/ui_fill 不受影响。
+        for engine_name in ("open_app", "ui_fill", "type_text", "open_website"):
+            self.assertTrue(capabilities.is_brain_disabled(engine_name))
+            self.assertIn(engine_name, capabilities.action_names())
+            self.assertTrue(callable(capabilities.registry().get(engine_name).execute))
 
 
 if __name__ == "__main__":

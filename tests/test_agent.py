@@ -17,9 +17,15 @@ def tool_call(name, arguments=None, call_id="call-1"):
 
 
 class AgentLoopTests(unittest.TestCase):
-    def _worker(self, max_steps=4, memory_store=None):
+    def _worker(self, max_steps=4, memory_store=None, permissions=None):
+        config = {
+            "ai": {"stream": False},
+            "agent": {"max_steps": max_steps, "max_actions_per_step": 2},
+        }
+        if permissions:
+            config["permissions"] = permissions
         return ai_client.ChatWorker(
-            {"ai": {"stream": False}, "agent": {"max_steps": max_steps, "max_actions_per_step": 2}},
+            config,
             [{"role": "user", "content": "测试"}],
             memory_store=memory_store,
         )
@@ -51,16 +57,16 @@ class AgentLoopTests(unittest.TestCase):
             {
                 "role": "assistant",
                 "content": "",
-                "tool_calls": [tool_call("open_website", {"url": "https://example.com"})],
+                "tool_calls": [tool_call("rebuild_index", {})],
             },
-            {"role": "assistant", "content": "已经打开网页"},
+            {"role": "assistant", "content": "已经重建索引"},
         ]
         worker = self._worker()
         seen = []
 
         def on_action(request_id, name, arguments):
             seen.append((name, arguments))
-            worker.resolve_action(request_id, True, "已请求默认浏览器打开网页。")
+            worker.resolve_action(request_id, True, "已重建文件索引。")
 
         worker.action_requested.connect(on_action)
         ok, errors = [], []
@@ -68,14 +74,14 @@ class AgentLoopTests(unittest.TestCase):
         worker.finished_err.connect(errors.append)
         worker.run()
 
-        self.assertEqual(ok, ["已经打开网页"])
+        self.assertEqual(ok, ["已经重建索引"])
         self.assertEqual(errors, [])
-        self.assertEqual(seen[0][0], "open_website")
+        self.assertEqual(seen[0][0], "rebuild_index")
         second_messages = mock_api.call_args_list[1].args[1]
         tool_messages = [m for m in second_messages if m.get("role") == "tool"]
         payload = json.loads(tool_messages[0]["content"])
         self.assertTrue(payload["ok"])
-        self.assertIn("默认浏览器", payload["result"])
+        self.assertIn("重建", payload["result"])
 
     @patch("app.ai_client.call_api")
     def test_approved_plan_batches_low_risk_action(self, mock_api):
@@ -86,10 +92,10 @@ class AgentLoopTests(unittest.TestCase):
                 "tool_calls": [tool_call(
                     "propose_plan",
                     {
-                        "title": "打开记事本并访问网页",
+                        "title": "重建索引并打开设置页",
                         "steps": [
-                            {"tool": "open_app", "arguments": {"app": "notepad"}},
-                            {"tool": "open_website", "arguments": {"url": "https://example.com"}},
+                            {"tool": "rebuild_index", "arguments": {}},
+                            {"tool": "open_settings", "arguments": {"page": "display"}},
                         ],
                     },
                 )],
@@ -97,7 +103,7 @@ class AgentLoopTests(unittest.TestCase):
             {
                 "role": "assistant",
                 "content": "",
-                "tool_calls": [tool_call("open_app", {"app": "notepad"})],
+                "tool_calls": [tool_call("rebuild_index", {})],
             },
             # v0.12.0：计划还有未执行步骤时收尾会先收到一次催办提示，
             # 模型第二次宣告完成才真正结束（催办每轮循环只发一次）。
@@ -116,7 +122,7 @@ class AgentLoopTests(unittest.TestCase):
 
         def on_action(request_id, name, arguments):
             actions.append((name, arguments))
-            worker.resolve_action(request_id, True, "已启动记事本。")
+            worker.resolve_action(request_id, True, "已重建索引。")
 
         worker.plan_requested.connect(on_plan)
         worker.action_batch_info.connect(on_batch)
@@ -127,10 +133,10 @@ class AgentLoopTests(unittest.TestCase):
 
         self.assertEqual(ok, ["已经按计划打开"])
         self.assertEqual(len(plans), 1)
-        self.assertEqual(plans[0]["title"], "打开记事本并访问网页")
+        self.assertEqual(plans[0]["title"], "重建索引并打开设置页")
         self.assertEqual(len(plans[0]["steps"]), 2)
         self.assertNotIn("arguments", plans[0]["steps"][0])
-        self.assertEqual(actions, [("open_app", {"app": "notepad"})])
+        self.assertEqual(actions, [("rebuild_index", {})])
         # v0.12.0：模型漏发计划步骤时收到一次催办（messages 里出现 [系统] 提示），
         # 第二次宣告完成才收尾——验证催办真实进入了模型上下文。
         last_messages = mock_api.call_args_list[-1].args[1]
@@ -159,9 +165,9 @@ class AgentLoopTests(unittest.TestCase):
                 "tool_calls": [tool_call(
                     "propose_plan",
                     {
-                        "title": "向记事本输入",
+                        "title": "网络修复",
                         "steps": [
-                            {"tool": "type_text", "arguments": {"text": "你好"}},
+                            {"tool": "network_repair", "arguments": {"action": "flush_dns"}},
                         ],
                     },
                 )],
@@ -169,11 +175,11 @@ class AgentLoopTests(unittest.TestCase):
             {
                 "role": "assistant",
                 "content": "",
-                "tool_calls": [tool_call("type_text", {"text": "你好"})],
+                "tool_calls": [tool_call("network_repair", {"action": "flush_dns"})],
             },
             {"role": "assistant", "content": "等待确认"},
         ]
-        worker = self._worker()
+        worker = self._worker(permissions={"allow_network_repair": True})
         batches = []
         worker.plan_requested.connect(
             lambda request_id, _plan: worker.resolve_plan(request_id, True, "批准")
@@ -197,9 +203,9 @@ class AgentLoopTests(unittest.TestCase):
                 "tool_calls": [tool_call(
                     "propose_plan",
                     {
-                        "title": "打开网页",
+                        "title": "重建索引",
                         "steps": [
-                            {"tool": "open_website", "arguments": {"url": "https://example.com"}},
+                            {"tool": "rebuild_index", "arguments": {}},
                         ],
                     },
                 )],
@@ -267,7 +273,7 @@ class AgentLoopTests(unittest.TestCase):
             {
                 "role": "assistant",
                 "content": "",
-                "tool_calls": [tool_call("open_website", {"url": "https://example.com"})],
+                "tool_calls": [tool_call("rebuild_index", {})],
             },
         ]
         worker = self._worker()

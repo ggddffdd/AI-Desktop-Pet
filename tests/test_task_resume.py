@@ -320,14 +320,14 @@ class ResumeWorkerGuardTests(unittest.TestCase):
             {
                 "role": "assistant",
                 "content": "",
-                "tool_calls": [tool_call("open_website", {"url": "https://example.com"})],
+                "tool_calls": [tool_call("rebuild_index", {})],
             },
             {"role": "assistant", "content": "已完成动作已跳过"},
         ]
         worker = ai_client.ChatWorker(
             {"ai": {"stream": False}, "agent": {"max_steps": 3}},
             [{"role": "user", "content": "继续"}],
-            resume_blocked={"open_website"},
+            resume_blocked={"rebuild_index"},
         )
         actions = []
         worker.action_requested.connect(lambda *args: actions.append(args))

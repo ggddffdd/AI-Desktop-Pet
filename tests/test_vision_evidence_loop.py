@@ -108,7 +108,7 @@ class ChatWorkerVisionPayloadTests(unittest.TestCase):
                 if len(calls) == 1:
                     return {
                         "role": "assistant", "content": "",
-                        "tool_calls": [tool_call("ui_fill", {"title": "记事本", "value": "x"})],
+                        "tool_calls": [tool_call("ui_read_control", {"title": "记事本", "locator": {"name": "保存"}})],
                     }
                 return {"role": "assistant", "content": "完成"}
 
@@ -119,7 +119,7 @@ class ChatWorkerVisionPayloadTests(unittest.TestCase):
             def on_action(request_id, name, arguments):
                 worker.resolve_action(
                     request_id, approved,
-                    "已填写控件，读回验证一致（1 字）",
+                    "已读取控件内容，读回验证一致",
                     status=status, image_url=image,
                 )
 

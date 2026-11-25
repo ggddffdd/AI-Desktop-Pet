@@ -112,7 +112,7 @@ class TaskRuntimeWorkerTests(unittest.TestCase):
             {
                 "role": "assistant",
                 "content": "",
-                "tool_calls": [tool_call("open_website", {"url": "https://example.com"})],
+                "tool_calls": [tool_call("rebuild_index", {})],
             },
             {"role": "assistant", "content": "操作没有完成"},
         ]
@@ -120,7 +120,7 @@ class TaskRuntimeWorkerTests(unittest.TestCase):
         actions = []
         worker.action_requested.connect(
             lambda request_id, name, arguments: worker.resolve_action(
-                request_id, False, "操作失败：浏览器启动异常", status="failed"
+                request_id, False, "操作失败：索引重建异常", status="failed"
             )
         )
         worker.finished_ok.connect(actions.append)
@@ -143,7 +143,7 @@ class TaskRuntimeWorkerTests(unittest.TestCase):
             {
                 "role": "assistant",
                 "content": "",
-                "tool_calls": [tool_call("open_website", {"url": "https://example.com"})],
+                "tool_calls": [tool_call("rebuild_index", {})],
             },
             {"role": "assistant", "content": "请先核对"},
         ]

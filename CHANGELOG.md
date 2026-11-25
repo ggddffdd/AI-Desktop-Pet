@@ -1,5 +1,38 @@
 # 更新日志
 
+## v0.27.1 — 2026-11-25 — 纯大脑加固：执行边界硬拒幻觉守卫＋引擎测试演进
+
+v0.27.0 收回大脑工具面后明确留到本版的两项加固落地（有界、不放宽任何安全闸门）：
+**模型即使幻觉调用被收回的手脚能力，大脑也绝不亲自执行**；引擎机制测试随定位演进，
+载体迁到保留动作，全部机制断言意图原样保留。
+
+- **循环前置硬拒守卫（`app/ai_client.py` agent 执行边界）**：在 `name in
+  capabilities.action_names()` 分支之前插入 `if capabilities.is_brain_disabled(name):`
+  硬拒——被收回的 27 个手脚工具即便不在 TOOLS 里、被模型凭空发出 tool_call，也直接回
+  `status="brain_disabled"`、`side_effect=False`、`retryable=False` 的只读回执并引导派单
+  （改用 delegate_cli/delegate_gui，或先帮用户把需求想清楚再派），**绝不触发执行确认、
+  绝不产生任何电脑副作用**。引擎与注册表完整保留，delegate_gui 内部直调不受影响。
+- **计划入口硬拒（`_prepare_plan._validate`）**：含被收回步骤的整份计划在校验阶段即被拒
+  （`计划未通过检查：该能力已从大脑收回，请派给 Agent…`），不进入批准预览。两处守卫覆盖
+  全部大脑面向执行入口（含断点续跑旧计划）；`SIDE_EFFECT_TOOLS` 副作用安全网仍保持全集。
+- **引擎测试演进（载体迁移，机制断言不变）**：被砍工具此前只是测引擎机制（批量/依赖/
+  取消/催办/预算/续跑/观察/视觉/副作用不重放）的载体，迁到匹配风险等级且默认 policy 可
+  validate 的保留动作——normal＝`rebuild_index`/`open_settings`，high＝`network_repair`
+  （config 开 `allow_network_repair`），窗口目标＝`ui_read_control`。涉及
+  test_workflow_integration/test_agent/test_long_task/test_observation_loop/
+  test_p2_guardrails/test_task_resume/test_task_runtime/test_vision_evidence_loop；
+  观察闭环按 arguments 的 hwnd/title 值驱动（与动作名无关），视觉证据链与动作名无关，
+  迁移后全部机制判据原样保留。退化绿（计划被拒而非真执行）一并纠正回真实测试意图。
+- **5 条新守卫判据（`tests/test_brain_only_cut.py` BrainDisabledGuardTests，双向）**：
+  幻觉直调被砍动作硬拒且 action_requested 绝不触发；representative 手脚动作（浏览器/
+  输入/UI/文件）逐一硬拒；含被砍步骤的计划被拒且 plan_requested 绝不触发；保留动作仍
+  正常执行（守卫不过度拦截）；引擎/注册表留存。变异 M58–M61（循环守卫失效/计划守卫
+  失效/回执谎报 completed/守卫过度拦截）改坏必红＋字节级还原。
+- 全量 **1133/1133**（skipped=3，subtests=137）；AST/BOM/换行核验通过（app CRLF 无 BOM、
+  tests LF 无 BOM）。
+- **后续版本（需另行授权）**：派活思路加强（意图澄清/任务拆解/帮拟可派提示词/建议派给谁）；
+  系统维护加强；设置页权限开关/卡片面板干活卡片 UI 清理。
+
 ## v0.27.0 — 2026-11-25 — 纯大脑转向第一版：收回大脑工具面（先砍干活能力）
 
 大哥拍板战略转向：「包括现在已有的干活能力都想砍掉，只专心加强派活功能和派活思路；

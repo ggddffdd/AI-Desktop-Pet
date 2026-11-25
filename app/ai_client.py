@@ -1163,6 +1163,10 @@ class ChatWorker(QThread):
             scope = requested_scope
 
         def _validate(tool, action_arguments, policy=None):
+            if capabilities.is_brain_disabled(tool):
+                raise ValueError(
+                    "该能力已从大脑收回，请派给 Agent；计划只能含派活/系统维护/只读动作"
+                )
             if tool not in capabilities.action_names():
                 raise ValueError("不是允许的电脑操作")
             label, value = capabilities.validate(tool, action_arguments, policy=policy)
@@ -1663,6 +1667,29 @@ class ChatWorker(QThread):
                             "role": "tool",
                             "tool_call_id": call_id,
                             "content": json.dumps(result, ensure_ascii=False),
+                        })
+                        continue
+
+                    # v0.27.1 硬拒幻觉守卫：被收回的手脚能力即使被模型幻觉调用
+                    # （不在 TOOLS 里却凭空发出 tool_call），也绝不自行执行——硬拒
+                    # 并引导派单。引擎与注册表仍完整保留，供 delegate_gui 内部复用。
+                    if capabilities.is_brain_disabled(name):
+                        messages.append({
+                            "role": "tool",
+                            "tool_call_id": call_id,
+                            "content": json.dumps({
+                                "ok": False,
+                                "error": (
+                                    "「" + tool_label(name) + "」是已从大脑收回的手脚能力，"
+                                    "纯大脑不亲自执行。请改用 delegate_cli/delegate_gui 派给合适的 "
+                                    "Agent，或先帮用户把需求想清楚再派；系统维护类才由你直接做。"
+                                ),
+                                "tool": name,
+                                "status": "brain_disabled",
+                                "side_effect": False,
+                                "retryable": False,
+                                "note": "纯大脑定位：未执行任何电脑操作。",
+                            }, ensure_ascii=False),
                         })
                         continue
 

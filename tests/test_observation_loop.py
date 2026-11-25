@@ -172,15 +172,17 @@ class WorkerWiringTests(unittest.TestCase):
 
     @patch("app.ai_client.call_api")
     def test_unknown_step_triggers_observation_nudge(self, mock_api):
-        # ui_click 正常会做真窗口校验；这里 patch 成假指纹（其余链路全真）
+        # v0.27.1：ui_click 已从大脑收回，改用保留的窗口目标感知动作 ui_read_control
+        # 作载体（观察闭环按 arguments 的 hwnd/title 判定，与动作名无关）。
+        # ui_read_control 正常会做真窗口校验；这里 patch 成假指纹（其余链路全真）。
         from app import capabilities
         real_validate = capabilities.validate
 
         def fake_validate(name, args, **kwargs):
-            if name == "ui_click":
+            if name == "ui_read_control":
                 fp = {"hwnd": 42, "pid": 7, "process": "notepad.exe",
                       "title": "记事本"}
-                return ("点击保存", {**fp, "locator": args.get("locator", {})})
+                return ("读取控件", {**fp, "locator": args.get("locator", {})})
             return real_validate(name, args, **kwargs)
 
         with patch("app.capabilities.validate", side_effect=fake_validate):
@@ -190,12 +192,12 @@ class WorkerWiringTests(unittest.TestCase):
         mock_api.side_effect = [
             {"role": "assistant", "content": "", "tool_calls": [tool_call(
                 "propose_plan", {"title": "观察闭环", "steps": [
-                    {"tool": "ui_click", "arguments": {
-                        "hwnd": 42, "title": "记事本", "locator": {"name": "保存"}}},
+                    {"tool": "ui_read_control", "arguments": {
+                        "title": "记事本", "locator": {"name": "保存"}}},
                 ]})]},
             {"role": "assistant", "content": "", "tool_calls": [
-                tool_call("ui_click", {"hwnd": 42, "title": "记事本",
-                                       "locator": {"name": "保存"}}, "c2")]},
+                tool_call("ui_read_control", {"title": "记事本",
+                                              "locator": {"name": "保存"}}, "c2")]},
             # 模型宣告完成 → 观察闭环应注入 [系统] 提示（unknown 结果）
             {"role": "assistant", "content": "完成了"},
             # 收到观察提示后再宣告 → 真正收尾
@@ -205,7 +207,7 @@ class WorkerWiringTests(unittest.TestCase):
         worker = ai_client.ChatWorker(
             {"ai": {"stream": False},
              "agent": {"max_steps": 8, "max_actions_per_step": 2},
-             "permissions": {"allow_ui_click": True}},
+             "permissions": {"allow_ui_read_control": True}},
             [{"role": "user", "content": "测试"}], observer=obs,
         )
         worker.plan_requested.connect(
@@ -252,9 +254,9 @@ class WorkerWiringTests(unittest.TestCase):
         mock_api.side_effect = [
             {"role": "assistant", "content": "", "tool_calls": [tool_call(
                 "propose_plan", {"title": "无观察", "steps": [
-                    {"tool": "open_app", "arguments": {"app": "notepad"}}]})]},
+                    {"tool": "rebuild_index", "arguments": {}}]})]},
             {"role": "assistant", "content": "", "tool_calls": [
-                tool_call("open_app", {"app": "notepad"}, "c2")]},
+                tool_call("rebuild_index", {}, "c2")]},
             {"role": "assistant", "content": "完成"},
         ]
         worker = ai_client.ChatWorker(

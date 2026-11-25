@@ -193,15 +193,15 @@ class PlanNudgeTests(unittest.TestCase):
                 "tool_calls": [tool_call(
                     "propose_plan",
                     {"title": "两步计划", "steps": [
-                        {"tool": "open_app", "arguments": {"app": "notepad"}},
-                        {"tool": "open_website", "arguments": {"url": "https://example.com"}},
+                        {"tool": "rebuild_index", "arguments": {}},
+                        {"tool": "open_settings", "arguments": {"page": "display"}},
                     ]},
                 )],
             },
             {
                 "role": "assistant",
                 "content": "",
-                "tool_calls": [tool_call("open_app", {"app": "notepad"})],
+                "tool_calls": [tool_call("rebuild_index", {})],
             },
             # 模型宣告完成 → 收到催办
             {"role": "assistant", "content": "完成了"},
@@ -237,7 +237,7 @@ class PlanNudgeTests(unittest.TestCase):
         self.assertEqual(len(nudges), 1, "催办必须恰好一次")
         # v0.13.0：AgentRuntime 接线生效——精确步骤规格 + 事件日志
         self.assertIn("运行时指定的下一步", str(nudges[0]["content"]))
-        self.assertIn("open_website", str(nudges[0]["content"]))
+        self.assertIn("open_settings", str(nudges[0]["content"]))
         runtime = worker.agent_runtime
         self.assertIsNotNone(runtime, "计划批准后必须建立 AgentRuntime")
         kinds = [e["kind"] for e in runtime.journal.events()]
@@ -254,14 +254,14 @@ class PlanNudgeTests(unittest.TestCase):
                 "tool_calls": [tool_call(
                     "propose_plan",
                     {"title": "单步计划", "steps": [
-                        {"tool": "open_app", "arguments": {"app": "notepad"}},
+                        {"tool": "rebuild_index", "arguments": {}},
                     ]},
                 )],
             },
             {
                 "role": "assistant",
                 "content": "",
-                "tool_calls": [tool_call("open_app", {"app": "notepad"})],
+                "tool_calls": [tool_call("rebuild_index", {})],
             },
             {"role": "assistant", "content": "全部完成"},
         ]
@@ -332,16 +332,16 @@ class WorkflowFailureJudgementTests(unittest.TestCase):
             {"role": "assistant", "content": "", "tool_calls": [tool_call(
                 "propose_plan",
                 {"title": "两步计划", "steps": [
-                    {"tool": "open_app", "arguments": {"app": "notepad"},
+                    {"tool": "rebuild_index", "arguments": {},
                      "on_fail": "continue"},
-                    {"tool": "open_app", "arguments": {"app": "calculator"}},
+                    {"tool": "open_settings", "arguments": {"page": "display"}},
                 ]},
             )]},
             {"role": "assistant", "content": "", "tool_calls": [
-                tool_call("open_app", {"app": "notepad"}, "c1")]},
+                tool_call("rebuild_index", {}, "c1")]},
             {"role": "assistant", "content": "完成了"},
             {"role": "assistant", "content": "", "tool_calls": [
-                tool_call("open_app", {"app": "calculator"}, "c2")]},
+                tool_call("open_settings", {"page": "display"}, "c2")]},
             {"role": "assistant", "content": "完成了"},
         ]
         worker = ai_client.ChatWorker(
@@ -353,7 +353,7 @@ class WorkflowFailureJudgementTests(unittest.TestCase):
             lambda rid, plan: worker.resolve_plan(rid, True, "批准"))
 
         def on_action(rid, name, arguments):
-            if arguments.get("app") == "calculator":
+            if name == "open_settings":
                 worker.resolve_action(rid, False, "执行失败", status="failed")
             else:
                 worker.resolve_action(rid, True, "已执行", status="completed")

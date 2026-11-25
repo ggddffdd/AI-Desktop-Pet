@@ -229,9 +229,10 @@ class BudgetGateTests(unittest.TestCase):
 
     @patch("app.ai_client.call_api")
     def test_unplanned_action_subject_to_budget(self, mock_api):
-        # 计划外动作（open_app 不在批准计划里）+ 模型轮数上限 1 → 预算闸必须拦下。
+        # 计划外动作（rebuild_index 不在批准计划里）+ 模型轮数上限 1 → 预算闸必须拦下。
+        # v0.27.1：载体用保留的大脑动作（被收回的手脚动作会在硬拒守卫处先被拦，到不了预算闸）。
         mock_api.side_effect = [
-            {"role": "assistant", "content": "", "tool_calls": [tool_call("open_app", {"app": "notepad"})]},
+            {"role": "assistant", "content": "", "tool_calls": [tool_call("rebuild_index", {})]},
             {"role": "assistant", "content": "完成"},
         ]
         worker = ai_client.ChatWorker({"ai": {"stream": False}},
