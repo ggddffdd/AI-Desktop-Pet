@@ -93,6 +93,24 @@ CREATE TABLE IF NOT EXISTS task_actions (
     created_at REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_task_actions_task ON task_actions(task_id, id);
+-- 后台任务队列：只存「到点要提醒/续跑什么」，不存任何自动执行的权限。
+-- schedule_value: once=epoch 秒 / daily=HH:MM / interval=秒数。
+CREATE TABLE IF NOT EXISTS scheduled_tasks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    goal TEXT NOT NULL,
+    note TEXT NOT NULL DEFAULT '',
+    schedule_kind TEXT NOT NULL,
+    schedule_value TEXT NOT NULL,
+    mode TEXT NOT NULL DEFAULT 'notify',
+    task_id INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'active',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_at REAL NOT NULL,
+    last_fired_slot TEXT NOT NULL DEFAULT '',
+    last_fired_at REAL NOT NULL DEFAULT 0,
+    last_fire_status TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_scheduled_status ON scheduled_tasks(status, id);
 CREATE TABLE IF NOT EXISTS eval_runs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     task_id INTEGER NOT NULL UNIQUE,
@@ -124,6 +142,7 @@ class MemoryStore:
         if folder:
             os.makedirs(folder, exist_ok=True)
         self._lock = threading.RLock()
+        self._closed = False
         self._conn = sqlite3.connect(self.path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA journal_mode=WAL")
@@ -793,6 +812,90 @@ class MemoryStore:
             ).fetchall()
         return [dict(row) for row in rows]
 
+    # ---------- background task queue (schedule only, never grants permission) ----------
+    def scheduled_tasks(self, limit=200):
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM scheduled_tasks ORDER BY id DESC LIMIT ?",
+                (max(1, min(500, int(limit))),),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def scheduled_task(self, task_id):
+        task_id = int(task_id or 0)
+        if task_id <= 0:
+            return None
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM scheduled_tasks WHERE id=?", (task_id,)
+            ).fetchone()
+        return dict(row) if row is not None else None
+
+    def insert_scheduled(self, task):
+        task = task if isinstance(task, dict) else {}
+        with self._lock:
+            cursor = self._conn.execute(
+                "INSERT INTO scheduled_tasks("
+                "goal, note, schedule_kind, schedule_value, mode, task_id, status, enabled, "
+                "created_at, last_fired_slot, last_fired_at, last_fire_status"
+                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    str(task.get("goal", ""))[:2000],
+                    str(task.get("note", "") or "")[:500],
+                    str(task.get("schedule_kind", ""))[:20],
+                    str(task.get("schedule_value", ""))[:40],
+                    str(task.get("mode", "notify") or "notify")[:20],
+                    max(0, int(task.get("task_id", 0) or 0)),
+                    str(task.get("status", "active") or "active")[:20],
+                    1 if task.get("enabled", True) else 0,
+                    float(task.get("created_at", 0) or 0),
+                    str(task.get("last_fired_slot", "") or "")[:120],
+                    float(task.get("last_fired_at", 0) or 0),
+                    str(task.get("last_fire_status", "") or "")[:40],
+                ),
+            )
+            self._conn.commit()
+            return int(cursor.lastrowid)
+
+    def update_scheduled(self, task_id, task):
+        task_id = int(task_id or 0)
+        if task_id <= 0 or not isinstance(task, dict):
+            return False
+        with self._lock:
+            cursor = self._conn.execute(
+                "UPDATE scheduled_tasks SET goal=?, note=?, schedule_kind=?, schedule_value=?, "
+                "mode=?, task_id=?, status=?, enabled=?, created_at=?, last_fired_slot=?, "
+                "last_fired_at=?, last_fire_status=? WHERE id=?",
+                (
+                    str(task.get("goal", ""))[:2000],
+                    str(task.get("note", "") or "")[:500],
+                    str(task.get("schedule_kind", ""))[:20],
+                    str(task.get("schedule_value", ""))[:40],
+                    str(task.get("mode", "notify") or "notify")[:20],
+                    max(0, int(task.get("task_id", 0) or 0)),
+                    str(task.get("status", "active") or "active")[:20],
+                    1 if task.get("enabled", True) else 0,
+                    float(task.get("created_at", 0) or 0),
+                    str(task.get("last_fired_slot", "") or "")[:120],
+                    float(task.get("last_fired_at", 0) or 0),
+                    str(task.get("last_fire_status", "") or "")[:40],
+                    task_id,
+                ),
+            )
+            self._conn.commit()
+            return cursor.rowcount > 0
+
+    def delete_scheduled(self, task_id):
+        task_id = int(task_id or 0)
+        if task_id <= 0:
+            return False
+        with self._lock:
+            cursor = self._conn.execute(
+                "DELETE FROM scheduled_tasks WHERE id=?", (task_id,)
+            )
+            self._conn.commit()
+            return cursor.rowcount > 0
+
     # ---------- automation evaluation (observe-only) ----------
     def record_eval_run(self, task_id, tier, ui_mode, permissions_json,
                         confirm_count, plan_confirm_count, safety_count,
@@ -859,6 +962,9 @@ class MemoryStore:
 
     def close(self):
         with self._lock:
+            if self._closed:
+                return
+            self._closed = True
             try:
                 self._conn.commit()
             finally:

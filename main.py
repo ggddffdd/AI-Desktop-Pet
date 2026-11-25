@@ -84,6 +84,7 @@ from app import selection_reader
 from app.region_capture import RegionSelector
 from app.screen_ocr import ScreenOcrWorker
 from app.reminders import ReminderMonitor
+from app.task_scheduler import TaskScheduler
 from app.first_run import FirstRunDialog, should_show
 
 
@@ -190,13 +191,14 @@ def main():
         pet, conf.get("system", {}).get("auto_hide_fullscreen", True)
     )
     reminder_monitor = ReminderMonitor(conf, parent=app)
+    background_scheduler = TaskScheduler(getattr(chat, "memory", None), conf)
     settings = SettingsPanel(
         pet, chat, voice_bar, fullscreen_watcher=fullscreen_watcher,
-        reminder_monitor=reminder_monitor,
+        reminder_monitor=reminder_monitor, scheduler=background_scheduler,
     )
     memory_panel = MemoryPanel(chat)
     audit_panel = AuditPanel(chat)
-    task_panel = TaskPanel(chat)
+    task_panel = TaskPanel(chat, scheduler=background_scheduler)
     project_panel = ProjectPanel(chat)
 
     def show_system_reminder(title, message):
@@ -208,6 +210,63 @@ def main():
 
     reminder_monitor.reminder.connect(show_system_reminder)
     fullscreen_watcher.hidden_changed.connect(reminder_monitor.set_quiet)
+
+    def scheduled_tick():
+        """到点只发通知 / 发起续跑；调度器本身不执行任何工具或模型动作。"""
+        sync_scheduled_timer()  # 设置页改了间隔也能生效，不变则不动 timer
+        try:
+            events = background_scheduler.due()
+        except Exception:
+            return
+        for event in events:
+            mode = str(event.get("mode", "notify"))
+            if mode != "missed":
+                background_scheduler.mark_fired(event["id"], event["slot"])
+            reason = str(event.get("reason", "") or "")
+            if mode == "resume" and int(event.get("task_id", 0) or 0) > 0:
+                try:
+                    if chat.resume_task(event["task_id"]):
+                        open_chat()
+                except Exception:
+                    pass
+                text = (
+                    f"{event['goal']}（已发起定时续跑；每一步仍需确认，高风险步骤逐项确认）"
+                )
+            else:
+                text = f"{event['goal']}；到点只提醒，去任务记录的定时任务页点“立即开始”。"
+                if reason:
+                    text += f" 说明：{reason}"
+            try:
+                tray.showMessage("小伴 · 定时任务到点", text, msecs=10000)
+            except Exception:
+                pass
+            chat.append_status(f"⏰ 定时任务 #{event['id']}：{text}")
+
+    scheduled_timer = QTimer(app)
+    scheduled_timer.timeout.connect(scheduled_tick)
+
+    def sync_scheduled_timer():
+        interval = max(5, int(background_scheduler.config["check_interval_seconds"])) * 1000
+        if scheduled_timer.interval() != interval:
+            scheduled_timer.setInterval(interval)
+        if not scheduled_timer.isActive():
+            scheduled_timer.start()
+
+    def start_scheduled(goal, ref_id):
+        """手动点「立即开始」：只把目标送进对话，不跳过任何确认闸门。"""
+        task_panel.hide()
+        if ref_id > 0 and chat.memory is not None:
+            try:
+                row = chat.memory.task_row(ref_id)
+            except Exception:
+                row = None
+            if row and str(row.get("status", "")) == "interrupted":
+                if chat.resume_task(ref_id):
+                    open_chat()
+                    return
+        open_chat(goal)
+
+    task_panel.scheduled_start_requested.connect(start_scheduled)
 
     def open_chat(text=""):
         # QWidget.show() on a minimized window does not restore it on Windows.
@@ -1166,6 +1225,7 @@ def main():
     voice_bar.reposition(pet)
     voice_bar.show()
     reminder_monitor.start()
+    sync_scheduled_timer()
 
     if sys.argv[1:]:
         QTimer.singleShot(0, lambda: handle_ipc(initial_payload))

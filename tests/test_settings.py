@@ -312,6 +312,49 @@ class SettingsPanelTests(unittest.TestCase):
         self.assertTrue(data["permissions"]["allow_all_once"])
         self.assertEqual(self.panel.all_once_lesson_label.text(), lesson)
 
+    def test_background_queue_lesson_is_visible_and_honest(self):
+        text = self.panel.background_lesson_label.text()
+        self.assertIn("① 开启", text)
+        self.assertIn("② 添加", text)
+        self.assertIn("③ 验证", text)
+        self.assertIn("任务记录 → 定时任务", text)
+        guard = self.panel.background_guard_label.text()
+        self.assertIn("默认只提醒", guard)
+        self.assertIn("不自动点确认", guard)
+        self.assertIn("高风险步骤仍逐项确认", guard)
+        self.assertIn("错过时间默认不补跑", guard)
+        self.assertFalse(self.panel.background_resume_check.isChecked())
+
+    def test_background_queue_settings_roundtrip_and_apply(self):
+        class _Scheduler:
+            def __init__(self):
+                self.applied = []
+
+            def apply_config(self, config):
+                self.applied.append(config)
+
+        scheduler = _Scheduler()
+        panel = SettingsPanel(
+            self.pet, self.chat, self.voice, fullscreen_watcher=self.watcher,
+            scheduler=scheduler,
+        )
+        self.addCleanup(panel.close)
+        panel.background_check.setChecked(True)
+        panel.background_resume_check.setChecked(True)
+        panel.background_interval_spin.setValue(45)
+        panel.background_missed_combo.setCurrentIndex(1)
+        with patch("app.settings_panel.explorer_menu.is_enabled", return_value=False):
+            panel._save()
+        with open(cfg.CONFIG_PATH, encoding="utf-8") as handle:
+            data = json.load(handle)
+        bg = data["background"]
+        self.assertTrue(bg["enabled"])
+        self.assertTrue(bg["allow_resume"])
+        self.assertEqual(bg["check_interval_seconds"], 45)
+        self.assertEqual(bg["missed_policy"], "latest")
+        self.assertEqual(len(scheduler.applied), 1)
+        self.assertTrue(scheduler.applied[0]["background"]["enabled"])
+
 
 if __name__ == "__main__":
     unittest.main()

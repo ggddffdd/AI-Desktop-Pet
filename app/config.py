@@ -136,6 +136,15 @@ DEFAULTS = {
         "daily_time": "09:00",
         "daily_message": "",
     },
+    "background": {
+        # 后台任务队列：到点只提醒，不自动执行；续跑已中断任务需显式开启。
+        "enabled": True,
+        "check_interval_seconds": 30,
+        "grace_seconds": 3600,
+        "missed_policy": "skip",
+        "allow_resume": False,
+        "max_tasks": 30,
+    },
     "agent": {
         "max_steps": 6,
         "max_actions_per_step": 2,
@@ -317,7 +326,7 @@ def load():
         data = {}
     merged = _deep_merge(copy.deepcopy(DEFAULTS), data)
     # A hand-edited config may set a section to null or a string; keep callers simple.
-    for section in ("ai", "pet", "system", "permissions", "reminders", "agent"):
+    for section in ("ai", "pet", "system", "permissions", "reminders", "background", "agent"):
         if not isinstance(merged.get(section), dict):
             merged[section] = {}
     merged = migrate_config(merged)

@@ -105,7 +105,7 @@ class KeyDialog(QDialog):
 class SettingsPanel(QDialog):
     def __init__(
         self, pet, chat, voice_bar, fullscreen_watcher=None,
-        reminder_monitor=None, parent=None,
+        reminder_monitor=None, scheduler=None, parent=None,
     ):
         super().__init__(parent)
         self.pet = pet
@@ -113,6 +113,7 @@ class SettingsPanel(QDialog):
         self.voice_bar = voice_bar
         self.fullscreen_watcher = fullscreen_watcher
         self.reminder_monitor = reminder_monitor
+        self.scheduler = scheduler
         self.config = cfg.load()
 
         self.setWindowTitle("小伴 · 设置")
@@ -440,6 +441,33 @@ class SettingsPanel(QDialog):
         self.daily_message_edit.setMaxLength(200)
         self.daily_message_edit.setPlaceholderText("例如：站起来活动一下，检查今天的计划")
         form.addRow("提醒内容", self.daily_message_edit)
+
+        form.addRow(self._section("后台任务队列（到点提醒，不自动放行副作用）"))
+        self.background_lesson_label = self._hint(
+            "① 开启：打开下面的队列开关；② 添加：桌宠右键 → 任务记录 → 定时任务 → 新增任务，"
+            "填目标、一次性/每天/间隔、到点方式；③ 验证：到点看系统通知，再回定时任务页看"
+            "“上次已触发”；点“立即开始”才会把目标送进对话。"
+        )
+        form.addRow(self.background_lesson_label)
+        self.background_guard_label = self._hint(
+            "护栏：默认只提醒，绝不自动点确认、不自动打开软件；“定时续跑”还要额外开启，"
+            "且只对已中断任务生效，高风险步骤仍逐项确认。错过时间默认不补跑，避免重复副作用。"
+        )
+        form.addRow(self.background_guard_label)
+        self.background_check = QCheckBox("启用后台任务队列")
+        form.addRow("", self.background_check)
+        self.background_resume_check = QCheckBox(
+            "允许定时续跑已中断任务（默认关，高风险步骤仍逐项确认）"
+        )
+        form.addRow("", self.background_resume_check)
+        self.background_interval_spin = QSpinBox()
+        self.background_interval_spin.setRange(5, 3600)
+        self.background_interval_spin.setSuffix(" 秒")
+        form.addRow("队列检查间隔", self.background_interval_spin)
+        self.background_missed_combo = QComboBox()
+        self.background_missed_combo.addItem("错过不补跑（推荐）", "skip")
+        self.background_missed_combo.addItem("错过按最近一次补提醒", "latest")
+        form.addRow("错过策略", self.background_missed_combo)
 
         form.addRow(self._section("主动提示（在你做事的那一刻才开口，不后台轮询）"))
         self.proactive_check = QCheckBox("启用主动提示")
@@ -881,6 +909,18 @@ class SettingsPanel(QDialog):
         self.daily_message_edit.setText(str(reminders.get("daily_message", "") or "")[:200])
         self._sync_reminder_controls()
 
+        background = self.config.get("background", {})
+        if not isinstance(background, dict):
+            background = {}
+        self.background_check.setChecked(bool(background.get("enabled", True)))
+        self.background_resume_check.setChecked(bool(background.get("allow_resume", False)))
+        self.background_interval_spin.setValue(
+            max(5, min(3600, int(background.get("check_interval_seconds", 30) or 30)))
+        )
+        missed = str(background.get("missed_policy", "skip") or "skip")
+        index = self.background_missed_combo.findData(missed)
+        self.background_missed_combo.setCurrentIndex(max(0, index))
+
         proactive = self.config.get("proactive", {})
         if not isinstance(proactive, dict):
             proactive = {}
@@ -1291,6 +1331,14 @@ class SettingsPanel(QDialog):
             "daily_time": self.daily_time_edit.time().toString("HH:mm"),
             "daily_message": self.daily_message_edit.text().strip()[:200],
         }
+        data["background"] = {
+            "enabled": bool(self.background_check.isChecked()),
+            "allow_resume": bool(self.background_resume_check.isChecked()),
+            "check_interval_seconds": int(self.background_interval_spin.value()),
+            "missed_policy": str(self.background_missed_combo.currentData() or "skip"),
+            "grace_seconds": 3600,
+            "max_tasks": 30,
+        }
         old_proactive = data.get("proactive")
         if not isinstance(old_proactive, dict):
             old_proactive = {}
@@ -1344,6 +1392,8 @@ class SettingsPanel(QDialog):
         if self.reminder_monitor is not None:
             self.reminder_monitor.apply_config(cfg.load())
             self.reminder_monitor.start()
+        if self.scheduler is not None:
+            self.scheduler.apply_config(cfg.load())
         self.chat.apply_config(cfg.load())
         self.status_label.setText("已保存并应用")
         self.accept()

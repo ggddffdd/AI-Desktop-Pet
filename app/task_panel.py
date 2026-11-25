@@ -4,22 +4,30 @@ The journal is read-only for history. "带回对话" only pre-fills the original
 goal; "继续任务" explicitly resumes one interrupted task and never replays a
 successful or in-flight action automatically.
 """
+import re
 import time
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QDateTime, Qt, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QComboBox,
+    QDateTimeEdit,
     QDialog,
+    QFormLayout,
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QLineEdit,
     QProgressBar,
     QPushButton,
+    QSpinBox,
+    QTabWidget,
     QTableWidget,
     QTableWidgetItem,
     QTextBrowser,
     QVBoxLayout,
+    QWidget,
 )
 
 from . import batch_presentation
@@ -43,14 +51,117 @@ STATUS_COLORS = {
 }
 
 
+class ScheduleDialog(QDialog):
+    """新增定时任务：只描述「何时、提醒什么」，不授予任何执行权限。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("小伴 · 新增定时任务")
+        self.setMinimumWidth(430)
+        form = QFormLayout(self)
+        form.setContentsMargins(18, 16, 18, 14)
+        form.setSpacing(9)
+
+        form.addRow(QLabel("到点只提醒；真正执行仍需在对话里确认。"))
+        self.goal_edit = QLineEdit()
+        self.goal_edit.setPlaceholderText("例如：九点检查今日计划")
+        self.goal_edit.setMaxLength(2000)
+        form.addRow("目标文字", self.goal_edit)
+
+        self.kind_combo = QComboBox()
+        self.kind_combo.addItem("一次性（指定日期时间）", "once")
+        self.kind_combo.addItem("每天（HH:mm）", "daily")
+        self.kind_combo.addItem("每隔 N 分钟", "interval")
+        form.addRow("重复方式", self.kind_combo)
+
+        self.when_edit = QDateTimeEdit()
+        self.when_edit.setCalendarPopup(True)
+        self.when_edit.setDisplayFormat("yyyy-MM-dd HH:mm")
+        self.when_edit.setDateTime(QDateTime.currentDateTime().addSecs(3600))
+        form.addRow("执行时间", self.when_edit)
+
+        self.daily_edit = QLineEdit("09:00")
+        self.daily_edit.setPlaceholderText("09:00")
+        form.addRow("每天时刻", self.daily_edit)
+
+        self.interval_spin = QSpinBox()
+        self.interval_spin.setRange(1, 43200)
+        self.interval_spin.setValue(60)
+        self.interval_spin.setSuffix(" 分钟")
+        form.addRow("间隔", self.interval_spin)
+
+        self.mode_combo = QComboBox()
+        self.mode_combo.addItem("只提醒（默认，最安全）", "notify")
+        self.mode_combo.addItem("定时续跑已中断任务（需设置里开启）", "resume")
+        form.addRow("到点方式", self.mode_combo)
+
+        self.ref_edit = QLineEdit()
+        self.ref_edit.setPlaceholderText("任务记录里的编号，仅续跑模式需要")
+        form.addRow("续跑任务编号", self.ref_edit)
+
+        self.note_edit = QLineEdit()
+        self.note_edit.setPlaceholderText("可选备注")
+        form.addRow("备注", self.note_edit)
+
+        row = QHBoxLayout()
+        row.addStretch(1)
+        cancel = QPushButton("取消")
+        cancel.clicked.connect(self.reject)
+        save = QPushButton("加入队列")
+        save.setDefault(True)
+        save.clicked.connect(self.accept)
+        row.addWidget(cancel)
+        row.addWidget(save)
+        form.addRow(row)
+
+    def payload(self):
+        """返回给调度器的安全参数；任何坏输入返回 None，不半写入。"""
+        goal = self.goal_edit.text().strip()
+        kind = str(self.kind_combo.currentData() or "notify")
+        mode = str(self.mode_combo.currentData() or "notify")
+        if not goal or kind not in {"once", "daily", "interval"}:
+            return None
+        if kind == "once":
+            value = int(self.when_edit.dateTime().toSecsSinceEpoch())
+            if value <= int(time.time()) + 30:
+                return None
+        elif kind == "daily":
+            value = self.daily_edit.text().strip()
+            if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", value):
+                return None
+        else:
+            value = max(1, int(self.interval_spin.value())) * 60
+            if not 60 <= value <= 30 * 86400:
+                return None
+        ref = 0
+        if mode == "resume":
+            try:
+                ref = int(self.ref_edit.text().strip())
+            except (TypeError, ValueError):
+                return None
+            if ref <= 0:
+                return None
+        return {
+            "goal": goal,
+            "schedule_kind": kind,
+            "schedule_value": value,
+            "mode": mode,
+            "task_id": ref,
+            "note": self.note_edit.text().strip()[:500],
+        }
+
+
 class TaskPanel(QDialog):
     resume_requested = Signal(str)  # prefill the original goal
     continue_requested = Signal(int)  # resume an interrupted task by id
+    scheduled_start_requested = Signal(str, int)  # goal, referenced task id
 
-    def __init__(self, chat, parent=None):
+    def __init__(self, chat, scheduler=None, parent=None):
         super().__init__(parent)
         self.chat = chat
+        self.scheduler = scheduler
         self._rows = []
+        self._sched_rows = []
         self._batch_views = {}
         self._project_filter = None
         self.setWindowTitle("小伴 · 任务记录")
@@ -65,6 +176,7 @@ class TaskPanel(QDialog):
         self.resize(900, 590)
         self._build()
         self.refresh()
+        self.refresh_scheduled()
 
     def _store(self):
         return getattr(self.chat, "memory", None)
@@ -73,10 +185,17 @@ class TaskPanel(QDialog):
         root = QVBoxLayout(self)
         root.setContentsMargins(22, 18, 22, 16)
         root.setSpacing(10)
+        self.tabs = QTabWidget()
+        root.addWidget(self.tabs, 1)
 
+        # ---- 第一页：历史任务（控件名保持不变，既有判据无需改） ----
+        history = QWidget()
+        hv = QVBoxLayout(history)
+        hv.setContentsMargins(0, 0, 0, 0)
+        hv.setSpacing(10)
         title = QLabel("任务记录")
         title.setStyleSheet("font-size: 20px; font-weight: 600;")
-        root.addWidget(title)
+        hv.addWidget(title)
         subtitle = QLabel(
             "记录每次请求的目标、计划、动作和结果。进程崩溃后未结束的任务会标为“已中断”；"
             "“继续任务”会带着原目标和已完成动作重新运行，但不会自动重放已成功动作；"
@@ -84,7 +203,7 @@ class TaskPanel(QDialog):
         )
         subtitle.setWordWrap(True)
         subtitle.setStyleSheet("color: #777;")
-        root.addWidget(subtitle)
+        hv.addWidget(subtitle)
 
         self.table = QTableWidget(0, 7)
         self.table.setHorizontalHeaderLabels(
@@ -103,7 +222,7 @@ class TaskPanel(QDialog):
         header.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(6, QHeaderView.ResizeMode.Stretch)
-        root.addWidget(self.table, 1)
+        hv.addWidget(self.table, 1)
 
         self.batch_detail = QTextBrowser()
         self.batch_detail.setReadOnly(True)
@@ -113,7 +232,7 @@ class TaskPanel(QDialog):
             "QTextBrowser{background:#FAFAFA;border:1px solid #E0E0E0;"
             "border-radius:6px;padding:4px;color:#444;font-size:11px;}"
         )
-        root.addWidget(self.batch_detail)
+        hv.addWidget(self.batch_detail)
 
         footer = QHBoxLayout()
         self.status = QLabel("")
@@ -133,7 +252,199 @@ class TaskPanel(QDialog):
         close = QPushButton("关闭")
         close.clicked.connect(self.accept)
         footer.addWidget(close)
-        root.addLayout(footer)
+        hv.addLayout(footer)
+        self.tabs.addTab(history, "任务历史")
+
+        # ---- 第二页：后台定时任务（到点只提醒，不自动放行副作用） ----
+        scheduled = QWidget()
+        sv = QVBoxLayout(scheduled)
+        sv.setContentsMargins(0, 0, 0, 0)
+        sv.setSpacing(10)
+        head = QLabel("后台任务队列")
+        head.setStyleSheet("font-size: 20px; font-weight: 600;")
+        sv.addWidget(head)
+        tip = QLabel(
+            "到点只把目标放进待启动队列并发通知；点“立即开始”才送进对话，之后每步仍要确认。"
+            "“定时续跑”需先在设置里开启，且只适用于已中断的任务；高风险步骤依旧逐项确认。"
+        )
+        tip.setWordWrap(True)
+        tip.setStyleSheet("color: #777;")
+        sv.addWidget(tip)
+
+        self.sched_table = QTableWidget(0, 6)
+        self.sched_table.setHorizontalHeaderLabels(
+            ["编号", "目标", "重复规则", "到点方式", "下次运行", "状态 / 上次触发"]
+        )
+        self.sched_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.sched_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.sched_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.sched_table.itemSelectionChanged.connect(self._update_sched_buttons)
+        self.sched_table.verticalHeader().setVisible(False)
+        sched_header = self.sched_table.horizontalHeader()
+        sched_header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        sched_header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        sched_header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        sched_header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+        sched_header.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
+        sched_header.setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
+        sv.addWidget(self.sched_table, 1)
+
+        sched_footer = QHBoxLayout()
+        self.sched_status = QLabel("")
+        self.sched_status.setStyleSheet("color: #777;")
+        sched_footer.addWidget(self.sched_status, 1)
+        self.sched_add_btn = QPushButton("新增任务")
+        self.sched_add_btn.clicked.connect(self._add_scheduled)
+        sched_footer.addWidget(self.sched_add_btn)
+        self.sched_toggle_btn = QPushButton("暂停")
+        self.sched_toggle_btn.setEnabled(False)
+        self.sched_toggle_btn.clicked.connect(self._toggle_scheduled)
+        sched_footer.addWidget(self.sched_toggle_btn)
+        self.sched_start_btn = QPushButton("立即开始")
+        self.sched_start_btn.setEnabled(False)
+        self.sched_start_btn.setToolTip("把目标送进对话；真正执行仍需正常确认。")
+        self.sched_start_btn.clicked.connect(self._start_scheduled)
+        sched_footer.addWidget(self.sched_start_btn)
+        self.sched_delete_btn = QPushButton("删除")
+        self.sched_delete_btn.setEnabled(False)
+        self.sched_delete_btn.clicked.connect(self._delete_scheduled)
+        sched_footer.addWidget(self.sched_delete_btn)
+        sched_refresh = QPushButton("刷新")
+        sched_refresh.clicked.connect(self.refresh_scheduled)
+        sched_footer.addWidget(sched_refresh)
+        sv.addLayout(sched_footer)
+        self.tabs.addTab(scheduled, "定时任务")
+
+    def set_scheduler(self, scheduler):
+        self.scheduler = scheduler
+        self.refresh_scheduled()
+
+    # ---------- 后台定时任务页 ----------
+    def refresh_scheduled(self):
+        if self.scheduler is None:
+            self._sched_rows = []
+            self.sched_table.setRowCount(0)
+            self.sched_status.setText("后台任务队列尚未就绪。")
+            return
+        try:
+            rows = self.scheduler.tasks()
+        except Exception as exc:
+            rows = []
+            self.sched_status.setText(f"读取定时任务失败：{exc}")
+        self._sched_rows = rows
+        self.sched_table.setRowCount(len(rows))
+        for index, task in enumerate(rows):
+            kind = str(task.get("schedule_kind", ""))
+            value = task.get("schedule_value", "")
+            if kind == "once":
+                rule = "一次性 " + time.strftime(
+                    "%m-%d %H:%M", time.localtime(float(value or 0))
+                )
+            elif kind == "daily":
+                rule = f"每天 {value}"
+            else:
+                rule = f"每 {int(float(value or 0)) // 60} 分钟"
+            if self.scheduler is not None:
+                mode_label, downgrade_reason = self.scheduler.mode_text(task)
+            else:
+                mode_label, downgrade_reason = "只提醒", ""
+            state = {
+                "active": "启用", "paused": "已暂停",
+                "done": "已结束", "cancelled": "已取消",
+            }.get(task.get("status", ""), task.get("status", ""))
+            last = str(task.get("last_fire_status", "") or "")
+            if last == "missed":
+                state += " · 上次错过未补跑"
+            elif last == "fired":
+                state += " · 上次已触发"
+            values = [
+                str(task.get("id", 0)),
+                str(task.get("goal", "")),
+                rule + (f" · {task['note']}" if task.get("note") else ""),
+                mode_label,
+                self.scheduler.next_run_text(task),
+                state,
+            ]
+            for column, text in enumerate(values):
+                cell = QTableWidgetItem(text)
+                cell.setToolTip(
+                    downgrade_reason if column == 3 and downgrade_reason else text
+                )
+                self.sched_table.setItem(index, column, cell)
+        self.sched_status.setText(
+            f"共 {len(rows)} 条定时任务；到点只提醒，不自动放行副作用。"
+            if rows else "还没有定时任务。"
+        )
+        self._update_sched_buttons()
+
+    def _sched_selection(self):
+        row = self.sched_table.currentRow()
+        if 0 <= row < len(self._sched_rows):
+            return self._sched_rows[row]
+        return None
+
+    def _update_sched_buttons(self):
+        task = self._sched_selection()
+        self.sched_add_btn.setEnabled(self.scheduler is not None)
+        for button in (
+            self.sched_toggle_btn, self.sched_start_btn, self.sched_delete_btn
+        ):
+            button.setEnabled(task is not None)
+        if task is not None:
+            self.sched_toggle_btn.setText(
+                "恢复" if task.get("status") == "paused" else "暂停"
+            )
+
+    def _add_scheduled(self):
+        if self.scheduler is None:
+            self.sched_status.setText("后台任务队列尚未就绪。")
+            return
+        dialog = ScheduleDialog(self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        payload = dialog.payload()
+        if payload is None:
+            self.sched_status.setText("参数无效：目标为空、时间已过或续跑编号不正确。")
+            return
+        task = self.scheduler.add(**payload)
+        self.sched_status.setText(
+            f"已加入队列 #{task['id']}。" if task else "未能加入队列，请检查参数或上限。"
+        )
+        self.refresh_scheduled()
+
+    def _toggle_scheduled(self):
+        task = self._sched_selection()
+        if task is None or self.scheduler is None:
+            return
+        task_id = int(task.get("id", 0) or 0)
+        if task.get("status") == "paused":
+            ok = self.scheduler.resume(task_id)
+            self.sched_status.setText("任务已恢复。" if ok else "恢复失败。")
+        else:
+            ok = self.scheduler.pause(task_id)
+            self.sched_status.setText("任务已暂停。" if ok else "暂停失败。")
+        self.refresh_scheduled()
+
+    def _start_scheduled(self):
+        task = self._sched_selection()
+        if task is None:
+            return
+        goal = str(task.get("goal", "") or "").strip()
+        if not goal:
+            self.sched_status.setText("这条任务没有可送进对话的目标。")
+            return
+        self.scheduled_start_requested.emit(goal, int(task.get("task_id", 0) or 0))
+        self.hide()
+
+    def _delete_scheduled(self):
+        task = self._sched_selection()
+        if task is None or self.scheduler is None:
+            return
+        if self.scheduler.remove(int(task.get("id", 0) or 0)):
+            self.sched_status.setText("定时任务已删除。")
+        else:
+            self.sched_status.setText("删除失败。")
+        self.refresh_scheduled()
 
     def refresh(self):
         store = self._store()
@@ -310,6 +621,7 @@ class TaskPanel(QDialog):
             if self._project_filter else "小伴 · 任务记录"
         )
         self.refresh()
+        self.refresh_scheduled()
         self.show()
         self.raise_()
         self.activateWindow()
