@@ -21,8 +21,74 @@ class ActionValidationTests(unittest.TestCase):
             actions.validate("open_website", {"url": "https://user:pass@example.com/"})
 
     def test_open_app_rejects_unknown_app(self):
-        with self.assertRaises(ValueError):
-            actions.validate("open_app", {"app": "powershell"})
+        # v0.22.0：本机发现层查无此应用时仍如实拒绝（确定性：打桩发现层）。
+        with patch("app.app_discovery.find_app", return_value=None):
+            with self.assertRaises(ValueError):
+                actions.validate("open_app", {"app": "not_installed_app_xyz"})
+
+    def test_open_app_rejects_path_like_name(self):
+        # 只按应用名称发现，不接受路径、特殊字符、控制字符、超长串。
+        for bad in (
+            "C:/Windows/System32/cmd.exe", r"C:\evil\run.exe", "..",
+            "微信\nextra", "a" * 65, "", None, "  ",
+        ):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    actions.validate("open_app", {"app": bad})
+
+    def test_open_app_resolves_discovered_app(self):
+        # 点名「微信」：发现层命中即放行，value 为小写名字供 execute 复用。
+        self.addCleanup(actions._DISCOVERED_APPS.pop, "微信", None)
+        with patch(
+            "app.app_discovery.find_app",
+            return_value=("微信", r"C:\Program Files\Tencent\WeChat\WeChat.exe"),
+        ):
+            label, value = actions.validate("open_app", {"app": "微信"})
+        self.assertEqual(label, "打开应用：微信")
+        self.assertEqual(value, "微信")
+        # validate 缓存了发现结果，execute 不再重新发现。
+        self.assertIn("微信", actions._DISCOVERED_APPS)
+
+    def test_open_app_execute_discovered_exe(self):
+        actions._DISCOVERED_APPS["微信"] = (
+            "微信", r"C:\Program Files\Tencent\WeChat\WeChat.exe",
+        )
+        try:
+            with patch("app.actions.subprocess.Popen") as popen:
+                self.assertEqual(actions.execute("open_app", "微信"), "已启动微信。")
+            popen.assert_called_once_with(
+                [r"C:\Program Files\Tencent\WeChat\WeChat.exe"], close_fds=True
+            )
+        finally:
+            actions._DISCOVERED_APPS.pop("微信", None)
+
+    def test_open_app_execute_discovered_lnk_uses_startfile(self):
+        actions._DISCOVERED_APPS["某软件"] = ("某软件", r"C:\Users\x\Desktop\某软件.lnk")
+        try:
+            with patch("app.actions.os.startfile") as startfile:
+                self.assertEqual(actions.execute("open_app", "某软件"), "已启动某软件。")
+            startfile.assert_called_once_with(r"C:\Users\x\Desktop\某软件.lnk")
+        finally:
+            actions._DISCOVERED_APPS.pop("某软件", None)
+
+    def test_open_app_execute_unknown_refuses(self):
+        with patch("app.app_discovery.find_app", return_value=None):
+            with self.assertRaises(ValueError):
+                actions.execute("open_app", "ghost_app_xyz")
+
+    def test_open_app_builtin_path_unchanged(self):
+        label, value = actions.validate("open_app", {"app": "notepad"})
+        self.assertEqual(label, "打开应用：记事本")
+        self.assertEqual(value, "notepad")
+
+    def test_open_app_builtin_chinese_alias(self):
+        # 用户喊中文「计算器」「画图」直连内置四件套，不绕发现层。
+        for name, key in (("计算器", "calculator"), ("画图", "paint"),
+                          ("记事本", "notepad"), ("文件资源管理器", "explorer")):
+            with self.subTest(name=name):
+                label, value = actions.validate("open_app", {"app": name})
+                self.assertEqual(value, key)
+                self.assertIn(name, label)
 
     def test_adjust_volume_rejects_unknown_direction(self):
         with self.assertRaises(ValueError):

@@ -870,6 +870,28 @@ class ChatPanel(QWidget):
         if not text:
             text = "请解释这段本地 OCR 文字。" if self.pending_ocr else "请分析这张截图。"
         if self._busy:
+            # v0.22.0：任务运行中打字不再静默吞掉（曾导致用户连按 16 次
+            # 「停下」零反馈）。停止词与语音通道共用同一套本地判定，立即
+            # 取消当前任务；普通内容排队，等当前任务结束后自动发送。
+            intent = classify_voice_interrupt(text)
+            if intent == "emergency":
+                self.input.clear()
+                self.voice_queue.clear()
+                if self.worker is not None:
+                    self.worker.cancel()
+                self.emergency_interrupt.emit()
+                self.append_status("收到紧急停止指令：正在取消当前任务并回滚已执行动作…")
+                return
+            if intent == "stop":
+                self.input.clear()
+                self.voice_queue.clear()
+                if self.worker is not None:
+                    self.worker.cancel()
+                self.append_status("收到停止指令：正在停止当前任务…")
+                return
+            self.input.clear()
+            self.voice_queue.append(text)
+            self.append_status(f"任务运行中，这条先排队了：{text[:60]}")
             return
         image_url = self.pending_image
         ocr_text = self.pending_ocr

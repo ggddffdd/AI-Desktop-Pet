@@ -78,6 +78,36 @@ class CapabilityRegistryTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             capabilities.validate("open_app", {"app": "calculator"}, policy=policy)
 
+    def test_open_app_discovered_name_passes_builtin_gate(self):
+        # v0.22.0：设置页勾选闸门只管内置四件套；按名字发现的本机应用
+        # （如微信）放行——open_app 仍是 normal 风险、照常确认+审计。
+        policy = capabilities.policy_from_config({
+            "permissions": {"apps": ["notepad"]}
+        })
+        from unittest.mock import patch
+        with patch(
+            "app.app_discovery.find_app",
+            return_value=("微信", r"C:\Program Files\Tencent\WeChat\WeChat.exe"),
+        ):
+            label, value = capabilities.validate(
+                "open_app", {"app": "微信"}, policy=policy
+            )
+        self.assertEqual(value, "微信")
+        self.assertIn("微信", label)
+        # 内置应用即使通过发现层同名出现，勾选闸门依然生效。
+        with self.assertRaises(ValueError):
+            capabilities.validate("open_app", {"app": "calculator"}, policy=policy)
+
+    def test_open_app_tool_schema_accepts_free_text(self):
+        # 工具 schema 不再是四件套 enum，模型可以传任意应用名。
+        registry = capabilities.registry()
+        spec = registry.tool_specs()
+        open_app = next(t["function"] for t in spec if t["function"]["name"] == "open_app")
+        params = open_app["parameters"]
+        app_param = params["properties"]["app"]
+        self.assertNotIn("enum", app_param)
+        self.assertEqual(app_param["type"], "string")
+
     def test_browser_toggle_is_enforced(self):
         policy = capabilities.policy_from_config({
             "permissions": {"allow_browser": False}

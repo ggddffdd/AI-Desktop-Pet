@@ -27,6 +27,55 @@ APP_PROCESS_NAMES = {
     "paint": {"mspaint.exe", "paintstudio.view.exe"},
 }
 
+# v0.22.0 open_app 任意应用：validate 解析到的本机应用缓存（名字小写 ->
+# (标题, 启动目标)）。execute/revalidate 优先复用缓存，miss 时重新发现，
+# 应用被卸载时会如实报错而不是带着旧路径硬启。
+_DISCOVERED_APPS = {}
+
+# 应用名禁止出现的内容：路径分隔符/Windows 文件名非法字符/控制字符。
+# open_app 只按「应用名称」发现本机安装，不接受直接给路径。
+_APP_NAME_FORBIDDEN_RE = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
+
+
+def _validate_open_app(key):
+    """open_app 允许任意本机已安装应用：先查内置四件套，再按名字发现。"""
+    if not isinstance(key, str) or not key.strip():
+        raise ValueError("请告诉小伴要打开哪个应用（应用名称）")
+    name = key.strip()
+    if len(name) > 64 or _APP_NAME_FORBIDDEN_RE.search(name):
+        raise ValueError("应用名只能是名称本身，不接受路径或特殊字符")
+    lower = name.lower()
+    if lower in APPS:
+        title, _exe = APPS[lower]
+        return f"打开应用：{title}", lower
+    # 内置四件套的中文显示名反查（用户喊「计算器」「画图」不用绕发现层）。
+    for akey, (atitle, _exe) in APPS.items():
+        if name == atitle:
+            return f"打开应用：{atitle}", akey
+    from . import app_discovery
+    hit = app_discovery.find_app(name)
+    if hit is None:
+        raise ValueError(
+            f"没有在本机找到叫「{name}」的应用（已查开始菜单、桌面快捷方式、"
+            "系统应用注册表和 PATH）；请确认应用名称，或先安装它"
+        )
+    title, _launcher = hit
+    _DISCOVERED_APPS[lower] = hit
+    return f"打开应用：{title}", lower
+
+
+def _resolve_open_app(key):
+    """Resolve a previously validated open_app value to (title, launcher)."""
+    if key in APPS:
+        return APPS[key]
+    hit = _DISCOVERED_APPS.get(key)
+    if hit is None:
+        from . import app_discovery
+        hit = app_discovery.find_app(key)
+        if hit is None:
+            raise ValueError("找不到这个应用，启动已取消")
+    return hit
+
 ACTION_NAMES = {
     "open_website", "browser_navigate", "browser_click", "browser_fill",
     "clipboard_write", "start_menu_open", "window_control", "media_control",
@@ -182,14 +231,15 @@ def validate(name, arguments):
             raise ValueError("只允许打开标准 HTTP 或 HTTPS 网址")
         return f"打开网站：{url}", url
 
-    if name in {"open_app", "focus_app"}:
+    if name == "open_app":
+        return _validate_open_app(arguments.get("app"))
+
+    if name == "focus_app":
         key = arguments.get("app")
         if not isinstance(key, str) or key.lower() not in APPS:
             raise ValueError("这个应用不在允许操作的清单中")
         key = key.lower()
         title, _exe = APPS[key]
-        if name == "open_app":
-            return f"打开应用：{title}", key
         hwnd, window_title = _find_app_window(key, arguments.get("hwnd"))
         if hwnd is None:
             raise ValueError(f"{title}目标窗口已关闭或当前没有可用窗口")
@@ -611,10 +661,14 @@ def execute(name, value):
         if not webbrowser.open(value, new=2):
             raise RuntimeError("Windows 没有成功打开默认浏览器")
         return "已请求默认浏览器打开网页。"
-    if name == "open_app" and value in APPS:
-        _title, executable = APPS[value]
-        subprocess.Popen([executable], close_fds=True)
-        return f"已启动{_title}。"
+    if name == "open_app":
+        title, launcher = _resolve_open_app(value)
+        if str(launcher).lower().endswith(".lnk"):
+            # 快捷方式等价于双击启动（ShellExecute），Shell 不参与。
+            os.startfile(launcher)
+        else:
+            subprocess.Popen([launcher], close_fds=True)
+        return f"已启动{title}。"
     if name == "focus_app":
         app = value["app"]
         hwnd = value["hwnd"]

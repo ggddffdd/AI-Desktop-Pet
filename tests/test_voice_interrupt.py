@@ -10,6 +10,7 @@
 """
 import os
 import unittest
+import unittest.mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -164,6 +165,75 @@ class SubmitTranscriptInterruptTests(unittest.TestCase):
         finally:
             chat.shutdown()
             chat.deleteLater()
+
+
+class TypedInputInterruptTests(unittest.TestCase):
+    """v0.22.0：任务运行中打字不再静默吞掉（曾 16 次「停下」零反馈）。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+        cls.app.setQuitOnLastWindowClosed(False)
+
+    def _make_chat(self):
+        chat = ChatPanel({"ai": {"stream": False}, "agent": {"max_steps": 2}})
+        chat._busy = True
+        chat.worker = _fake_worker()
+        return chat
+
+    def _send_while_busy(self, chat, text):
+        chat.input.setText(text)
+        with unittest.mock.patch(
+            "app.chat_panel.cfg.load",
+            return_value={"ai": {}, "system": {"enable_env_awareness": False}},
+        ):
+            chat.send()
+
+    def test_typed_stop_cancels_worker_and_clears_queue(self):
+        chat = self._make_chat()
+        chat.voice_queue.append("之前排的话")
+        try:
+            self._send_while_busy(chat, "停下")
+            self.assertTrue(chat.worker.cancelled_flag)
+            self.assertEqual(chat.voice_queue, [])
+            self.assertEqual(chat.input.text(), "")  # 已给可见反馈
+            self.assertTrue(chat._busy)  # 不进正常发送链路
+        finally:
+            chat.shutdown()
+            chat.deleteLater()
+
+    def test_typed_emergency_emits_signal(self):
+        chat = self._make_chat()
+        received = []
+        chat.emergency_interrupt.connect(lambda: received.append(1))
+        try:
+            self._send_while_busy(chat, "紧急刹车")
+            self.assertTrue(chat.worker.cancelled_flag)
+            self.assertEqual(received, [1])
+        finally:
+            chat.shutdown()
+            chat.deleteLater()
+
+    def test_typed_normal_text_queues_with_feedback(self):
+        chat = self._make_chat()
+        try:
+            self._send_while_busy(chat, "帮我把窗口关掉之后整理桌面文件")
+            self.assertFalse(chat.worker.cancelled_flag)
+            self.assertEqual(len(chat.voice_queue), 1)
+            self.assertEqual(chat.input.text(), "")
+        finally:
+            chat.shutdown()
+            chat.deleteLater()
+
+    def test_typed_stop_word_variants_cancels(self):
+        for word in ("停止任务", "取消", "别做了"):
+            chat = self._make_chat()
+            try:
+                self._send_while_busy(chat, word)
+                self.assertTrue(chat.worker.cancelled_flag, word)
+            finally:
+                chat.shutdown()
+                chat.deleteLater()
 
 
 if __name__ == "__main__":

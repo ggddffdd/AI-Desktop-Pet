@@ -122,8 +122,12 @@ _ACTION_TOOL_SPECS = [
     ),
     _tool(
         "open_app",
-        "Propose opening one allowlisted Windows app. The user will confirm before it opens.",
-        {"app": {"type": "string", "enum": APP_ENUM}},
+        "Propose opening a locally installed Windows app by name (resolved "
+        "from Start Menu shortcuts, desktop shortcuts, registry App Paths "
+        "and PATH). Chinese or English names both work, e.g. 微信, WeChat, "
+        "Chrome. The user will confirm before it opens; if not found, "
+        "report honestly instead of guessing.",
+        {"app": {"type": "string", "description": "应用名称，如 微信 / WeChat / Chrome"}},
         ["app"],
     ),
     _tool(
@@ -716,8 +720,12 @@ class PermissionPolicy:
     def check(self, name, value):
         if name in {"open_app", "focus_app"}:
             app = value.get("app") if isinstance(value, dict) else value
-            if str(app or "").lower() not in self.allowed_apps:
-                raise PermissionDenied("该应用不在当前权限范围内")
+            key = str(app or "").lower()
+            # v0.22.0：内置四件套仍按设置页勾选闸门；按名字发现的本机应用
+            # 放行（open_app 仍是 normal 风险、照常确认+审计，找不到会如实报错）。
+            if name == "focus_app" or key in actions.APPS:
+                if key not in self.allowed_apps:
+                    raise PermissionDenied("该应用不在当前权限范围内")
         elif name == "open_website":
             self._check_web_url(value)
         elif name in _BROWSER_ACTIONS:
