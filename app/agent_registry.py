@@ -26,6 +26,24 @@ _ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$")
 _SHELL_META_RE = re.compile(r"[|&;<>$`!?*\n\r]")
 # 花括号单独校验：除 {{task}} 占位符外不允许出现，避免误把别的模板当占位符展开。
 _BRACE_RE = re.compile(r"[{}]")
+# 名册的自由文本可被人工编辑；进入大脑上下文前，路径、命令、参数与密钥样式整体脱敏，
+# 避免「不暴露 command/work_dir 字段」被可编辑文本夹带绕过。
+_SENSITIVE_SUGGESTION_RE = re.compile(
+    r"(?:[A-Za-z]:[\\/]|\\\\|(?<!\w)/(?:[^\s/]+/)+)[^\s,;，；]*"
+    r"|(?<![\w.-])[\w.-]+\.(?:exe|cmd|bat|ps1|com)\b"
+    r"|(?<!\w)-{1,2}[A-Za-z][A-Za-z0-9_-]*"
+    r"|\bsk-[A-Za-z0-9]{16,}\b"
+    r"|\b(?:api[_-]?key|token|secret)\b\s*[:=]\s*\S+",
+    re.I,
+)
+
+
+def _safe_suggestion_text(value):
+    """只读视图用的自由文本脱敏；命中敏感样式时整段隐藏，不做猜测式部分改写。"""
+    text = str(value or "")
+    if _SENSITIVE_SUGGESTION_RE.search(text) or _SHELL_META_RE.search(text):
+        return "[敏感内容已隐藏]"
+    return text
 
 
 def _load(path):
@@ -164,6 +182,49 @@ class AgentRegistry:
     def list(self):
         """返回全部记录（含停用项），供设置页展示。"""
         return [dict(v) for v in self._data["agents"].values()]
+
+    def delegation_view(self, allowed_channels=None):
+        """返回供大脑建议派给谁的只读名册视图，绝不选择或派单。
+
+        只暴露建议所需字段；命令、路径、工作目录与 GUI locator 不离开本模块，
+        可编辑自由文本中的路径/命令样式整体脱敏。停用、待配置与通道未开启的记录
+        单独列出，避免被误当成可派对象。allowed_channels=None 表示不做通道过滤。
+        """
+        available = []
+        unavailable = []
+        channel_filter = None if allowed_channels is None else {
+            str(channel) for channel in allowed_channels
+        }
+        records = sorted(self.list(), key=lambda item: str(item.get("name", "")).lower())
+        for record in records:
+            channel = str(record.get("channel", "cli") or "cli")
+            item = {
+                "id": str(record.get("id", "") or ""),
+                "name": _safe_suggestion_text(record.get("name", "")),
+                "channel": channel,
+                "category": _safe_suggestion_text(record.get("category", "")),
+                "capabilities": _safe_suggestion_text(record.get("capabilities", "")),
+                "forbidden": _safe_suggestion_text(record.get("forbidden", "")),
+            }
+            if not record.get("enabled"):
+                item["status"] = "disabled"
+                unavailable.append(item)
+            elif channel_filter is not None and channel not in channel_filter:
+                item["status"] = "channel_disabled"
+                unavailable.append(item)
+            elif channel == "gui" and record.get("pending"):
+                item["status"] = "pending"
+                unavailable.append(item)
+            else:
+                item["status"] = "available"
+                available.append(item)
+        return {
+            "available": available,
+            "unavailable": unavailable,
+            "suggestion_only": True,
+            "auto_selected": None,
+            "note": "只读名册：仅供建议；不会自动选 Agent、派单或发送，等用户点名。",
+        }
 
     def names(self):
         return frozenset(self._data["agents"])

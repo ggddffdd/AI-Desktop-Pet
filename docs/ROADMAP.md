@@ -1,6 +1,6 @@
 ﻿# AI Desktop Pet 路线图
 
-更新：2026-11-25（v0.27.1 视角：纯大脑加固落地——执行边界两处硬拒被收回的手脚能力（agent 循环前置守卫＋_prepare_plan._validate），模型幻觉直调被砍动作回 brain_disabled 只读回执并引导派单、绝不执行/产生副作用，含被砍步骤的计划校验即拒；引擎机制测试载体迁到保留动作（rebuild_index/open_settings/network_repair/ui_read_control），机制断言原样保留，5 条新守卫判据＋变异 M58–M61，全量 1133/1133。承 v0.27.0 视角：纯大脑转向第一版「先砍干活能力」落地——雪糕定位收得更纯：只负责思考、点名派活、收执验收、反馈＋系统维护，亲自干活的手脚全部砍掉派给 Agent。新增 capabilities brain 子集过滤（_BRAIN_DISABLED_ACTIONS 27 工具 + brain_action_names/brain_tool_specs/is_brain_disabled），TOOLS 与 propose_plan enum 收口（57→30：13 动作＋17 只读），SYSTEM_PROMPT 纯大脑定位重写；**注册表与引擎完整保留**，delegate_gui 仍直调 open_app/ui_fill 引擎，工作流/观察引擎与既有测试零破坏。后续：派活思路加强＋系统维护加强＋执行边界硬拒幻觉守卫＋设置页/卡片面板 UI 清理。审计 P0–P3 + 战略 G1–G6 已交付；剩后置第 10 文档读取增强（偏手脚已搁置）/ 第 12 Agnes PAT 轮换需大哥定方向）
+更新：2026-11-25（v0.28.0 视角：派活思路加强落地——SYSTEM_PROMPT 固化「意图澄清→任务拆解→可复制派单提示词→按真实名册建议→等点名」五步工作流；新增只读 list_agents，只暴露名称/通道/类别/能力/禁区/状态，按真实通道开关过滤，停用/pending/通道未开启隔离，不暴露命令/路径/locator 专用字段且自由文本敏感样式脱敏，恒 suggestion_only=True、auto_selected=None；**不自动选人、不自动派单、不自动发送**。20 条新判据＋变异 M62–M71，全量 1156/1156，大脑工具面 30→31（13 动作＋18 只读），执行注册表/权限闸门不变。承 v0.27.1：执行边界两处硬拒被收回的手脚能力，幻觉直调回 brain_disabled 只读回执、含被砍步骤计划校验即拒；承 v0.27.0：纯大脑转向，亲自干活的手脚工具面收回但引擎完整保留，delegate_gui 内部 open_app/ui_fill 不断。后续：系统维护加强＋设置页/卡片面板 UI 清理。审计 P0–P3 + 战略 G1–G6 已交付；剩后置第 10 文档读取增强（偏手脚已搁置）/ 第 12 Agnes PAT 轮换需大哥定方向）
 
 原则（2026-11-25 大哥重新定义）：**雪糕 = 住在电脑上的大脑，其他 Agent 才是手脚。**
 雪糕的本职是三件事——① 系统感知（CPU/磁盘/进程真数据，这是体感不是功能）；
@@ -74,7 +74,7 @@ Grok Bot / 小臭玩AI / dsh / claude / codex / Kimi / 千问 / 智谱 / ima / N
   这些正是"大脑"的地基，继续保留并作为派单闭环的支撑。
 - 文档读取增强（原第 6 项）：降级为按需能力，不占主线；派单后被派 Agent 更擅长。
 
-## 版本演进总览（v0.2.0 → v0.27.1）
+## 版本演进总览（v0.2.0 → v0.28.0）
 
 | 版本 | 主题 | 核心内容 |
 |---|---|---|
@@ -97,7 +97,8 @@ Grok Bot / 小臭玩AI / dsh / claude / codex / Kimi / 千问 / 智谱 / ima / N
 | v0.18.0 | L3 坐标几何护栏 | 屏幕几何基线 + 坐标红区 + 稳定性实测；决策维持试验档 |
 | v0.19.0 | all_once 教学与 T3 批量可视化 | 设置页三段教学 + 任务面板执行方式列/配色/逐步明细 |
 | v0.20.0 | 后台任务队列 | 独立调度器 + SQLite 持久化 + 定时任务管理页；到点只提醒，续跑需显式开启 |
-| v0.27.1 | 纯大脑加固·硬拒幻觉守卫 | 执行边界两处硬拒被收回的手脚能力（agent 循环前置守卫＋_prepare_plan._validate）：模型幻觉直调被砍动作回 brain_disabled 只读回执并引导派单，绝不触发执行/产生副作用；含被砍步骤的计划校验即拒。引擎机制测试载体迁到保留动作（rebuild_index/open_settings/network_repair/ui_read_control），机制断言原样保留；5 条新守卫判据＋变异 M58–M61（当前版本） |
+| v0.28.0 | 派活思路加强 | 五步工作流：意图澄清（关键缺口最多 3 问）→任务拆解（依赖/冲突）→可复制派单提示词（目标/上下文/边界/交付/验收）→按真实名册建议→等点名；新增只读 list_agents（脱敏名册、停用/pending/通道未开启隔离、suggestion_only、auto_selected=None）；不自动选人/派单/发送，安全闸门不变；20 判据＋变异 M62–M71，工具面 30→31（当前版本） |
+| v0.27.1 | 纯大脑加固·硬拒幻觉守卫 | 执行边界两处硬拒被收回的手脚能力（agent 循环前置守卫＋_prepare_plan._validate）：模型幻觉直调被砍动作回 brain_disabled 只读回执并引导派单，绝不触发执行/产生副作用；含被砍步骤的计划校验即拒。引擎机制测试载体迁到保留动作（rebuild_index/open_settings/network_repair/ui_read_control），机制断言原样保留；5 条新守卫判据＋变异 M58–M61 |
 | v0.27.0 | 纯大脑转向·先砍干活能力 | 收回大脑工具面：capabilities brain 子集过滤（27 手脚工具），TOOLS/propose_plan enum 57→30（13 动作＋17 只读），SYSTEM_PROMPT 纯大脑定位重写（思考/派活/验收/维护，帮用户想清楚再派）；注册表与引擎完整保留，delegate_gui 内部 open_app/ui_fill 不断，工作流/观察引擎零破坏 |
 | v0.26.1 | 计划快照漂移容错（后置第 11 项） | _match_planned_action 计划身份比对只忽略 snapshot 新鲜度指纹（同文件多步 append/overwrite、同工作簿多步写单元格不再误判计划外），其余字段严格相等；value_key/revalidate/高风险逐项确认目标复核一概不放宽 |
 | v0.26.0 | G5 名册自维护 | 只读扫描器（移植 AgentHub scanner.ts：CLI npm/PATH + GUI 快捷方式，危险宿主护栏）+ 定期提醒（默认关、指纹去重、只提醒不执行）+ 大脑只读 agent_scan；agent_register 逐项确认入册（只接受现扫候选，CLI basename+{{task}}，GUI 待配置 locator 绝不猜）；设置页名册管理/补全 locator |
@@ -112,6 +113,30 @@ Grok Bot / 小臭玩AI / dsh / claude / codex / Kimi / 千问 / 智谱 / ima / N
 | v0.22.0 | open_app 任意应用 + 打字停下修复 | 四路应用发现（开始菜单/桌面 lnk + App Paths + PATH）+ 打字「停下」busy 生效 |
 | v0.21.1 | 点名就派 + 叫停机制 | 拆白名单 + PATH 自动发现 + delegate_stop 叫停杀树；派单默认开，每单仍逐项确认 |
 | v0.21.0 | CLI 派单闭环 | 战略转向后首个版本：Agent 通信录 + delegate_cli + 真回执/超时/失败如实报 |
+
+## v0.28.0 — 派活思路加强：澄清、拆解、拟词、名册建议
+
+大哥「继续推进」释放的下一有界组。只做派活思路，不碰执行闸门、不自动路由：
+- **五步工作流（`ai_client.SYSTEM_PROMPT`）**：① 识别目标/范围/材料/交付物/验收/约束，
+  只问会改变执行结果的关键缺口（一次最多 3 问，合理假设写明后继续）；② 拆可独立验收步骤、
+  标依赖，有依赖串行、互不冲突才并行，避免多方同时改同一文件；③ 每步给可直接复制的提示词，
+  含目标/上下文/步骤/边界/交付物/验收/失败如实报告，不编路径或能力、不写密码或 Key；
+  ④ 建议前先读 `list_agents`，按真实 channel/category/capabilities/forbidden 给理由，停用/pending/
+  通道未开启不能当可派对象；⑤ 输出结构化简报后请用户点名，只有点名才 delegate。GUI 仍人工发送。
+- **只读名册视图（`agent_registry.delegation_view`）**：available/unavailable 分组，安全字段仅
+  id/name/channel/category/capabilities/forbidden/status；command/args_template/work_dir/app_name/
+  input_locator/response_locator 专用字段一律不暴露，可编辑自由文本中的路径/命令/参数/密钥样式
+  整体脱敏。恒 `suggestion_only=True`、`auto_selected=None`，不选择、不派单、不改名册。
+- **只读工具 `list_agents`（`ai_client`）**：无参数；CLI/GUI 任一客户端已注入即可读，并只把真实
+  开启的通道标为 available，单开时另一通道标 channel_disabled；均未开启时如实报「通信录未就绪」。
+  大脑工具面 30→31（13 动作＋18 只读）；capabilities 执行注册表、SIDE_EFFECT_TOOLS、
+  delegate_cli/gui、确认与发送红线全不动。
+- 验证：20 条新判据（名册状态/通道过滤/字段与自由文本脱敏/不改盘/CLI+GUI 回退/双通道/未就绪/
+  worker 不触发确认/五步提示词/有界澄清/依赖拆解/交付验收/点名门槛/工具面摘要一致）＋变异
+  M62–M71（删工作流/泄密命令/停用误标可派/注入自动选择/删 GUI 回退/放宽点名/未就绪静默/
+  删通道过滤/绕自由文本脱敏/工具面摘要漏名册）改坏必红＋字节级还原；全量 **1156/1156**
+  （skipped=3，基线 1136＋20）。
+- **后续（需另行授权）**：系统维护加强；设置页权限开关/卡片面板干活卡片 UI 清理。
 
 ## v0.27.1 — 纯大脑加固：执行边界硬拒幻觉守卫＋引擎测试演进
 
@@ -576,10 +601,11 @@ tools/e2e_delegate_cli.py 含真子进程派单/真失败/真 PATH 自动发现/
 ## 变异测试纪律（v0.12.0 起固化）
 
 - 每个新判据至少配一次变异验证：改坏源码 → 判据必须变红 → 脚本还原（**绝不用 git restore**，会回滚全部未提交改动）。
-  最新一轮：mutation_check_v0271.py（M58–M61，纯大脑硬拒幻觉守卫：循环前置守卫失效/
-  _prepare_plan 守卫失效/硬拒回执谎报 completed/守卫过度拦截保留动作；各变异字节级还原后回 GREEN）。
+  最新一轮：mutation_check_v0280.py（M62–M71，派活思路：删工作流/泄露命令/停用误标可派/
+  注入自动选择/删 GUI 回退/放宽点名门槛/通信录未就绪静默/删通道过滤/绕自由文本脱敏/
+  工具面摘要漏名册；各变异字节级还原后回 GREEN）。
   承 v021 的 72 轮 + v0.23.x/G1/G2/P3/G3/G4/G5 的 M1–M45 + 后置第 11 项的 M46–M50
-  + 纯大脑 v0.27.0 的 M51–M57 + v0.27.1 守卫的 M58–M61，累计 133 轮。
+  + 纯大脑 v0.27.0 的 M51–M57 + v0.27.1 守卫的 M58–M61 + v0.28.0 的 M62–M71，累计 143 轮。
 - 变异点必须落在真执行链路上——mock 边界测不出真问题（v0.12.0 实测教训）。
 
 ## 性能预算（普通轻薄本）

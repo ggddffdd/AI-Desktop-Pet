@@ -6,7 +6,7 @@
 actions.open_app / ui_actions.ui_fill 引擎函数，工作流/观察引擎与既有测试
 不受影响。本测试双向验证：
   A 砍除面：27 个手脚工具不在大脑 TOOLS / enum；
-  B 保留面：13 动作（派活4+维护6+感知3）+ 17 只读 = 30 大脑工具仍在；
+  B 保留面：13 动作（派活4+维护6+感知3）+ 18 只读 = 31 大脑工具仍在；
   C 引擎留存：被砍工具仍在注册表、引擎可调用（surface-only cut，可逆）；
   D 纯大脑定位：SYSTEM_PROMPT 重写到位，派单/维护/感知话术保留。
 """
@@ -35,13 +35,13 @@ KEEP_ACTIONS = frozenset({
     "network_repair", "open_settings",
     "read_ui_tree", "diagnose_uia", "ui_read_control",
 })
-# 17 个只读感知/记忆/计划工具。
+# 18 个只读感知/记忆/计划/名册工具。
 READONLY = frozenset({
     "get_system_status", "observe_screen", "get_active_window_text",
     "get_top_processes", "get_recent_fault_events", "get_startup_entries",
     "browser_read", "search_files", "read_document", "propose_plan",
     "remember_fact", "remember_project", "list_projects", "clipboard_read",
-    "list_start_menu_apps", "scan_temp_cleanup", "agent_scan",
+    "list_start_menu_apps", "scan_temp_cleanup", "agent_scan", "list_agents",
 })
 
 
@@ -121,10 +121,10 @@ class BrainToolSurfaceTests(unittest.TestCase):
         self.assertTrue(KEEP_ACTIONS.issubset(names))
         self.assertTrue(READONLY.issubset(names))
 
-    def test_tools_count_is_30(self):
-        # 13 动作 + 17 只读 = 30（原 57）。
-        self.assertEqual(len(ai_client.TOOLS), 30)
-        self.assertEqual(len(_tool_names(ai_client.TOOLS)), 30)
+    def test_tools_count_is_31(self):
+        # 13 动作 + 18 只读 = 31（v0.28.0 新增只读 list_agents）。
+        self.assertEqual(len(ai_client.TOOLS), 31)
+        self.assertEqual(len(_tool_names(ai_client.TOOLS)), 31)
 
     def test_propose_plan_enum_is_brain_only(self):
         spec = next(
