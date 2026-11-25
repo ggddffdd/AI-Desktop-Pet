@@ -266,6 +266,23 @@ _READONLY_TOOLS = [
                 "type": "object", "properties": {}, "required": [], "additionalProperties": False,
             },
         },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "agent_scan",
+            "description": "Read-only scan for local agents to maintain the delegation roster: "
+            "finds NEW CLI candidates (npm global bin / PATH, keyword-matched, dangerous "
+            "shell hosts excluded) and NEW GUI candidates (Start-menu/desktop shortcuts), "
+            "plus STALE registered agents whose command/app no longer exists. It NEVER "
+            "registers, enables, disables or removes anything — report the candidates to "
+            "the user and let the user name which to register (agent_register, confirmed "
+            "per item). Use when the user asks what new agents are available, to refresh "
+            "the roster, or to check whether registered agents still exist.",
+            "parameters": {
+                "type": "object", "properties": {}, "required": [], "additionalProperties": False,
+            },
+        },
     }
 ]
 
@@ -333,6 +350,8 @@ TOOL_LABELS = {
     "delegate_cli": "派单给外部 Agent",
     "delegate_stop": "叫停派单任务",
     "delegate_gui": "GUI 半自动派单（人工发送）",
+    "agent_scan": "扫描本机 Agent",
+    "agent_register": "确认入册 Agent",
 }
 
 
@@ -423,6 +442,11 @@ SYSTEM_PROMPT = (
     "绝不冒充已拿到结果。若输入框填不了（Electron/Chromium UIA 残缺），如实说「填不了，需人工填写」，绝不硬降级到坐标点击。"
     "delegate_gui 被拒绝（未开启/缺填词权限）时如实告诉用户去设置页开启，不要改用其它工具变相完成。"
     "纯 GUI 软件若未登记为 GUI Agent，就如实说派不了，不要自己挑 Agent。"
+    "名册自维护铁律（G5，v0.26.0）：用户问「有什么新 Agent / 刷新名册 / 谁失效了」时用只读 agent_scan 现扫，"
+    "把新候选（CLI/GUI）与失效记录如实列给用户。**扫描只提示，绝不自动入册/启用/停用/删除**。"
+    "只有用户点名「把 X 入册」时才用 agent_register（逐项确认）；它只接受现扫命中的候选名字，"
+    "扫描外的名字会被拒绝（让用户去设置页手动登记）。GUI 候选入册后是「待配置」——输入框 locator "
+    "需人工在设置页补全才能 delegate_gui，绝不猜 locator。失效记录只报告，由用户决定停用/删除，绝不自动处理。"
     "用户喊停（停/别跑了/取消派单）时立刻用 delegate_stop 叫停（不填 agent 就是全部叫停），"
     "并把叫停结果如实转述。派单工具被拒绝（未开启/已停用）时，如实告诉用户去设置页开启，"
     "不要改用其它工具变相完成。"
@@ -1909,6 +1933,16 @@ def run_readonly_tool(name, arguments):
         if not bool(permissions.get("allow_clipboard", True)):
             raise ValueError("当前权限不允许读取剪贴板")
         return system_actions.read_clipboard()
+    if name == "agent_scan":
+        from . import agent_scanner, delegate_cli
+
+        if arguments:
+            raise ValueError("Agent 扫描工具不接受额外参数")
+        client = delegate_cli.client()
+        registry = getattr(client, "registry", None)
+        if registry is None:
+            raise ValueError("通信录未就绪（派单未开启）：请先在设置页开启派单再扫描")
+        return agent_scanner.scan(registry)
     if name == "list_start_menu_apps":
         from . import config as cfg, system_actions
 

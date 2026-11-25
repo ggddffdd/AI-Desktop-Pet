@@ -1,5 +1,55 @@
 # 更新日志
 
+## v0.26.0 — 2026-11-25 — G5 名册自维护（路线图主线第 9 项）
+
+大哥拍板：**定期提醒 + 按需工具**，发现范围 **CLI + GUI 候选**。承接 G1–G4 派单闭环，
+本轮给通信录做「自维护」：移植 AgentHub `scanner.ts` 的收集逻辑为只读 Python 扫描器，
+后台定期扫（设置页开关，**默认关**）发现新增/失效只弹提醒；同时给大脑只读 `agent_scan`
+工具现扫现报。**扫描只提示，绝不自动入册/启用/停用/删除**——候选一律由大哥点名确认才入册。
+
+- **只读扫描器（`app/agent_scanner.py`，新增）**：关键词表/词边界正则/噪声排除词与
+  `scanner.ts` 对齐（`SUBSTRING_KEYWORDS`/`WORD_KEYWORDS`/`EXCLUDED_PATTERN`）。CLI 候选
+  扫 npm 全局 bin + PATH（PATHEXT 过滤、`os.path.isfile` 核对），**危险 shell/脚本宿主
+  （`delegate_cli.AUTO_DISCOVERY_BLOCKLIST`）绝不进候选**；GUI 候选复用 `app_discovery`
+  枚举开始菜单/桌面快捷方式。`find_stale` 核对已登记项失效（CLI 命令找不到 / GUI 应用
+  发现不了）**只报告，不自动停用**。`scan` 收集器/核对器可注入、**绝不写名册**；
+  `fingerprint` 供提醒去重。每通道候选上限 60、单目录条目上限 4000，保护上下文。
+- **确认入册引擎（`app/agent_register.py`，新增）**：三段 plan/execute/verify，挂进
+  capabilities 高风险逐项确认。**只接受现扫命中的候选名字**（执行前再复核），扫描外名字
+  一律拒绝（防任意命令/路径注入）。CLI 入册命令取扫描可执行文件 **basename** + 默认
+  `{{task}}` 模板（确认文案明示模板可能需调整）；GUI 入册即「**待配置**」(`pending=True`)，
+  locator 绝不猜。`_safe_id` 把中文/空格候选名压成符合名册规则的 ASCII 标识（加哈希防碰撞），
+  「豆包」「Claude Desktop」也能落盘。verify 读回名册核对名字一致。
+- **名册待配置（`app/agent_registry.py`）**：GUI 分支支持 `pending`——无 locator 但
+  `pending=True` 可入册；`resolve` 对 `pending` 记录抛 PermissionError（**补全前不能派单**）。
+  有 locator 时 pending 自动清零。CLI 校验分支与 G4 locator 规范化完全不变。
+- **定期提醒（`app/roster_watch.py`，新增）**：`RosterWatch` 与 `ReminderMonitor` 同约定
+  （QObject+QTimer+Signal，**只发提醒绝不执行动作**）。读 `delegate.roster_watch_enabled`
+  （默认关）/`roster_watch_hours`（1–168，默认 24）；指纹去重（QSettings `last_fp`）同一批
+  发现只提醒一次；全屏静默 `set_quiet`；通信录未就绪静默跳过。提醒文案明示「点名才入册、
+  我不会自动入册/停用」。
+- **权限与接线（`app/capabilities.py` / `app/actions.py` / `app/config.py` / `main.py`）**：
+  注册 `agent_register` 工具（agent ≤64）、`_ACTION_META` high/delegate/不可撤销、引擎分派；
+  `check_toggle`/`check` 家族闸门扩到 `agent_register`（挂 `allow_delegate_cli`）。
+  `ACTION_NAMES`/`HIGH_RISK_ACTIONS` 加 agent_register。`configure_delegate` 按派单开关
+  注入 `AgentRegisterClient`；`RosterWatch` 接 `show_system_reminder` 与全屏静默、随设置即时应用。
+- **大脑侧 G5 铁律（`app/ai_client.py`）**：只读工具 `agent_scan`（无参数，通信录未就绪
+  如实报错）；SYSTEM_PROMPT 加「名册自维护铁律（G5）」——扫描只提示、绝不自动入册/启用/
+  停用/删除，只有点名才用 agent_register（逐项确认），GUI 候选待配置绝不猜 locator，
+  失效只报告。`TOOL_LABELS` 加扫描/入册标签。
+- **设置页（`app/settings_panel.py`）**：派单区加「定期扫描名册提醒」开关（默认关）+
+  间隔 spin（1–168 小时）+「管理 Agent 名册 / 扫描候选」对话框（`RosterDialog`：查看/启用/
+  停用/删除已登记项、`_LocatorDialog` 人工补全 GUI 输入框 locator、只读扫描候选展示）。
+  **对话框不提供一键入册**，入册仍由对话点名确认；save 落盘 `delegate` 段保留既有字段。
+- 50 条新判据（`tests/test_g5_roster.py`）：关键词/词边界/噪声/危险宿主护栏/候选上限/
+  失效只报告/scan 只读不写名册/指纹；pending 校验+resolve 拒派；_safe_id 中文落盘；
+  入册只接受现扫候选/拒任意名/CLI basename+{{task}}/GUI 待配置/verify 读回；权限家族闸门；
+  agent_scan 只读分派+未就绪如实报错；RosterWatch 默认关/指纹去重/只提醒不执行/静默；
+  大脑 G5 铁律。变异 M36–M45 改坏必红 + 字节级还原；全量 **1093/1093**（skipped=3）；
+  AST app SILENT_SWALLOW 74（+2 为新模块防御性 swallow，已核实）/STR_IN_TUPLE 17、
+  root 18/2 无新增、UNDEFINED_NAME/DUP_DEF/SHELL_TRUE 0、f-string 混用 0；BOM 全保持。
+- 待授权：战略 G6 文档漂移残留。
+
 ## v0.25.0 — 2026-11-25 — G4 GUI 半自动派单（路线图主线第 8 项，方向 A）
 
 大哥拍板方向 A：**薄编排 + GUI 名册**，回执 **UIA 优先 + OCR 兜底**。承接 G1 优先派单、

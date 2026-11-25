@@ -1,6 +1,6 @@
 ﻿# AI Desktop Pet 路线图
 
-更新：2026-11-25（v0.25.0 视角：G4 GUI 半自动派单落地——薄编排+GUI 名册，打开→填词→人工发送，绝不自动点发送；回执 UIA 优先+OCR 兜底，读不到如实标需人工确认；派单仍点名就派、叫停好使、副作用逐项确认）
+更新：2026-11-25（v0.26.0 视角：G5 名册自维护落地——移植 AgentHub 扫描为只读 Python 扫描器，定期提醒（默认关）+ 大脑只读 agent_scan 现扫现报；扫描只提示，绝不自动入册/启用/停用/删除，候选由大哥点名确认入册（agent_register 逐项确认，只接受现扫候选）；GUI 候选入册即待配置，locator 绝不猜；派单仍点名就派、叫停好使、副作用逐项确认）
 
 原则（2026-11-25 大哥重新定义）：**雪糕 = 住在电脑上的大脑，其他 Agent 才是手脚。**
 雪糕的本职是三件事——① 系统感知（CPU/磁盘/进程真数据，这是体感不是功能）；
@@ -61,7 +61,10 @@ Grok Bot / 小臭玩AI / dsh / claude / codex / Kimi / 千问 / 智谱 / ima / N
    （app_name/输入框/回执 locator）；`delegate_gui` 复用 open_app/ui_fill 护栏打开→填提示词→
    **停下等人工发送（绝不自动点发送）**；UIA 残缺填不了如实标需人工，不降级坐标。回执靠
    UIA/OCR 读取（大脑编排），读不到就如实标"需人工确认"。权限默认关且须同时持有填词权限。
-9. **名册自维护**：复用 AgentHub 扫描发现逻辑，定期提示新增/失效 Agent，由大哥确认入册。
+9. **名册自维护**（v0.26.0 已完成，G5）：移植 AgentHub 扫描发现逻辑为只读 Python 扫描器，
+   定期提醒（设置页开关，默认关）+ 大脑只读 `agent_scan` 现扫现报新增/失效；**扫描只提示，
+   绝不自动入册/启用/停用/删除**，候选由大哥点名确认入册（`agent_register` 逐项确认，只接受
+   现扫候选）；GUI 候选入册即「待配置」，locator 绝不猜，人工补全前不能派单。
 
 ### 被重新定位的存量（不删代码）
 
@@ -94,7 +97,8 @@ Grok Bot / 小臭玩AI / dsh / claude / codex / Kimi / 千问 / 智谱 / ima / N
 | v0.18.0 | L3 坐标几何护栏 | 屏幕几何基线 + 坐标红区 + 稳定性实测；决策维持试验档 |
 | v0.19.0 | all_once 教学与 T3 批量可视化 | 设置页三段教学 + 任务面板执行方式列/配色/逐步明细 |
 | v0.20.0 | 后台任务队列 | 独立调度器 + SQLite 持久化 + 定时任务管理页；到点只提醒，续跑需显式开启 |
-| v0.25.0 | G4 GUI 半自动派单 | 薄编排+GUI 名册（channel=gui）：delegate_gui 复用 open_app/ui_fill 护栏打开→填词→停下等人工发送（绝不自动点发送）；UIA 残缺如实标需人工不降级坐标；权限默认关且须同时持有填词权限；回执 UIA/OCR 由大脑读回；G3 账本扩 GUI（当前版本） |
+| v0.26.0 | G5 名册自维护 | 只读扫描器（移植 AgentHub scanner.ts：CLI npm/PATH + GUI 快捷方式，危险宿主护栏）+ 定期提醒（默认关、指纹去重、只提醒不执行）+ 大脑只读 agent_scan；agent_register 逐项确认入册（只接受现扫候选，CLI basename+{{task}}，GUI 待配置 locator 绝不猜）；设置页名册管理/补全 locator（当前版本） |
+| v0.25.0 | G4 GUI 半自动派单 | 薄编排+GUI 名册（channel=gui）：delegate_gui 复用 open_app/ui_fill 护栏打开→填词→停下等人工发送（绝不自动点发送）；UIA 残缺如实标需人工不降级坐标；权限默认关且须同时持有填词权限；回执 UIA/OCR 由大脑读回；G3 账本扩 GUI |
 | v0.24.0 | G3 回执账本与真验收 | 结构化回执账本（派给谁/退出码/stdout摘要/谁派的）+ 任务面板独立展示 + 大脑驱动只读验收钩子（代码不自动回读/重放） |
 | v0.23.4 | P3 鲁棒性/一致性/文档 | 执行态如实（recover 据实对账）+ 流式 tool_calls 缺 index/截断鲁棒 + 派单默认值一致 + 名册通道字段/forbidden 变活 + 静态杂项核实清理 |
 | v0.23.3 | G2 嘴炮硬兜底 | 零工具调用却承诺/谎称已发起 → 催办一次，再空转硬改如实「我没有发起任何操作」，不强制 tool_choice |
@@ -105,6 +109,29 @@ Grok Bot / 小臭玩AI / dsh / claude / codex / Kimi / 千问 / 智谱 / ima / N
 | v0.22.0 | open_app 任意应用 + 打字停下修复 | 四路应用发现（开始菜单/桌面 lnk + App Paths + PATH）+ 打字「停下」busy 生效 |
 | v0.21.1 | 点名就派 + 叫停机制 | 拆白名单 + PATH 自动发现 + delegate_stop 叫停杀树；派单默认开，每单仍逐项确认 |
 | v0.21.0 | CLI 派单闭环 | 战略转向后首个版本：Agent 通信录 + delegate_cli + 真回执/超时/失败如实报 |
+
+## v0.26.0 — G5 名册自维护（主线第 9 项）
+
+大哥拍板：定期提醒 + 按需工具；CLI + GUI 候选。给通信录做「自维护」，红线是
+**扫描只提示，绝不自动入册/启用/停用/删除**：
+- **只读扫描器**（`agent_scanner`）：移植 AgentHub `scanner.ts` 关键词/词边界/排除词；
+  CLI 扫 npm 全局 bin + PATH（PATHEXT、isfile 核对、危险宿主 blocklist 护栏），GUI 复用
+  `app_discovery` 枚举快捷方式；`find_stale` 失效只报告；`scan` 绝不写名册、收集器可注入；
+  `fingerprint` 供提醒去重；候选上限 60/目录条目上限 4000。
+- **确认入册引擎**（`agent_register`）：三段 plan/execute/verify，高风险逐项确认；只接受
+  现扫候选名字（执行前再复核，拒任意命令/路径注入）；CLI 取 basename + `{{task}}` 默认模板，
+  GUI 入册即 `pending`（locator 绝不猜）；`_safe_id` 让中文/空格名也能落盘。
+- **名册待配置**（`agent_registry`）：GUI 无 locator 但 pending 可入册，`resolve` 对 pending
+  拒派；有 locator 自动清零 pending。CLI 分支不变。
+- **定期提醒**（`roster_watch`）：与 ReminderMonitor 同约定（只提醒不执行），默认关、
+  指纹去重、全屏静默、通信录未就绪静默跳过。
+- **大脑铁律 + 只读 agent_scan**（`ai_client`）：扫描只提示、点名才入册、GUI 待配置绝不猜
+  locator、失效只报告；agent_scan 通信录未就绪如实报错。
+- **设置页**（`settings_panel`）：定期扫描开关（默认关）+ 间隔 spin + 名册管理对话框
+  （启用/停用/删除、人工补全 GUI locator、只读扫描展示），不提供一键入册。
+- 验证：50 判据 + 变异 M36–M45（等长变异加 PYTHONDONTWRITEBYTECODE 杜绝 stale .pyc）
+  + 全量 1093/1093（skipped=3）+ AST app SILENT_SWALLOW 74（+2 新模块防御性 swallow 已核实）/
+  STR_IN_TUPLE 17、root 18/2 无新增、UNDEFINED_NAME/DUP_DEF/SHELL_TRUE 0、f-string 0、BOM 保持。
 
 ## v0.25.0 — G4 GUI 半自动派单（主线第 8 项，方向 A）
 
@@ -356,7 +383,9 @@ VK_NULL、iface_value 属性形态），详见 CHANGELOG。
    复用 open_app/ui_fill 护栏打开→填词→**停下等人工发送（绝不自动点发送）**；UIA 残缺填不了
    如实标需人工不降级坐标；回执 UIA/OCR 由大脑读回，读不到如实标「需人工确认」；权限默认关
    且须同时持有填词权限（不绕过）。下一步从第 9 项「名册自维护」继续（需大哥定方向）。
-9. **名册自维护**（后置）：复用 AgentHub 扫描发现逻辑，提示新增/失效，大哥确认入册。
+9. ~~**名册自维护**~~ **v0.26.0 已完成（G5）**：只读扫描器（移植 AgentHub scanner.ts）+
+   定期提醒（默认关、指纹去重、只提醒不执行）+ 大脑只读 agent_scan；agent_register 逐项确认
+   入册（只接受现扫候选，GUI 待配置 locator 绝不猜）。下一步 G6 文档漂移残留（需大哥定方向）。
 10. **文档读取增强**（降级为按需，不占主线）：表格结构还原、批量摘要、更多附件格式。
 11. **计划步骤匹配对快照漂移的容错**（v0.19.0 实测发现，优先级下调）：
     `_match_planned_action` 严格比较整个 `value`，同文件 append 的计划值含
@@ -380,7 +409,9 @@ VK_NULL、iface_value 属性形态），详见 CHANGELOG。
   谁派的＝用户点名」；派单成功后大脑用只读感知回读核对目标真达成（读不到如实标
   「需人工确认」），代码不自动回读、不重放副作用。**G4（v0.25.0）已达成 GUI 半自动派单**：
   打开点名的 GUI 软件→填提示词→停下等人工发送（绝不自动点发送），UIA 残缺如实标需人工
-  不降级坐标，回执由大脑 UIA/OCR 读回。剩余 G5 名册自维护待大哥定方向。
+  不降级坐标，回执由大脑 UIA/OCR 读回。**G5（v0.26.0）已达成名册自维护**：只读扫描定期
+  提醒新增/失效（默认关），扫描只提示、绝不自动入册/停用，候选由大哥点名确认入册
+  （GUI 待配置 locator 绝不猜）。剩余 G6 文档漂移残留待大哥定方向。
 
 ## 测试
 
@@ -389,7 +420,7 @@ cd D:\AI-Desktop-Pet
 & "C:\Users\xyb\AppData\Local\Programs\Python\Python312\python.exe" -m unittest discover -s tests -v
 ```
 
-当前：1046 项单元测试 + 8 套端到端/真入口冒烟（tools/e2e_smoke_v012.py 含 Runtime 断言；
+当前：1093 项单元测试 + 8 套端到端/真入口冒烟（tools/e2e_smoke_v012.py 含 Runtime 断言；
 tools/e2e_smoke_v015.py 含全双工播报→打断→插话；tools/eval_gap_check.py 含五项评测缺口真入口；
 tools/e2e_uia_tiers.py 含 L2 逐类真机实测 7/7；tools/e2e_l3_coord.py 含 L3 几何护栏真机实测 10/10；
 tools/e2e_all_once_ui.py 含 all_once/T3/快照漂移真链路 4/4；
@@ -400,10 +431,10 @@ tools/e2e_delegate_cli.py 含真子进程派单/真失败/真 PATH 自动发现/
 ## 变异测试纪律（v0.12.0 起固化）
 
 - 每个新判据至少配一次变异验证：改坏源码 → 判据必须变红 → 脚本还原（**绝不用 git restore**，会回滚全部未提交改动）。
-  最新一轮：mutation_check_g4.py（M28–M35，含绝不自动发送红线/填词权限不绕过/UIA 残缺
-  如实/账本无退出码不冒充 0/dispatcher 点名/GUI 验收钩子闸门/名册输入框必填/默认关；
-  等长变异加 PYTHONDONTWRITEBYTECODE 杜绝 stale .pyc 遮蔽）。承 v021 的 72 轮 +
-  v0.23.x/G1/G2/P3/G3/G4 的 M1–M35，累计 107 轮。
+  最新一轮：mutation_check_g5.py（M36–M45，含危险宿主护栏/提醒指纹去重/GUI 待配置拒派/
+  入册 pending/只接受现扫候选拒任意名/默认关/家族权限闸门/agent_scan 未就绪如实报错/
+  大脑铁律绝不自动入册/噪声过滤；等长变异加 PYTHONDONTWRITEBYTECODE 杜绝 stale .pyc 遮蔽）。
+  承 v021 的 72 轮 + v0.23.x/G1/G2/P3/G3/G4/G5 的 M1–M45，累计 117 轮。
 - 变异点必须落在真执行链路上——mock 边界测不出真问题（v0.12.0 实测教训）。
 
 ## 性能预算（普通轻薄本）

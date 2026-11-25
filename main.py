@@ -53,7 +53,7 @@ from PySide6.QtCore import Qt, QTimer, QThread, Signal
 from PySide6.QtGui import QGuiApplication
 
 from app import config as cfg
-from app import agent_registry, delegate_cli, delegate_gui
+from app import agent_register, agent_registry, delegate_cli, delegate_gui
 from app.pet_window import PetWindow
 from app.chat_panel import ChatPanel
 from app.card_panel import CardPanel
@@ -85,6 +85,7 @@ from app import selection_reader
 from app.region_capture import RegionSelector
 from app.screen_ocr import ScreenOcrWorker
 from app.reminders import ReminderMonitor
+from app.roster_watch import RosterWatch
 from app.task_scheduler import TaskScheduler
 from app.first_run import FirstRunDialog, should_show
 
@@ -216,6 +217,7 @@ def main():
         pet, conf.get("system", {}).get("auto_hide_fullscreen", True)
     )
     reminder_monitor = ReminderMonitor(conf, parent=app)
+    roster_watch = RosterWatch(conf, parent=app)
     background_scheduler = TaskScheduler(getattr(chat, "memory", None), conf)
 
     def configure_delegate(config):
@@ -248,12 +250,17 @@ def main():
             delegate_gui.configure(delegate_gui.DelegateGuiClient(registry))
         else:
             delegate_gui.configure(None)
+        # 确认入册（G5）：与派单家族同闸门；只接受现扫候选，逐项确认。
+        if bool(permissions.get("allow_delegate_cli", True)):
+            agent_register.configure(agent_register.AgentRegisterClient(registry))
+        else:
+            agent_register.configure(None)
 
     configure_delegate(conf)
     settings = SettingsPanel(
         pet, chat, voice_bar, fullscreen_watcher=fullscreen_watcher,
         reminder_monitor=reminder_monitor, scheduler=background_scheduler,
-        delegate_reconfigure=configure_delegate,
+        delegate_reconfigure=configure_delegate, roster_watch=roster_watch,
     )
     memory_panel = MemoryPanel(chat)
     audit_panel = AuditPanel(chat)
@@ -269,6 +276,8 @@ def main():
 
     reminder_monitor.reminder.connect(show_system_reminder)
     fullscreen_watcher.hidden_changed.connect(reminder_monitor.set_quiet)
+    roster_watch.reminder.connect(show_system_reminder)
+    fullscreen_watcher.hidden_changed.connect(roster_watch.set_quiet)
 
     def scheduled_tick():
         """到点只发通知 / 发起续跑；调度器本身不执行任何工具或模型动作。"""
@@ -1304,6 +1313,7 @@ def main():
     voice_bar.reposition(pet)
     voice_bar.show()
     reminder_monitor.start()
+    roster_watch.start()
     sync_scheduled_timer()
 
     if sys.argv[1:]:

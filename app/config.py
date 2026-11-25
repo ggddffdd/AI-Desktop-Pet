@@ -157,6 +157,9 @@ DEFAULTS = {
         "registry_path": "",
         "timeout_seconds": 120,
         "max_task_chars": 20000,
+        # G5（v0.26.0）名册自维护定期提醒：默认关，只提示新增/失效，绝不自动入册。
+        "roster_watch_enabled": False,
+        "roster_watch_hours": 24,
     },
     "agent": {
         "max_steps": 6,

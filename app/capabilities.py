@@ -17,7 +17,7 @@ import urllib.parse
 from dataclasses import dataclass
 from typing import Callable
 
-from . import actions, browser, delegate_cli, delegate_gui, file_ops, maintenance, office_ops, system_actions, ui_actions
+from . import actions, agent_register, browser, delegate_cli, delegate_gui, file_ops, maintenance, office_ops, system_actions, ui_actions
 
 
 def _tool(name, description, properties=None, required=None):
@@ -507,6 +507,20 @@ _ACTION_TOOL_SPECS = [
         },
         ["agent", "task"],
     ),
+    _tool(
+        "agent_register",
+        "Register a scanned agent candidate into the delegation roster, ONLY after the "
+        "user explicitly names it (e.g. 把 X 入册). The name must match a candidate from "
+        "a fresh agent_scan — arbitrary commands/paths are refused. CLI candidates are "
+        "registered enabled with a default {{task}} template (may need adjusting); GUI "
+        "candidates are registered as 'pending' (input locator must be filled manually "
+        "before they can be delegated). NEVER register agents the user did not name and "
+        "NEVER auto-register from scan results. High-risk: confirmed per item.",
+        {
+            "agent": {"type": "string", "minLength": 1, "maxLength": 64},
+        },
+        ["agent"],
+    ),
 ]
 
 
@@ -575,6 +589,9 @@ _ACTION_META = {
     # v0.25.0 GUI 半自动派单（G4）：打开 GUI 应用 + 填提示词，停下等人工发送，
     # 绝不自动点发送；逐项确认，不提供撤销（外部副作用如实告知）。
     "delegate_gui": ("high", "delegate", False),
+    # v0.26.0 确认入册（G5）：把现扫候选登记进名册＝授予派单授权，高风险逐项确认；
+    # 只接受扫描候选名字，绝不接受任意命令注入。
+    "agent_register": ("high", "delegate", False),
 }
 _ACTION_TOOLS_BY_NAME = {item["function"]["name"]: item for item in _ACTION_TOOL_SPECS}
 _BROWSER_ACTIONS = frozenset({"browser_navigate", "browser_click", "browser_fill"})
@@ -616,6 +633,8 @@ def _build_capabilities():
             engine = delegate_cli
         elif name == "delegate_gui":
             engine = delegate_gui
+        elif name == "agent_register":
+            engine = agent_register
         else:
             engine = actions
         # 可撤销能力各自提供 undo 实现；create_text_file 历史实现在 actions.py，
@@ -727,7 +746,7 @@ class PermissionPolicy:
             raise PermissionDenied("当前权限不允许执行网络修复")
         if name == "rebuild_index" and not self.allow_rebuild_index:
             raise PermissionDenied("当前权限不允许重建文件索引")
-        if name in ("delegate_cli", "delegate_stop") and not self.allow_delegate_cli:
+        if name in ("delegate_cli", "delegate_stop", "agent_register") and not self.allow_delegate_cli:
             raise PermissionDenied("当前权限不允许派单给外部 Agent")
         # G4：GUI 派单真的填输入框，必须同时持有 GUI 派单开关 + 填词开关，
         # 且软件操作未整体关闭——绝不借 delegate_gui 绕过 allow_ui_fill 权限。
@@ -786,7 +805,7 @@ class PermissionPolicy:
             raise PermissionDenied("当前权限不允许管理文件（写入/移动/删除/办公文档编辑）")
         elif name == "clean_temp_files" and not self.allow_temp_cleanup:
             raise PermissionDenied("当前权限不允许清理临时文件")
-        elif name in ("delegate_cli", "delegate_stop") and not self.allow_delegate_cli:
+        elif name in ("delegate_cli", "delegate_stop", "agent_register") and not self.allow_delegate_cli:
             raise PermissionDenied("当前权限不允许派单给外部 Agent")
         elif name == "delegate_gui":
             if not self.allow_delegate_gui:

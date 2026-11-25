@@ -99,8 +99,12 @@ def validate_agent(agent):
             raise ValueError("GUI 应用名只能是名称本身，不接受路径或特殊字符")
         window_title = str(agent.get("window_title", "") or "").strip()[:120]
         input_locator = _clean_locator(agent.get("input_locator"))
-        if not any(input_locator.get(k) for k in ("auto_id", "name")) and \
-                not isinstance(input_locator.get("index"), int):
+        # G5（v0.26.0）：扫描候选经用户确认入册时可先「待配置」（pending）——
+        # locator 绝不猜，人工补全前 resolve 拒绝派单。
+        pending = bool(agent.get("pending", False))
+        has_locator = any(input_locator.get(k) for k in ("auto_id", "name")) or \
+            isinstance(input_locator.get("index"), int)
+        if not has_locator and not pending:
             raise ValueError("GUI Agent 必须提供输入框 locator（auto_id / name / index）")
         response_locator = _clean_locator(agent.get("response_locator"))
         return {
@@ -117,6 +121,7 @@ def validate_agent(agent):
             "window_title": window_title,
             "input_locator": input_locator,
             "response_locator": response_locator,
+            "pending": pending and not has_locator,
             "enabled": enabled,
         }
     command = str(agent.get("command", "") or "").strip()
@@ -170,10 +175,14 @@ class AgentRegistry:
         return dict(record)
 
     def resolve(self, agent_id):
-        """派单入口：只返回已启用的 CLI Agent，停用的等同不存在。"""
+        """派单入口：只返回已启用的 Agent，停用/待配置的等同不可派。"""
         record = self.get(agent_id)
         if not record.get("enabled"):
             raise PermissionError(f"Agent 已停用，不能派单：{record['name']}")
+        if record.get("channel") == "gui" and record.get("pending"):
+            raise PermissionError(
+                f"Agent 待配置（输入框 locator 未补全），不能派单：{record['name']}"
+            )
         return record
 
     def register(self, agent):

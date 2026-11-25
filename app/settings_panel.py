@@ -20,11 +20,14 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QMessageBox,
     QPushButton,
     QScrollArea,
     QSpinBox,
     QTabWidget,
+    QTextEdit,
     QTimeEdit,
     QVBoxLayout,
     QWidget,
@@ -102,10 +105,246 @@ class KeyDialog(QDialog):
         return self.edit.text().strip()
 
 
+class _LocatorDialog(QDialog):
+    """人工补全 GUI Agent 的输入框 locator（绝不猜，只收用户填写的值）。"""
+
+    def __init__(self, agent_name, current=None, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(f"补全输入框 locator · {agent_name}")
+        self.setMinimumWidth(420)
+        current = current if isinstance(current, dict) else {}
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 16, 18, 14)
+        layout.setSpacing(8)
+        tip = QLabel(
+            "填写目标软件输入框的 UIA 定位信息（auto_id / name / index 至少一项）。"
+            "可用「诊断 UIA」或控件树读取工具查看真实控件；雪糕不会替你猜测。"
+        )
+        tip.setWordWrap(True)
+        layout.addWidget(tip)
+        form = QFormLayout()
+        self.auto_id_edit = QLineEdit(str(current.get("auto_id", "") or ""))
+        self.name_edit = QLineEdit(str(current.get("name", "") or ""))
+        self.index_edit = QLineEdit(
+            str(current["index"]) if isinstance(current.get("index"), int) else ""
+        )
+        self.control_type_edit = QLineEdit(str(current.get("control_type", "") or ""))
+        form.addRow("auto_id：", self.auto_id_edit)
+        form.addRow("name：", self.name_edit)
+        form.addRow("index（整数）：", self.index_edit)
+        form.addRow("control_type：", self.control_type_edit)
+        layout.addLayout(form)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        cancel = QPushButton("取消")
+        cancel.clicked.connect(self.reject)
+        ok = QPushButton("保存 locator")
+        ok.setDefault(True)
+        ok.clicked.connect(self._on_accept)
+        row.addWidget(cancel)
+        row.addWidget(ok)
+        layout.addLayout(row)
+
+    def _on_accept(self):
+        loc = self.locator()
+        has = any(loc.get(k) for k in ("auto_id", "name")) or isinstance(loc.get("index"), int)
+        if not has:
+            QMessageBox.warning(self, "无法保存", "auto_id / name / index 至少要填一项。")
+            return
+        self.accept()
+
+    def locator(self):
+        loc = {}
+        auto_id = self.auto_id_edit.text().strip()
+        name = self.name_edit.text().strip()
+        control_type = self.control_type_edit.text().strip()
+        if auto_id:
+            loc["auto_id"] = auto_id[:200]
+        if name:
+            loc["name"] = name[:200]
+        if control_type:
+            loc["control_type"] = control_type[:200]
+        index_text = self.index_edit.text().strip()
+        if index_text:
+            try:
+                loc["index"] = int(index_text)
+            except ValueError:
+                pass
+        return loc
+
+
+class RosterDialog(QDialog):
+    """Agent 名册管理：查看/启用/停用/删除已登记项、补全 GUI locator、只读扫描候选。
+
+    红线：扫描只提示，入册由用户在对话里点名确认（agent_register 逐项确认）；
+    本对话框不提供「一键入册」，绝不自动登记/启用/停用/删除扫描候选。
+    """
+
+    def __init__(self, registry, parent=None):
+        super().__init__(parent)
+        self.registry = registry
+        self.setWindowTitle("Agent 名册管理")
+        self.setMinimumSize(560, 480)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setSpacing(8)
+
+        layout.addWidget(QLabel("已登记的 Agent（点名就派；停用/待配置的不可派）："))
+        self.list = QListWidget()
+        layout.addWidget(self.list, 1)
+
+        row = QHBoxLayout()
+        self.refresh_button = QPushButton("刷新")
+        self.refresh_button.clicked.connect(self.reload)
+        self.toggle_button = QPushButton("启用/停用")
+        self.toggle_button.clicked.connect(self._toggle_selected)
+        self.locator_button = QPushButton("补全 GUI locator")
+        self.locator_button.clicked.connect(self._complete_locator)
+        self.remove_button = QPushButton("删除")
+        self.remove_button.clicked.connect(self._remove_selected)
+        for button in (
+            self.refresh_button, self.toggle_button,
+            self.locator_button, self.remove_button,
+        ):
+            row.addWidget(button)
+        row.addStretch(1)
+        layout.addLayout(row)
+
+        scan_row = QHBoxLayout()
+        self.scan_button = QPushButton("只读扫描本机候选")
+        self.scan_button.clicked.connect(self._scan_candidates)
+        scan_row.addWidget(self.scan_button)
+        scan_row.addStretch(1)
+        layout.addLayout(scan_row)
+        self.scan_output = QTextEdit()
+        self.scan_output.setReadOnly(True)
+        self.scan_output.setPlaceholderText(
+            "扫描结果只在这里提示；要入册请在对话里点名「把 X 入册」（逐项确认）。"
+        )
+        self.scan_output.setMaximumHeight(150)
+        layout.addWidget(self.scan_output)
+
+        close_row = QHBoxLayout()
+        close_row.addStretch(1)
+        close = QPushButton("关闭")
+        close.clicked.connect(self.accept)
+        close_row.addWidget(close)
+        layout.addLayout(close_row)
+        self.reload()
+
+    def _selected_id(self):
+        item = self.list.currentItem()
+        if item is None:
+            return None
+        return item.data(Qt.ItemDataRole.UserRole)
+
+    def reload(self):
+        self.list.clear()
+        if self.registry is None:
+            self.list.addItem(QListWidgetItem("（派单未开启，名册不可用）"))
+            return
+        try:
+            records = self.registry.list()
+        except Exception as exc:
+            self.list.addItem(QListWidgetItem(f"读取名册失败：{exc}"))
+            return
+        for record in sorted(records, key=lambda r: str(r.get("name", "")).lower()):
+            channel = str(record.get("channel", "cli"))
+            state = "启用" if record.get("enabled") else "停用"
+            pending = " · 待配置" if record.get("pending") else ""
+            label = f"{record.get('name', '')} · {channel} · {state}{pending}"
+            item = QListWidgetItem(label)
+            item.setData(Qt.ItemDataRole.UserRole, record.get("id"))
+            self.list.addItem(item)
+
+    def _toggle_selected(self):
+        agent_id = self._selected_id()
+        if not agent_id or self.registry is None:
+            return
+        try:
+            record = self.registry.get(agent_id)
+            self.registry.set_enabled(agent_id, not record.get("enabled"))
+        except Exception as exc:
+            QMessageBox.warning(self, "操作失败", str(exc))
+            return
+        self.reload()
+
+    def _remove_selected(self):
+        agent_id = self._selected_id()
+        if not agent_id or self.registry is None:
+            return
+        answer = QMessageBox.question(
+            self, "确认删除", f"从名册删除 Agent「{agent_id}」？此操作不可撤销。",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            self.registry.remove(agent_id)
+        except Exception as exc:
+            QMessageBox.warning(self, "删除失败", str(exc))
+            return
+        self.reload()
+
+    def _complete_locator(self):
+        agent_id = self._selected_id()
+        if not agent_id or self.registry is None:
+            return
+        try:
+            record = self.registry.get(agent_id)
+        except Exception as exc:
+            QMessageBox.warning(self, "读取失败", str(exc))
+            return
+        if record.get("channel") != "gui":
+            QMessageBox.information(self, "无需补全", "只有 GUI Agent 需要补全输入框 locator。")
+            return
+        dialog = _LocatorDialog(record.get("name", agent_id), record.get("input_locator"), self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        updated = dict(record)
+        updated["input_locator"] = dialog.locator()
+        updated["pending"] = False
+        try:
+            self.registry.register(updated)
+        except Exception as exc:
+            QMessageBox.warning(self, "保存失败", str(exc))
+            return
+        self.reload()
+
+    def _scan_candidates(self):
+        from . import agent_scanner
+        try:
+            report = agent_scanner.scan(self.registry)
+        except Exception as exc:
+            self.scan_output.setPlainText(f"扫描失败：{exc}")
+            return
+        lines = []
+        counts = report.get("counts", {})
+        lines.append(
+            f"新增 CLI 候选 {counts.get('new_cli', 0)} 个 · "
+            f"新增 GUI 候选 {counts.get('new_gui', 0)} 个 · "
+            f"失效记录 {counts.get('stale', 0)} 条"
+        )
+        for item in report.get("new_cli", []):
+            lines.append(f"[CLI 候选] {item.get('name')} ← {item.get('command')}")
+        for item in report.get("new_gui", []):
+            lines.append(f"[GUI 候选] {item.get('name')}（入册后待配置 locator）")
+        for item in report.get("stale", []):
+            lines.append(
+                f"[失效] {item.get('agent_name')}（{item.get('channel')}）：{item.get('reason')}"
+            )
+        if len(lines) == 1:
+            lines.append("没有发现新增候选或失效记录。")
+        lines.append("提示：要入册请在对话里点名「把 X 入册」，逐项确认后才会登记。")
+        self.scan_output.setPlainText("\n".join(lines))
+
+
 class SettingsPanel(QDialog):
     def __init__(
         self, pet, chat, voice_bar, fullscreen_watcher=None,
-        reminder_monitor=None, scheduler=None, delegate_reconfigure=None, parent=None,
+        reminder_monitor=None, scheduler=None, delegate_reconfigure=None,
+        roster_watch=None, parent=None,
     ):
         super().__init__(parent)
         self.pet = pet
@@ -115,6 +354,7 @@ class SettingsPanel(QDialog):
         self.reminder_monitor = reminder_monitor
         self.scheduler = scheduler
         self.delegate_reconfigure = delegate_reconfigure
+        self.roster_watch = roster_watch
         self.config = cfg.load()
 
         self.setWindowTitle("小伴 · 设置")
@@ -179,6 +419,19 @@ class SettingsPanel(QDialog):
         label.setWordWrap(True)
         label.setStyleSheet("color: #777;")
         return label
+
+    def _open_roster_dialog(self):
+        from . import delegate_cli
+        client = delegate_cli.client()
+        registry = getattr(client, "registry", None)
+        if registry is None:
+            QMessageBox.information(
+                self, "名册不可用",
+                "派单尚未开启（或未注入通信录）。请先在上方勾选「允许派单给点名的命令行 Agent」并保存。",
+            )
+            return
+        dialog = RosterDialog(registry, self)
+        dialog.exec()
 
     @staticmethod
     def _key_text(source, state):
@@ -705,6 +958,32 @@ class SettingsPanel(QDialog):
             "需同时开启「允许填写软件输入框」才生效（不绕过填词权限）"
         )
         form.addRow("", self.allow_delegate_gui_check)
+        self.roster_watch_check = QCheckBox(
+            "定期扫描名册，提醒新增/失效 Agent（默认关，只提醒不自动入册）"
+        )
+        self.roster_watch_check.setToolTip(
+            "后台按间隔只读扫描本机命令行/GUI Agent 候选与已登记项的失效情况，"
+            "发现变化只弹提醒；绝不自动入册/启用/停用/删除，需你点名确认"
+        )
+        form.addRow("", self.roster_watch_check)
+        self.roster_watch_hours_spin = QSpinBox()
+        self.roster_watch_hours_spin.setRange(1, 168)
+        self.roster_watch_hours_spin.setSuffix(" 小时")
+        self.roster_watch_hours_spin.setToolTip("两次名册扫描之间的间隔（1–168 小时）")
+        form.addRow("名册扫描间隔：", self.roster_watch_hours_spin)
+        self.roster_manage_button = QPushButton("管理 Agent 名册 / 扫描候选…")
+        self.roster_manage_button.setToolTip(
+            "查看已登记 Agent（启用/停用/删除、补全 GUI 输入框 locator），"
+            "并只读扫描本机候选；入册仍由你在对话里点名确认"
+        )
+        self.roster_manage_button.clicked.connect(self._open_roster_dialog)
+        form.addRow("", self.roster_manage_button)
+        form.addRow(self._hint(
+            "名册自维护（G5）：扫描只提示，绝不自动入册/启用/停用/删除。"
+            "发现新候选后，在对话里点名「把 X 入册」才会逐项确认登记；"
+            "GUI 候选入册后是「待配置」，需在这里补全输入框 locator 才能真正派单，"
+            "雪糕绝不猜 locator。失效记录只报告，不自动处理。"
+        ))
         form.addRow(self._section("会话信任（缓解确认疲劳）"))
         self.allow_session_trust_check = QCheckBox(
             "同一动作确认满 N 次后本会话不再询问（默认开）"
@@ -1045,6 +1324,15 @@ class SettingsPanel(QDialog):
         self.allow_delegate_gui_check.setChecked(
             bool(permissions.get("allow_delegate_gui", False))
         )
+        delegate_cfg = self.config.get("delegate", {})
+        if not isinstance(delegate_cfg, dict):
+            delegate_cfg = {}
+        self.roster_watch_check.setChecked(
+            bool(delegate_cfg.get("roster_watch_enabled", False))
+        )
+        self.roster_watch_hours_spin.setValue(
+            max(1, min(168, int(delegate_cfg.get("roster_watch_hours", 24) or 24)))
+        )
         self.workflow_max_effects_spin.setValue(
             max(1, min(6, int(permissions.get("workflow_max_side_effects", 6) or 6)))
         )
@@ -1373,6 +1661,16 @@ class SettingsPanel(QDialog):
             "grace_seconds": 3600,
             "max_tasks": 30,
         }
+        old_delegate = data.get("delegate")
+        if not isinstance(old_delegate, dict):
+            old_delegate = {}
+        data["delegate"] = {
+            "registry_path": old_delegate.get("registry_path", ""),
+            "timeout_seconds": old_delegate.get("timeout_seconds", 120),
+            "max_task_chars": old_delegate.get("max_task_chars", 20000),
+            "roster_watch_enabled": bool(self.roster_watch_check.isChecked()),
+            "roster_watch_hours": int(self.roster_watch_hours_spin.value()),
+        }
         old_proactive = data.get("proactive")
         if not isinstance(old_proactive, dict):
             old_proactive = {}
@@ -1430,6 +1728,9 @@ class SettingsPanel(QDialog):
             self.scheduler.apply_config(cfg.load())
         if self.delegate_reconfigure is not None:
             self.delegate_reconfigure(cfg.load())
+        if self.roster_watch is not None:
+            self.roster_watch.apply_config(cfg.load())
+            self.roster_watch.start()
         self.chat.apply_config(cfg.load())
         self.status_label.setText("已保存并应用")
         self.accept()
