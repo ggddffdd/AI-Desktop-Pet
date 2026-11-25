@@ -87,5 +87,42 @@ class AntiHollowPromiseTests(unittest.TestCase):
         self.assertIn("DeepSeek网页版", ai_client.SYSTEM_PROMPT)
 
 
+class DelegationFirstTests(unittest.TestCase):
+    """G1（v0.23.2）优先派单通用化：未点名的一般任务也优先派单，
+    但绝不自己挑 Agent（先问派给谁），自用工具降为兜底，只读感知仍直接做。"""
+
+    def test_general_delegation_first_clause(self):
+        p = ai_client.SYSTEM_PROMPT
+        self.assertIn("优先派单铁律", p)
+        self.assertIn("凡是有已启用 CLI Agent 能胜任的任务", p)
+        self.assertIn("优先用 delegate_cli 派单完成", p)
+        self.assertIn("重复造车轮", p)
+
+    def test_never_auto_pick_ask_who(self):
+        p = ai_client.SYSTEM_PROMPT
+        self.assertIn("用户没点名时绝不自己挑 Agent", p)
+        self.assertIn("要不要派、派给谁", p)
+        self.assertIn("等用户点名再派", p)
+
+    def test_self_tools_are_fallback(self):
+        p = ai_client.SYSTEM_PROMPT
+        self.assertIn("才用自己的工具兜底完成", p)
+        self.assertIn("无可用 Agent 或用户选择让你直接做时的兜底", p)
+        self.assertIn("安全闸门一条都不放宽", p)
+
+    def test_readonly_sensing_stays_direct(self):
+        p = ai_client.SYSTEM_PROMPT
+        self.assertIn("大脑的感知", p)
+        self.assertIn("仍由你直接做，不必派单", p)
+
+    def test_named_delegation_and_stop_intact(self):
+        # 既有 named 派单/叫停/回执如实铁律不被 G1 削弱。
+        p = ai_client.SYSTEM_PROMPT
+        self.assertIn("派单铁律（v0.21.1）", p)
+        self.assertIn("只用 delegate_cli 把任务派给用户点名的那个 Agent", p)
+        self.assertIn("立刻用 delegate_stop 叫停", p)
+        self.assertIn("timed_out=true、cancelled=true 或 exit_code 非 0 就是失败", p)
+
+
 if __name__ == "__main__":
     unittest.main()
