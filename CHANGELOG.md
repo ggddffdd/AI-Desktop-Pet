@@ -1,5 +1,32 @@
 # 更新日志
 
+## v0.16.0 — 2026-11-25 — 评测剩余缺口清零：UWP 覆盖 + 四项真入口复测
+
+按路线图第 1 项推进，`docs/EVALUATION.md` 从 36 PASS / 8 PARTIAL / 1 FAIL /
+5 BLOCKED 推到 **41 PASS / 7 PARTIAL / 0 FAIL / 2 BLOCKED**（不虚报 50/50）。
+
+### ① 开始菜单 UWP 覆盖（#25）
+- `system_actions._scan_uwp_apps` 从 Shell `AppsFolder` 枚举打包应用
+  （Windows 11 计算器没有 `.lnk`，只有 AUMID），只收严格 AUMID 格式，
+  复用危险名黑名单并新增危险 AUMID 词表；找不到/枚举失败只降级不影响 `.lnk`。
+- 确认与执行前按 `app_id` + AUMID 双重绑定；`capabilities` schema 放行
+  `u` 前缀 id；真机发现计算器并真启动 `CalculatorApp.exe` 后关停。
+- **顺带修掉真安全 bug**：60 秒扫描缓存让复核看不到快捷方式目标变化（#46
+  攻击面）。`revalidate` / `execute` 现在强制刷新后再对账，刷新失败按失败关闭。
+
+### ② 四项真入口复测（tools/eval_gap_check.py，5/5 绿）
+- #45：真 QLineEdit 承载 12001 字 → 工具层拒绝 12001 与 `\x00`，真剪贴板未变。
+- #46：临时 `.lnk` 故障注入（不碰真实开始菜单）→ 改目标为 cmd.exe / 删除后
+  revalidate 与 execute 都拒绝。
+- #47：真 `MessageBoxW` 弹出 `#32770` 并置前台 → `target=active` 被阻断。
+- #22：两个独立进程经 SQLite `last_undo` 完成创建 → 恢复 → 真撤销。
+- 只隔离系统状态，不 mock 任何安全判据；副作用全部回收。
+
+### 验证
+- 767/767 全量绿（3 skip）；新增 14 条 UWP 判据（含真 Shell COM 枚举）。
+- 5 轮变异全红（UWP 格式 / 复核强制刷新 / schema / 剪贴板上限 / 对话框阻断），
+  还原后全绿，累计 22 轮。
+
 ## v0.15.0 — 2026-11-25 — 阶段 3 全双工语音：执行中进度播报 + 说话打断
 
 按架构意见书第 ⑥ 条落地（阶段 1 自主执行与阶段 2 观察闭环成熟后再做）。

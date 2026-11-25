@@ -95,7 +95,7 @@ _ACTION_TOOL_SPECS = [
         "Launch one app returned by the list_start_menu_apps read-only discovery tool. "
         "Pass only the returned app_id; never invent a path. The user gets a separate "
         "confirmation showing the app and resolved executable.",
-        {"app_id": {"type": "string", "pattern": "^[0-9a-f]{12}$"}},
+        {"app_id": {"type": "string", "pattern": "^(?:[0-9a-f]{12}|u[0-9a-f]{11})$"}},
         ["app_id"],
     ),
     _tool(

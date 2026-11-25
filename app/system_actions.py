@@ -3,8 +3,9 @@
 The functions here are deliberately narrow:
 
 * clipboard reads/writes text only, never files, images or HTML;
-* Start-menu discovery only resolves existing .lnk files under the two
-  Start-menu roots and never accepts an arbitrary path from the model;
+* Start-menu discovery resolves existing .lnk files under the two Start-menu
+  roots plus registered packaged apps (UWP/MSIX) from Shell's AppsFolder;
+  it never accepts an arbitrary path or AUMID from the model;
 * window control accepts the current foreground window or one of the four
   allowlisted app windows, never an arbitrary HWND from the model;
 * media control uses Windows SMTC and only three reversible commands.
@@ -46,6 +47,14 @@ _BLOCKED_TARGETS = {
     "taskmgr.exe", "msiexec.exe",
 }
 _BLOCKED_WINDOW_CLASSES = {"#32770", "Progman", "WorkerW", "Shell_TrayWnd"}
+# Windows 11 的计算器/照片等打包应用没有 .lnk，只能从 Shell AppsFolder 发现。
+# AUMID 形如 Microsoft.WindowsCalculator_8wekyb3d8bbwe!App；只收严格格式，
+# 绝不接受模型自报的任意 AUMID（同 .lnk 白名单原则）。
+_AUMID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.\-]*_[A-Za-z0-9]+![A-Za-z0-9_.\-]+$")
+_BLOCKED_AUMID_WORDS = (
+    "powershell", "cmd", "terminal", "regedit", "mshta", "rundll32",
+    "wscript", "cscript", "uninstall", "installer", "update",
+)
 
 
 class SystemActionError(RuntimeError):
@@ -122,6 +131,35 @@ def _shortcut_target(shell, shortcut):
         link = None
 
 
+def _scan_uwp_apps(shell_app):
+    """枚举 Shell AppsFolder 里的打包应用（UWP/MSIX），只返回合法 AUMID。
+
+    与 .lnk 分支同一个 COM 套间；枚举失败只降级为「没有 UWP 应用」，不能让
+    传统快捷方式发现整体失效。AUMID 是系统注册标识，不是文件路径，不发给模型
+    原始注册表内容，只给确认框看的可读名和标识。
+    """
+    folder = shell_app.NameSpace("shell:AppsFolder")
+    if folder is None:
+        return []
+    records = []
+    for item in folder.Items():
+        name = str(item.Name or "").strip()
+        aumid = str(item.Path or "").strip()
+        if not name or not _AUMID_RE.fullmatch(aumid):
+            continue
+        folded = aumid.casefold()
+        if _blocked_shortcut(name) or any(word in folded for word in _BLOCKED_AUMID_WORDS):
+            continue
+        records.append({
+            "id": "u" + hashlib.sha256(folded.encode("utf-8")).hexdigest()[:11],
+            "name": name,
+            "target": aumid.split("!")[0].split("_")[0][:40],
+            "source": "uwp",
+            "aumid": aumid,
+        })
+    return records
+
+
 def _scan_start_menu(force=False):
     """Return deduplicated Start-menu app records for the current user."""
     global _START_MENU_CACHE
@@ -133,6 +171,7 @@ def _scan_start_menu(force=False):
     records = []
     seen = set()
     shell = None
+    shell_app = None
     com_ready = False
     try:
         import pythoncom
@@ -141,6 +180,7 @@ def _scan_start_menu(force=False):
         pythoncom.CoInitialize()
         com_ready = True
         shell = win32com.client.Dispatch("WScript.Shell")
+        shell_app = win32com.client.Dispatch("Shell.Application")
     except Exception as exc:
         if com_ready:
             try:
@@ -186,8 +226,20 @@ def _scan_start_menu(force=False):
                         "shortcut": os.path.abspath(shortcut),
                         "target_path": target,
                     })
+        # Windows 11 的 UWP/MSIX 应用（如计算器）没有 .lnk，只能从 AppsFolder 拿。
+        # 这一支失败只降级为没有 UWP 结果，不能拖垮传统快捷方式发现。
+        try:
+            for item in _scan_uwp_apps(shell_app):
+                key = ("uwp", item["aumid"].casefold())
+                if key in seen:
+                    continue
+                seen.add(key)
+                records.append(item)
+        except Exception:
+            pass
     finally:
         shell = None
+        shell_app = None
         if com_ready:
             try:
                 pythoncom.CoUninitialize()
@@ -200,7 +252,7 @@ def _scan_start_menu(force=False):
 
 
 def _resolve_start_menu_app(app_id):
-    if not isinstance(app_id, str) or not re.fullmatch(r"[0-9a-f]{12}", app_id):
+    if not isinstance(app_id, str) or not re.fullmatch(r"(?:[0-9a-f]{12}|u[0-9a-f]{11})", app_id):
         raise ValueError("开始菜单应用标识无效")
     for item in _scan_start_menu():
         if item["id"] == app_id:
@@ -234,7 +286,7 @@ def list_start_menu_apps(query="", limit=40):
         "apps": items[:limit],
         "count": min(len(items), limit),
         "total_matches": len(items),
-        "note": "只返回开始菜单快捷方式解析出的已安装应用；不会启动。快捷方式路径未发送给模型。",
+        "note": "返回开始菜单快捷方式和系统注册应用（含 UWP）；不会启动。完整快捷方式路径与 AUMID 不发送给模型。",
     }
 
 
@@ -394,6 +446,17 @@ def validate(name, arguments):
     if name == "start_menu_open":
         app_id = arguments.get("app_id")
         app = _resolve_start_menu_app(app_id)
+        if app.get("source") == "uwp":
+            return (
+                f"启动开始菜单应用：{app['name']}\n注册应用：{app['aumid']}",
+                {
+                    "app_id": app["id"],
+                    "name": app["name"],
+                    "target": app["target"],
+                    "aumid": app["aumid"],
+                    "source": "uwp",
+                },
+            )
         return (
             f"启动开始菜单应用：{app['name']}\n可执行文件：{app['target_path']}",
             {
@@ -430,7 +493,15 @@ def revalidate(name, value):
     if name == "start_menu_open":
         if not isinstance(value, dict):
             raise ValueError("开始菜单应用参数无效")
+        # 安全复核必须看实时目标：60 秒缓存里的旧 shortcut/target 不能用来
+        # 判定“目标是否变化”（#46 攻击面）。刷新失败按失败关闭处理。
+        _scan_start_menu(force=True)
         label, current = validate(name, {"app_id": value.get("app_id")})
+        if value.get("source") == "uwp":
+            if str(value.get("aumid") or "") != str(current.get("aumid") or ""):
+                raise ValueError("开始菜单应用注册标识已变化，请重新发起启动请求")
+            if value.get("app_id") != current.get("app_id"):
+                raise ValueError("开始菜单应用标识已变化，请重新发起启动请求")
         if value.get("shortcut") and os.path.normcase(value["shortcut"]) != os.path.normcase(
             current.get("shortcut", "")
         ):
@@ -475,7 +546,18 @@ def execute(name, value):
     if name == "start_menu_open":
         if not isinstance(value, dict):
             raise ValueError("开始菜单应用参数无效")
+        # 与 revalidate 同理：确认后到执行前再复核一次实时目标。
+        _scan_start_menu(force=True)
         app = _resolve_start_menu_app(value.get("app_id"))
+        if app.get("source") == "uwp":
+            aumid = str(app.get("aumid") or "")
+            if not _AUMID_RE.fullmatch(aumid) or aumid != str(value.get("aumid") or ""):
+                raise ValueError("开始菜单应用注册标识已变化，未启动")
+            try:
+                os.startfile("shell:AppsFolder\\" + aumid)
+            except OSError as exc:
+                raise SystemActionError(f"启动开始菜单应用失败：{exc}") from exc
+            return f"已请求启动：{app['name']}（{app['target']}）。"
         if os.path.normcase(app["shortcut"]) != os.path.normcase(str(value.get("shortcut") or "")):
             raise ValueError("开始菜单快捷方式已变化，未启动")
         if value.get("target_path") and os.path.normcase(app["target_path"]) != os.path.normcase(
