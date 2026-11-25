@@ -1,6 +1,6 @@
 ﻿# AI Desktop Pet 路线图
 
-更新：2026-11-25（v0.26.0 视角：G5 名册自维护落地——移植 AgentHub 扫描为只读 Python 扫描器，定期提醒（默认关）+ 大脑只读 agent_scan 现扫现报；扫描只提示，绝不自动入册/启用/停用/删除，候选由大哥点名确认入册（agent_register 逐项确认，只接受现扫候选）；GUI 候选入册即待配置，locator 绝不猜；派单仍点名就派、叫停好使、副作用逐项确认）
+更新：2026-11-25（v0.26.1 视角：后置第 11 项「计划快照漂移容错」落地——_match_planned_action 计划身份比对只忽略 snapshot 新鲜度指纹，同文件多步 append/overwrite、同工作簿多步写单元格不再被误判计划外、丢失 plan_step 编号与工作流记账；其余字段严格相等，value_key/revalidate/高风险逐项确认等目标复核一概不放宽。审计 P0–P3 + 战略 G1–G6 已全部交付；剩后置第 10 文档读取增强 / 第 12 Agnes PAT 轮换需大哥定方向）
 
 原则（2026-11-25 大哥重新定义）：**雪糕 = 住在电脑上的大脑，其他 Agent 才是手脚。**
 雪糕的本职是三件事——① 系统感知（CPU/磁盘/进程真数据，这是体感不是功能）；
@@ -74,7 +74,7 @@ Grok Bot / 小臭玩AI / dsh / claude / codex / Kimi / 千问 / 智谱 / ima / N
   这些正是"大脑"的地基，继续保留并作为派单闭环的支撑。
 - 文档读取增强（原第 6 项）：降级为按需能力，不占主线；派单后被派 Agent 更擅长。
 
-## 版本演进总览（v0.2.0 → v0.26.0）
+## 版本演进总览（v0.2.0 → v0.26.1）
 
 | 版本 | 主题 | 核心内容 |
 |---|---|---|
@@ -97,7 +97,8 @@ Grok Bot / 小臭玩AI / dsh / claude / codex / Kimi / 千问 / 智谱 / ima / N
 | v0.18.0 | L3 坐标几何护栏 | 屏幕几何基线 + 坐标红区 + 稳定性实测；决策维持试验档 |
 | v0.19.0 | all_once 教学与 T3 批量可视化 | 设置页三段教学 + 任务面板执行方式列/配色/逐步明细 |
 | v0.20.0 | 后台任务队列 | 独立调度器 + SQLite 持久化 + 定时任务管理页；到点只提醒，续跑需显式开启 |
-| v0.26.0 | G5 名册自维护 | 只读扫描器（移植 AgentHub scanner.ts：CLI npm/PATH + GUI 快捷方式，危险宿主护栏）+ 定期提醒（默认关、指纹去重、只提醒不执行）+ 大脑只读 agent_scan；agent_register 逐项确认入册（只接受现扫候选，CLI basename+{{task}}，GUI 待配置 locator 绝不猜）；设置页名册管理/补全 locator（当前版本） |
+| v0.26.1 | 计划快照漂移容错（后置第 11 项） | _match_planned_action 计划身份比对只忽略 snapshot 新鲜度指纹（同文件多步 append/overwrite、同工作簿多步写单元格不再误判计划外），其余字段严格相等；value_key/revalidate/高风险逐项确认目标复核一概不放宽（当前版本） |
+| v0.26.0 | G5 名册自维护 | 只读扫描器（移植 AgentHub scanner.ts：CLI npm/PATH + GUI 快捷方式，危险宿主护栏）+ 定期提醒（默认关、指纹去重、只提醒不执行）+ 大脑只读 agent_scan；agent_register 逐项确认入册（只接受现扫候选，CLI basename+{{task}}，GUI 待配置 locator 绝不猜）；设置页名册管理/补全 locator |
 | v0.25.0 | G4 GUI 半自动派单 | 薄编排+GUI 名册（channel=gui）：delegate_gui 复用 open_app/ui_fill 护栏打开→填词→停下等人工发送（绝不自动点发送）；UIA 残缺如实标需人工不降级坐标；权限默认关且须同时持有填词权限；回执 UIA/OCR 由大脑读回；G3 账本扩 GUI |
 | v0.24.0 | G3 回执账本与真验收 | 结构化回执账本（派给谁/退出码/stdout摘要/谁派的）+ 任务面板独立展示 + 大脑驱动只读验收钩子（代码不自动回读/重放） |
 | v0.23.4 | P3 鲁棒性/一致性/文档 | 执行态如实（recover 据实对账）+ 流式 tool_calls 缺 index/截断鲁棒 + 派单默认值一致 + 名册通道字段/forbidden 变活 + 静态杂项核实清理 |
@@ -109,6 +110,22 @@ Grok Bot / 小臭玩AI / dsh / claude / codex / Kimi / 千问 / 智谱 / ima / N
 | v0.22.0 | open_app 任意应用 + 打字停下修复 | 四路应用发现（开始菜单/桌面 lnk + App Paths + PATH）+ 打字「停下」busy 生效 |
 | v0.21.1 | 点名就派 + 叫停机制 | 拆白名单 + PATH 自动发现 + delegate_stop 叫停杀树；派单默认开，每单仍逐项确认 |
 | v0.21.0 | CLI 派单闭环 | 战略转向后首个版本：Agent 通信录 + delegate_cli + 真回执/超时/失败如实报 |
+
+## v0.26.1 — 计划快照漂移容错（后置第 11 项）
+
+大哥拍板释放第 11 项（v0.19.0 实测体验债）。同文件多步 append/overwrite（或同工作簿
+多步写单元格）时，计划值含确认时 `snapshot`（size/mtime_ns/file_id），前步写入后快照漂移，
+`_match_planned_action` 整值严格比对把后续步骤误判为计划外，丢 plan_step 编号与工作流记账：
+- **计划身份忽略 snapshot**（`ai_client`）：新增 `_plan_identity` 静态方法，比对前只剔除
+  顶层 `snapshot`，其余字段（path/content/src/dst/is_dir/cells/sheet/text/style）仍严格相等；
+  非 dict 值原样精确比对。文件族与办公族共用同名 snapshot 键，一并覆盖。
+- **目标复核一概不放宽**：snapshot 是「确认→执行」TOCTOU 指纹，仍由 file_ops/office_ops
+  `revalidate` 的 `_snapshot_matches` 单独把守；`value_key` 仍对 snapshot 敏感，chat_panel
+  `same_value`、ActionWorker `value_key != plan_value_key` 目标闸、高风险逐项确认硬闸门
+  全部原样不动。外部真目标变化仍降级逐项确认——只修计划内身份识别，不绕过执行前复核。
+- 验证：16 判据 + 变异 M46–M50（改坏必红 + 字节级还原）+ 全量 1112/1112（skipped=3）
+  + AST app SILENT_SWALLOW 74/STR_IN_TUPLE 17 无新增、UNDEFINED_NAME/DUP_DEF/SHELL_TRUE/
+  SYNTAX_ERROR 0、f-string 0、BOM/换行保持。
 
 ## v0.26.0 — G5 名册自维护（主线第 9 项）
 
@@ -458,10 +475,12 @@ VK_NULL、iface_value 属性形态），详见 CHANGELOG。
    定期提醒（默认关、指纹去重、只提醒不执行）+ 大脑只读 agent_scan；agent_register 逐项确认
    入册（只接受现扫候选，GUI 待配置 locator 绝不猜）。下一步 G6 文档漂移残留（需大哥定方向）。
 10. **文档读取增强**（降级为按需，不占主线）：表格结构还原、批量摘要、更多附件格式。
-11. **计划步骤匹配对快照漂移的容错**（v0.19.0 实测发现，优先级下调）：
-    `_match_planned_action` 严格比较整个 `value`，同文件 append 的计划值含
+11. ~~**计划步骤匹配对快照漂移的容错**~~ **v0.26.1 已完成**：
+    `_match_planned_action` 原本严格比较整个 `value`，同文件 append 的计划值含
     size/mtime 快照，前步写入后快照变化即被判为计划外、降级逐项确认。
-    需在不放宽目标复核的前提下做「非安全字段忽略」匹配。
+    现新增 `_plan_identity` 只忽略 `snapshot` 新鲜度指纹（其余字段仍严格相等），
+    恢复 plan_step 编号与工作流记账；`value_key`/`revalidate`/高风险逐项确认等
+    目标复核一概不放宽，外部真目标变化仍降级逐项确认。
 12. **Agnes 401 / PAT 轮换**：备用供应商账号与 token 生命周期管理（运维项）。
 
 ## 验收口径
@@ -491,7 +510,7 @@ cd D:\AI-Desktop-Pet
 & "C:\Users\xyb\AppData\Local\Programs\Python\Python312\python.exe" -m unittest discover -s tests -v
 ```
 
-当前：1093 项单元测试 + 8 套端到端/真入口冒烟（tools/e2e_smoke_v012.py 含 Runtime 断言；
+当前：1112 项单元测试 + 8 套端到端/真入口冒烟（tools/e2e_smoke_v012.py 含 Runtime 断言；
 tools/e2e_smoke_v015.py 含全双工播报→打断→插话；tools/eval_gap_check.py 含五项评测缺口真入口；
 tools/e2e_uia_tiers.py 含 L2 逐类真机实测 7/7；tools/e2e_l3_coord.py 含 L3 几何护栏真机实测 10/10；
 tools/e2e_all_once_ui.py 含 all_once/T3/快照漂移真链路 4/4；
@@ -505,7 +524,7 @@ tools/e2e_delegate_cli.py 含真子进程派单/真失败/真 PATH 自动发现/
   最新一轮：mutation_check_g5.py（M36–M45，含危险宿主护栏/提醒指纹去重/GUI 待配置拒派/
   入册 pending/只接受现扫候选拒任意名/默认关/家族权限闸门/agent_scan 未就绪如实报错/
   大脑铁律绝不自动入册/噪声过滤；等长变异加 PYTHONDONTWRITEBYTECODE 杜绝 stale .pyc 遮蔽）。
-  承 v021 的 72 轮 + v0.23.x/G1/G2/P3/G3/G4/G5 的 M1–M45，累计 117 轮。
+  承 v021 的 72 轮 + v0.23.x/G1/G2/P3/G3/G4/G5 的 M1–M45 + 后置第 11 项的 M46–M50，累计 122 轮。
 - 变异点必须落在真执行链路上——mock 边界测不出真问题（v0.12.0 实测教训）。
 
 ## 性能预算（普通轻薄本）

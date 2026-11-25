@@ -1284,6 +1284,26 @@ class ChatWorker(QThread):
             }
         return {"ok": False, "approved": False, "error": "用户没有批准这份计划。"}
 
+    @staticmethod
+    def _plan_identity(value):
+        """计划身份比对用的归一化值：只剔除 snapshot 新鲜度指纹。
+
+        snapshot（size/mtime_ns/file_id）是「确认→执行」的 TOCTOU 指纹，由
+        file_ops/office_ops.revalidate 的 _snapshot_matches 单独把守，不属于
+        动作的计划身份。同一文件多步 append/overwrite（或同工作簿多步写单元格）
+        时，前一步写入会使快照漂移，但动作身份（路径+内容/单元格/文本）未变——
+        若把 snapshot 计入整值比对，后续步骤会被误判为计划外，丢失 plan_step
+        编号与工作流依赖记账（v0.19.0 实测体验债，ROADMAP 第 11 项）。
+
+        这里只忽略 snapshot，其余字段（path/content/src/dst/is_dir/cells/sheet/
+        text/style…）仍严格相等；下游 chat_panel.same_value、ActionWorker 的
+        value_key 目标复核与 revalidate 一概不放宽——外部真目标变化仍由那些
+        严格闸拦下并降级逐项确认。
+        """
+        if isinstance(value, dict):
+            return {k: v for k, v in value.items() if k != "snapshot"}
+        return value
+
     def _match_planned_action(self, name, arguments):
         if not self._approved_plan_steps:
             return None
@@ -1294,7 +1314,7 @@ class ChatWorker(QThread):
         except Exception:
             return None
         for index, step in enumerate(self._approved_plan_steps):
-            if step["tool"] == name and step["value"] == value:
+            if step["tool"] == name and self._plan_identity(step["value"]) == self._plan_identity(value):
                 return index, step
         return None
 

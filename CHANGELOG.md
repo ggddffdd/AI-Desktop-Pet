@@ -1,5 +1,31 @@
 # 更新日志
 
+## v0.26.1 — 2026-11-25 — 计划步骤匹配对快照漂移的容错（路线图后置第 11 项）
+
+大哥拍板释放第 11 项（v0.19.0 实测体验债）。同一文件多步 `append_text_file`/
+`overwrite_text_file`（或同工作簿多步 `xlsx_write_cells`/`docx_write_text`）时，计划值里
+含确认时读到的 `snapshot`（size/mtime_ns/file_id）；前一步写入后快照漂移，
+`_match_planned_action` 原本拿整个 `value` 严格相等比对，后续步骤即被误判为**计划外**，
+丢失 `plan_step` 编号与工作流依赖/中止记账，all_once 批量流里还会掉出批量降级逐项确认。
+
+- **计划身份比对忽略 snapshot（`app/ai_client.py`）**：新增静态方法 `_plan_identity`，
+  比对前只剔除顶层 `snapshot` 新鲜度指纹，其余字段（path/content/src/dst/is_dir/cells/
+  sheet/text/style…）仍**严格相等**；`_match_planned_action` 改用归一化后的身份比对。
+  非 dict 值（如 open_website 的 URL 字符串）原样精确比对。文件族与办公族共用同名
+  `snapshot` 键，一并覆盖。
+- **目标复核一概不放宽**：`snapshot` 是「确认→执行」的 TOCTOU 指纹，仍由
+  `file_ops`/`office_ops.revalidate` 的 `_snapshot_matches` 单独把守（用确认时新鲜 value，
+  与计划时快照无关）；`actions.value_key` **仍对 snapshot 敏感**，chat_panel `same_value`、
+  ActionWorker `value_key != plan_value_key` 目标闸、高风险逐项确认硬闸门全部原样不动。
+  外部真目标变化仍由这些严格闸拦下并降级逐项确认——本次只修「计划内身份识别」，
+  不绕过任何执行前复核。
+- 16 条新判据（`tests/test_plan_snapshot_drift.py`）：`_plan_identity` 只剔 snapshot/非 dict
+  透传；append/overwrite/xlsx 仅快照漂移仍计划内、非 dict 精确匹配；content/path/tool/
+  is_dir/cells/非 dict 值任一不同即不匹配、空计划不匹配（双向）；下游守卫——value_key
+  仍对 snapshot 敏感、revalidate 仍拒漂移。变异 M46–M50 改坏必红 + 字节级还原；
+  全量 **1112/1112**（skipped=3）；AST app SILENT_SWALLOW 74/STR_IN_TUPLE 17 无新增、
+  UNDEFINED_NAME/DUP_DEF/SHELL_TRUE/SYNTAX_ERROR 0、f-string 混用 0；BOM/换行全保持。
+
 ## v0.26.0 — 2026-11-25 — G5 名册自维护（路线图主线第 9 项）
 
 大哥拍板：**定期提醒 + 按需工具**，发现范围 **CLI + GUI 候选**。承接 G1–G4 派单闭环，
