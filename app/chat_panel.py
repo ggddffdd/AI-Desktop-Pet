@@ -437,7 +437,7 @@ class ChatPanel(QWidget):
         except Exception:
             return 0
 
-    def log_action(self, name, detail, approved, result, status="", action_id=0, plan_step=0):
+    def log_action(self, name, detail, approved, result, status="", action_id=0, plan_step=0, receipt=None):
         if self.memory is None:
             return
         task_id = int(self.current_task_id or 0)
@@ -450,12 +450,13 @@ class ChatPanel(QWidget):
                 updated = False
                 if action_id:
                     updated = self.memory.finish_task_action(
-                        action_id, task_id, name, detail, approved, result, status
+                        action_id, task_id, name, detail, approved, result, status,
+                        receipt=receipt,
                     )
                 if not updated:
                     self.memory.log_task_action(
                         task_id, name, detail, approved, result, status=status,
-                        plan_step=plan_step,
+                        plan_step=plan_step, receipt=receipt,
                     )
                 self._notify_task_changed()
             except Exception:

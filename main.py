@@ -69,6 +69,7 @@ from app import autostart
 from app import capabilities
 from app.action_result import normalize_action_result
 from app import workflow
+from app import batch_presentation
 from app import trust
 from app import explorer_menu
 from app.voice import VoiceBar
@@ -107,6 +108,9 @@ class ActionWorker(QThread):
         self.executor = executor
         self.batch = bool(batch)
         self._cancelled = False
+        # G3：派单结构化回执暂存（execute 写回 value 后取出），供 on_ok 落账本。
+        # 不改 ok 信号签名——on_ok 闭包持有本 worker 引用，直接读 self._receipt。
+        self._receipt = None
 
     def cancel(self):
         """P2-16：协作取消。置标志后 run 在 execute 前检查并拦下。
@@ -146,6 +150,9 @@ class ActionWorker(QThread):
             outcome = self.executor(self.name, value)
             result, status, image_url = outcome[0], outcome[1], outcome[2]
             undo_backup = outcome[3] if len(outcome) > 3 else None
+            # G3：派单回执由 execute 写回 value（同一 dict 引用），取出暂存供账本。
+            if isinstance(value, dict) and isinstance(value.get("_delegate_receipt"), dict):
+                self._receipt = value["_delegate_receipt"]
             self.ok.emit(
                 label, str(result), status, self.batch,
                 str(image_url or ""), str(undo_backup or ""),
@@ -995,6 +1002,9 @@ def main():
                     name, label, True,
                     ("计划内批量执行：" if was_batch else "") + str(result),
                     status=status, action_id=action_id, plan_step=plan_step,
+                    receipt=batch_presentation.delegate_ledger_receipt(
+                        getattr(worker, "_receipt", None)
+                    ) if name == "delegate_cli" else None,
                 )
                 chat.resolve_action(
                     request_id, status == "completed", result, status=status,
@@ -1020,6 +1030,9 @@ def main():
                 chat.log_action(
                     name, label, True, text, status="failed",
                     action_id=action_id, plan_step=plan_step,
+                    receipt=batch_presentation.delegate_ledger_receipt(
+                        getattr(worker, "_receipt", None)
+                    ) if name == "delegate_cli" else None,
                 )
                 chat.resolve_action(request_id, False, text, status="failed")
                 voice_bar.show_status(text)

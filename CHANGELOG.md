@@ -1,5 +1,40 @@
 # 更新日志
 
+## v0.24.0 — 2026-11-25 — G3 回执账本与真验收（路线图主线第 7 项，方向 A）
+
+大哥拍板方向 A：**结构化账本 + 大脑驱动验收钩子**。承接 G1 优先派单、G2 嘴炮硬兜底，
+本轮把「派给谁/退出码/回执摘要/谁派的」结构化落进任务账本并独立展示，再给大脑一条
+只读验收提示——验收由大脑决定读什么，代码不自动回读、更不自动重放副作用。
+安全闸门/点名就派/叫停/不代管 Key 一条不放宽。
+
+- **结构化回执账本（`app/memory.py`）**：`task_actions` 迁移出 `agent_id`/`exit_code`/
+  `receipt` 三列（PRAGMA + ALTER TABLE，旧库平滑升级；新库 CREATE 原生带列）。
+  `log_task_action`/`finish_task_action` 增 `receipt` 入参，`_receipt_fields` 纯函数拆列：
+  派给谁独立成列、退出码独立成列（缺失/非整数记 NULL，**绝不冒充 0**）、receipt 存
+  JSON 摘要（截断 2000）。非派单动作 receipt=None → 三列默认，既有动作零影响。
+- **回执摘要与面板展示（`app/batch_presentation.py`）**：`delegate_ledger_receipt` 把
+  delegate_cli 原始回执压成账本摘要（派给谁/退出码/stdout 摘要/是否叫停超时），
+  `dispatcher` 恒「用户点名」——点名就派、绝不自动挑人，这条语义写进账本而非靠
+  session 隐式推断。`parse_receipt`/`receipt_display` 解析 JSON 列并拼成面板可读行；
+  `batch_summary` 的 `detail_lines` 为派单动作独立追加「↳ 派给 X · 退出码 N · 回执：…」
+  子行，不混进确认方式文案。
+- **接线（`main.py` / `app/chat_panel.py`）**：ActionWorker 执行后把 execute 写回 value
+  的 `_delegate_receipt` 暂存到 `worker._receipt`（**不改 ok 信号签名**，on_ok 闭包持
+  worker 引用直接读）；on_ok/on_failed 对 delegate_cli 调 `delegate_ledger_receipt`
+  结构化落账。`chat_panel.log_action` 增 `receipt` 入参透传 finish/log。
+- **大脑驱动真验收（`app/ai_client.py`）**：① SYSTEM_PROMPT 加「真验收铁律（G3）」——
+  派单回执只是 Agent 自述，宣告完成前必须用只读感知回读核对（派 dsh 清完目录就自己
+  search_files/读文件核对，统计/生成就核对产物），读不到如实标「需人工确认」，绝不把
+  回执当验收通过、也不自己重做副作用。② 派单成功（delegate_cli∧ok）后在工具结果
+  payload 注入 `acceptance_note` 只读验收提示（事后钩子）。**钩子只是提示文字，绝不
+  自动 execute/revalidate 重放**；验收读什么由大脑决定。
+- 18 条新判据（`tests/test_g3_ledger.py`）：旧库迁移/结构化落账/finish 更新/非派单零影响/
+  退出码 NULL 不冒充 0/摘要纯函数/dispatcher 点名/面板独立展示/验收铁律与钩子接线/
+  钩子不自动执行。变异 M22–M27 改坏必红 + 字节级还原（等长变异加 PYTHONDONTWRITEBYTECODE
+  杜绝 stale .pyc 遮蔽）；全量 **1011/1011**（skipped=3）；AST app 零增长（72/17）、
+  root 18（无新增）、UNDEFINED_NAME/DUP_DEF/SHELL_TRUE 0、f-string 混用 0；BOM 全保持。
+- 待授权：战略 G4 GUI 半自动派单 / G5 名册自维护 / G6 文档漂移残留。
+
 ## v0.23.4 — 2026-11-25 — P3 鲁棒性/一致性/文档（审计第 5 组，5 处）
 
 承 G2 嘴炮硬兜底，本轮清理审计 P3 组（鲁棒性/一致性/文档），让执行态如实、

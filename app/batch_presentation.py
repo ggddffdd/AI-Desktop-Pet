@@ -171,6 +171,74 @@ def _mark(index):
     return _CIRCLED[index - 1] if 1 <= index <= len(_CIRCLED) else f"{index}."
 
 
+def delegate_ledger_receipt(raw):
+    """G3（v0.24.0）：把派单原始回执压成账本结构化摘要（纯函数、无副作用）。
+
+    输入是 delegate_cli 写回 value 的 ``_delegate_receipt``；只取大脑/用户关心的
+    事实：派给谁、退出码、stdout 摘要、谁派的、是否叫停/超时。非 dict 返回 None
+    （非派单动作不落结构化字段）。``dispatcher`` 恒「用户点名」——点名就派，
+    绝不自动挑人，这条语义写进账本而非靠 session 隐式推断。
+    """
+    if not isinstance(raw, dict) or not raw:
+        return None
+    summary = str(raw.get("stdout", "") or "").strip().replace("\n", " ")
+    if len(summary) > 200:
+        summary = summary[:200] + "…"
+    code = raw.get("exit_code")
+    try:
+        code = int(code) if code is not None else None
+    except (TypeError, ValueError):
+        code = None
+    return {
+        "agent_id": str(raw.get("agent_id", "") or "")[:100],
+        "agent_name": str(raw.get("agent_name", "") or "")[:100],
+        "exit_code": code,
+        "stdout_summary": summary,
+        "dispatcher": "用户点名",
+        "ok": bool(raw.get("ok")),
+        "timed_out": bool(raw.get("timed_out")),
+        "cancelled": bool(raw.get("cancelled")),
+    }
+
+
+def parse_receipt(action):
+    """G3：从账本动作行解析结构化派单回执（receipt JSON 列）；无则 None。"""
+    if not isinstance(action, dict):
+        return None
+    raw = action.get("receipt")
+    if isinstance(raw, dict):
+        return raw or None
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    try:
+        data = json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    return data if isinstance(data, dict) and data else None
+
+
+def receipt_display(receipt):
+    """G3：把结构化回执拼成任务面板可读的一行（派给谁/退出码/回执摘要）。"""
+    if not isinstance(receipt, dict) or not receipt:
+        return ""
+    who = str(receipt.get("agent_name") or receipt.get("agent_id") or "?")
+    code = receipt.get("exit_code")
+    code_text = "—" if code is None else str(code)
+    flags = []
+    if receipt.get("cancelled"):
+        flags.append("已叫停")
+    if receipt.get("timed_out"):
+        flags.append("超时")
+    flag_text = ("·" + "/".join(flags)) if flags else ""
+    summary = str(receipt.get("stdout_summary", "") or "").strip()
+    if len(summary) > 80:
+        summary = summary[:80] + "…"
+    line = f"↳ 派给 {who} · 退出码 {code_text}{flag_text}"
+    if summary:
+        line += f" · 回执：{summary}"
+    return line
+
+
 def batch_summary(plan_json, actions, status=""):
     """汇总一条任务的批量/单项执行情况。
 
@@ -196,12 +264,16 @@ def batch_summary(plan_json, actions, status=""):
                 note = "（整条授权，执行前仍复核目标）"
             elif mode == "recheck":
                 note = "（目标变化后重新确认）"
-            rows.append({**step, "confirm_mode": mode, "note": note})
+            rows.append({
+                **step, "confirm_mode": mode, "note": note,
+                "receipt": parse_receipt(records[-1]),
+            })
         else:
             rows.append({
                 **step,
                 "confirm_mode": "pending" if running else "skipped",
                 "note": "" if running else "（任务结束时无执行记录）",
+                "receipt": None,
             })
 
     for action in extras:
@@ -213,6 +285,7 @@ def batch_summary(plan_json, actions, status=""):
             "risk": "normal",
             "confirm_mode": mode,
             "note": "（计划外单步请求）",
+            "receipt": parse_receipt(action),
         })
 
     counts = {key: 0 for key in MODE_LABELS}
@@ -229,11 +302,16 @@ def batch_summary(plan_json, actions, status=""):
     primary = next((MODE_LABELS[key] for key in PROGRESS_ORDER if counts[key]), "步骤")
     progress_format = f"{primary} {done}/{total}" if total else "—"
     chunk = next((key for key in CHUNK_ORDER if counts[key]), "none")
-    detail_lines = [
-        f"{'·' if row['index'] == 0 else _mark(row['index'])} "
-        f"{row['label']} — {MODE_LABELS[row['confirm_mode']]}{row['note']}"
-        for row in rows
-    ]
+    detail_lines = []
+    for row in rows:
+        detail_lines.append(
+            f"{'·' if row['index'] == 0 else _mark(row['index'])} "
+            f"{row['label']} — {MODE_LABELS[row['confirm_mode']]}{row['note']}"
+        )
+        # G3：派单动作独立展示「派给谁/退出码/回执摘要」，不混进确认方式文案。
+        receipt_line = receipt_display(row.get("receipt"))
+        if receipt_line:
+            detail_lines.append("    " + receipt_line)
     return {
         "scope": scope,
         "steps": rows,

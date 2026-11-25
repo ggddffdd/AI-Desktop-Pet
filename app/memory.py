@@ -90,6 +90,9 @@ CREATE TABLE IF NOT EXISTS task_actions (
     result TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT '',
     plan_step INTEGER NOT NULL DEFAULT 0,
+    agent_id TEXT NOT NULL DEFAULT '',
+    exit_code INTEGER,
+    receipt TEXT NOT NULL DEFAULT '',
     created_at REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_task_actions_task ON task_actions(task_id, id);
@@ -180,6 +183,21 @@ class MemoryStore:
             if "plan_step" not in action_columns:
                 self._conn.execute(
                     "ALTER TABLE task_actions ADD COLUMN plan_step INTEGER NOT NULL DEFAULT 0"
+                )
+            # G3（v0.24.0）：派单结构化回执账本。派给谁/退出码独立成列便于查询，
+            # receipt 存 JSON 摘要（stdout 摘要/谁派的/叫停/超时）。旧库平滑迁移，
+            # 非派单动作三列保持默认（agent_id=''、exit_code=NULL、receipt=''）。
+            if "agent_id" not in action_columns:
+                self._conn.execute(
+                    "ALTER TABLE task_actions ADD COLUMN agent_id TEXT NOT NULL DEFAULT ''"
+                )
+            if "exit_code" not in action_columns:
+                self._conn.execute(
+                    "ALTER TABLE task_actions ADD COLUMN exit_code INTEGER"
+                )
+            if "receipt" not in action_columns:
+                self._conn.execute(
+                    "ALTER TABLE task_actions ADD COLUMN receipt TEXT NOT NULL DEFAULT ''"
                 )
             self._conn.commit()
 
@@ -642,22 +660,47 @@ class MemoryStore:
             self._conn.commit()
             return cursor.rowcount > 0
 
-    def log_task_action(self, task_id, action, detail="", approved=False, result="", status="", plan_step=0):
+    def log_task_action(self, task_id, action, detail="", approved=False, result="", status="", plan_step=0, receipt=None):
         return self._insert_task_action(
-            task_id, action, detail, approved, result, status, plan_step=plan_step
+            task_id, action, detail, approved, result, status, plan_step=plan_step,
+            receipt=receipt,
         )
+
+    @staticmethod
+    def _receipt_fields(receipt):
+        """G3：把结构化派单回执拆成账本三列（派给谁/退出码/JSON 摘要）。
+
+        非派单动作 receipt=None → ('', None, '')，三列保持默认，不影响既有动作。
+        exit_code 缺失/非整数记 NULL（不冒充 0）；摘要 JSON 截断防超长。
+        """
+        if not isinstance(receipt, dict) or not receipt:
+            return "", None, ""
+        agent_id = str(receipt.get("agent_id", "") or "")[:100]
+        raw_code = receipt.get("exit_code")
+        try:
+            exit_code = int(raw_code) if raw_code is not None else None
+        except (TypeError, ValueError):
+            exit_code = None
+        try:
+            receipt_json = json.dumps(receipt, ensure_ascii=False)[:2000]
+        except (TypeError, ValueError):
+            receipt_json = ""
+        return agent_id, exit_code, receipt_json
 
     def _insert_task_action(
         self, task_id, action, detail="", approved=False, result="", status="", plan_step=0,
+        receipt=None,
     ):
         task_id = int(task_id or 0)
         if task_id <= 0:
             return 0
         now = time.time()
+        agent_id, exit_code, receipt_json = self._receipt_fields(receipt)
         with self._lock:
             cursor = self._conn.execute(
                 "INSERT INTO task_actions(task_id, action, detail, approved, result, status, "
-                "plan_step, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                "plan_step, agent_id, exit_code, receipt, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     task_id,
                     str(action or "")[:200],
@@ -666,6 +709,9 @@ class MemoryStore:
                     str(result or "")[:2000],
                     str(status or "")[:50],
                     max(0, int(plan_step or 0)),
+                    agent_id,
+                    exit_code,
+                    receipt_json,
                     now,
                 ),
             )
@@ -683,6 +729,7 @@ class MemoryStore:
 
     def finish_task_action(
         self, action_id, task_id, action, detail="", approved=False, result="", status="",
+        receipt=None,
     ):
         """Finalize an intent row without creating a second action count."""
         action_id = int(action_id or 0)
@@ -690,9 +737,11 @@ class MemoryStore:
         if action_id <= 0 or task_id <= 0:
             return False
         now = time.time()
+        agent_id, exit_code, receipt_json = self._receipt_fields(receipt)
         with self._lock:
             cursor = self._conn.execute(
-                "UPDATE task_actions SET action=?, detail=?, approved=?, result=?, status=? "
+                "UPDATE task_actions SET action=?, detail=?, approved=?, result=?, status=?, "
+                "agent_id=?, exit_code=?, receipt=? "
                 "WHERE id=? AND task_id=?",
                 (
                     str(action or "")[:200],
@@ -700,6 +749,9 @@ class MemoryStore:
                     1 if approved else 0,
                     str(result or "")[:2000],
                     str(status or "")[:50],
+                    agent_id,
+                    exit_code,
+                    receipt_json,
                     action_id,
                     task_id,
                 ),
@@ -806,7 +858,8 @@ class MemoryStore:
         limit = max(1, min(500, int(limit)))
         with self._lock:
             rows = self._conn.execute(
-                "SELECT id, action, detail, approved, result, status, plan_step, created_at "
+                "SELECT id, action, detail, approved, result, status, plan_step, "
+                "agent_id, exit_code, receipt, created_at "
                 "FROM task_actions WHERE task_id=? ORDER BY id ASC LIMIT ?",
                 (task_id, limit),
             ).fetchall()
