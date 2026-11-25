@@ -62,7 +62,24 @@ try:
 except ImportError:  # pragma: no cover
     psutil = None
 
-from . import environment, uia_guidance
+from . import environment, uia_guidance, coord_guard
+
+# 可注入几何探针：测试用它替换真实 ctypes 采集；真机保持 None 走 coord_guard.win32_probe。
+_coord_probe = None
+
+
+def _geometry_available():
+    """是否具备真实几何采集能力。测试里 win32gui 被换成假对象时不算真机。"""
+    if not _WIN:
+        return False
+    return str(getattr(win32gui, "__name__", "")).lower() == "win32gui"
+
+
+def _collect_geometry(hwnd):
+    """采集几何：真机 fail closed；无真实 win32 的测试环境返回 None。"""
+    if not _geometry_available():
+        return None
+    return coord_guard.collect(hwnd, probe=_coord_probe)
 
 # ---- 危险动作黑名单 ------------------------------------------------------
 
@@ -612,7 +629,7 @@ def _validate_ui_fill(arguments):
 
 
 def _validate_mouse_click(arguments):
-    """L3 坐标点击：权限层默认关闭，这里做参数与红区校验。"""
+    """L3 坐标点击：权限层默认关闭，这里做参数、几何基线与坐标红区校验。"""
     args = arguments or {}
     x, y = args.get("x"), args.get("y")
     if isinstance(x, bool) or not isinstance(x, int) or isinstance(y, bool) or not isinstance(y, int):
@@ -622,9 +639,18 @@ def _validate_mouse_click(arguments):
     if not hwnd:
         raise ValueError("找不到标题匹配的窗口，坐标点击必须有明确目标")
     fp = _window_fingerprint(hwnd)
+    geometry = _collect_geometry(hwnd)
+    if geometry is not None:
+        reason = coord_guard.guard_point(x, y, geometry)
+        if reason:
+            raise ValueError(f"坐标点击被拒绝：{reason}")
+    value = {"x": x, "y": y, **fp}
+    if geometry is not None:
+        value["geometry"] = geometry
+    caution = "" if geometry is not None else "（当前环境无法采集屏幕几何，禁止实际点击）"
     return (
-        f"在窗口【{fp['title']}】的坐标 ({x}, {y}) 点击（坐标方式不稳定，需试验档）",
-        {"x": x, "y": y, **fp},
+        f"在窗口【{fp['title']}】的坐标 ({x}, {y}) 点击（坐标方式不稳定，需试验档）{caution}",
+        value,
     )
 
 
@@ -682,6 +708,27 @@ def _revalidate_hotkey(value):
     return ("", {**value, **fp})
 
 
+def _revalidate_mouse_click(value):
+    """坐标点击复核：窗口四元指纹 + 屏幕几何 + 坐标红区，三者任一变化即拒绝。"""
+    label, current = _revalidate_window(value)
+    baseline = value.get("geometry")
+    if baseline is None:
+        # 旧确认数据（无几何基线）或测试环境：不允许带着裸坐标放行到真机。
+        if _geometry_available():
+            raise ValueError("坐标确认数据缺少屏幕几何基线，请重新确认")
+        return label, current
+    now = _collect_geometry(current["hwnd"])
+    if now is None:
+        raise ValueError("无法复核屏幕几何，坐标点击已拒绝")
+    if not coord_guard.still_valid(baseline, now):
+        changed = coord_guard.changed_fields(baseline, now)
+        raise ValueError("屏幕几何已变化（" + "、".join(changed) + "），坐标可能点错，请重新确认")
+    reason = coord_guard.guard_point(current.get("x"), current.get("y"), now)
+    if reason:
+        raise ValueError(f"坐标复核被拒绝：{reason}")
+    return label, {**current, "geometry": now}
+
+
 _REVALIDATORS = {
     "send_hotkey": _revalidate_hotkey,
     "read_ui_tree": _revalidate_window,
@@ -690,7 +737,7 @@ _REVALIDATORS = {
     "ui_click": _revalidate_ui_click,
     "ui_select": _revalidate_ui_select,
     "ui_fill": _revalidate_ui_fill,
-    "mouse_click": _revalidate_window,
+    "mouse_click": _revalidate_mouse_click,
 }
 
 
@@ -889,9 +936,21 @@ def _uia_fill_text(control, text):
 
 
 def _execute_mouse_click(value):
+    fp = _check_fingerprint(value)
+    # 执行前最后一次几何复核：确认→执行之间窗口可能被移动/分辨率可能变化。
+    # 有基线就必须核对；无基线时真机同样拒绝（不允许裸坐标点击）。
+    baseline = value.get("geometry")
+    if baseline is not None:
+        now = _collect_geometry(fp["hwnd"])
+        if now is None or not coord_guard.still_valid(baseline, now):
+            raise ValueError("执行前几何复核失败，坐标点击已取消")
+        reason = coord_guard.guard_point(value["x"], value["y"], now)
+        if reason:
+            raise ValueError(f"执行前坐标复核失败：{reason}")
+    elif _geometry_available():
+        raise ValueError("缺少屏幕几何基线，拒绝裸坐标点击")
     from pywinauto.mouse import click
 
-    fp = _check_fingerprint(value)
     click(coords=(int(value["x"]), int(value["y"])))
     return {
         "summary": f"已在 ({value['x']}, {value['y']}) 点击【{fp['title']}】",
