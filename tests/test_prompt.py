@@ -79,17 +79,20 @@ class AntiHollowPromiseTests(unittest.TestCase):
         self.assertIn("优先怀疑你上一轮根本没调工具", ai_client.SYSTEM_PROMPT)
         self.assertIn("立即补调", ai_client.SYSTEM_PROMPT)
 
-    def test_open_website_is_default_for_open_site_requests(self):
-        # 「打开XX网页版」必须走 open_website（默认浏览器），browser_navigate
-        # 只用于受管 Edge 调试窗口里读/操作页面的场景。
-        self.assertIn("必须调用 open_website 发起真实请求", ai_client.SYSTEM_PROMPT)
-        self.assertIn("不是「打开网站」的默认选择", ai_client.SYSTEM_PROMPT)
-        self.assertIn("DeepSeek网页版", ai_client.SYSTEM_PROMPT)
+    def test_browser_opening_is_dispatched_not_self_done(self):
+        # v0.27.0 纯大脑：打开网站/操作网页这类手脚活已收回，派给 Agent；
+        # 大脑只保留 browser_read 只读感知，不再亲自 open_website。
+        p = ai_client.SYSTEM_PROMPT
+        self.assertIn("纯大脑定位（v0.27.0）", p)
+        self.assertIn("打开网站、导航、点击、填表这类手脚活已收回，派给 Agent", p)
+        self.assertIn("browser_read", p)
+        self.assertNotIn("必须调用 open_website 发起真实请求", p)
 
 
 class DelegationFirstTests(unittest.TestCase):
-    """G1（v0.23.2）优先派单通用化：未点名的一般任务也优先派单，
-    但绝不自己挑 Agent（先问派给谁），自用工具降为兜底，只读感知仍直接做。"""
+    """G1（v0.23.2）优先派单通用化 + v0.27.0 纯大脑收口：未点名的一般任务也
+    优先派单，绝不自己挑 Agent（先问派给谁）；亲自干活的手脚工具已收回，
+    无可用 Agent 时帮用户想清楚再派，只读感知与系统维护仍直接做。"""
 
     def test_general_delegation_first_clause(self):
         p = ai_client.SYSTEM_PROMPT
@@ -104,11 +107,16 @@ class DelegationFirstTests(unittest.TestCase):
         self.assertIn("要不要派、派给谁", p)
         self.assertIn("等用户点名再派", p)
 
-    def test_self_tools_are_fallback(self):
+    def test_pure_brain_fallback_thinks_and_dispatches(self):
+        # v0.27.0 纯大脑收口：亲自干活的手脚工具已收回；无可用 Agent 或用户
+        # 说「你直接做」时，维护类仍直接做，其余干活任务帮用户想清楚再派，
+        # 绝不亲自兜底干活。安全闸门一条都不放宽。
         p = ai_client.SYSTEM_PROMPT
-        self.assertIn("才用自己的工具兜底完成", p)
-        self.assertIn("无可用 Agent 或用户选择让你直接做时的兜底", p)
+        self.assertIn("亲自干活的手脚工具已收回", p)
+        self.assertIn("系统维护类仍由你直接做", p)
+        self.assertIn("帮用户把需求想清楚", p)
         self.assertIn("安全闸门一条都不放宽", p)
+        self.assertNotIn("才用自己的工具兜底完成", p)
 
     def test_readonly_sensing_stays_direct(self):
         p = ai_client.SYSTEM_PROMPT

@@ -1,5 +1,47 @@
 # 更新日志
 
+## v0.27.0 — 2026-11-25 — 纯大脑转向第一版：收回大脑工具面（先砍干活能力）
+
+大哥拍板战略转向：「包括现在已有的干活能力都想砍掉，只专心加强派活功能和派活思路；
+有些活我用提示词说不清楚，它得帮我想到；系统维护能力可以加强。」定位收得更纯——
+**雪糕＝纯大脑，只负责思考、点名派活、收执验收、反馈＋系统维护（电脑管家本职），
+亲自干活的手脚全部砍掉派给 Agent。** 本版（Q1「窗口/媒体/音量都砍，纯大脑」、
+Q2「先砍干活能力」）只做「收回大脑工具面＋定位重写」，有界、可逆、不瘫派单。
+
+- **大脑工具面收口（`app/capabilities.py`）**：新增 `_BRAIN_DISABLED_ACTIONS`（27 个手脚
+  工具）与 `brain_action_names()`/`brain_tool_specs()`/`is_brain_disabled()` 过滤助手。
+  **注册表与引擎完整保留**——`action_names()`/`tool_specs()`/`validate`/`execute` 全不动，
+  `delegate_gui` 仍直调 `actions.open_app` 与 `ui_actions.ui_fill` 引擎函数（不走大脑工具面），
+  工作流/观察引擎与既有测试零破坏。砍的是「大脑面向工具面」，不是删引擎。
+- **TOOLS / propose_plan 收口（`app/ai_client.py`）**：`TOOLS = _READONLY_TOOLS +
+  capabilities.brain_tool_specs()`（57→**30**：13 动作＋17 只读）；`propose_plan` 的 tool
+  enum 改用 `brain_action_names()`。`SIDE_EFFECT_TOOLS` 保持全集（副作用重试安全网不放宽）。
+  工作流引擎 `_prepare_plan._validate` 与 agent 执行边界保持通用（基础设施可执行任意注册
+  动作）；执行边界硬拒幻觉调用＋引擎测试演进留作 v0.27.1 加固。
+- **砍 27 个手脚工具**：浏览器 open_website/browser_navigate/browser_click/browser_fill；
+  系统 clipboard_write/start_menu_open/window_control/media_control；应用输入 open_app/
+  focus_app/adjust_volume/open_file/type_text；文件 create_text_file/append_text_file/
+  overwrite_text_file/make_dir/copy_file/move_path/delete_path；办公 xlsx_write_cells/
+  docx_write_text；UI 输入 send_hotkey/ui_click/ui_select/ui_fill/mouse_click。
+- **留 13 动作**：派活 delegate_cli/delegate_stop/delegate_gui/agent_register（4）＋系统维护
+  clean_temp_files/end_process/toggle_startup/rebuild_index/network_repair/open_settings（6）
+  ＋只读感知 read_ui_tree/diagnose_uia/ui_read_control（3）；加 17 只读＝30 大脑工具。
+- **SYSTEM_PROMPT 纯大脑定位重写**：新增「纯大脑定位（v0.27.0）」段，明确手脚能力已收回、
+  一律派给 Agent；用户说不清的活要「帮他想清楚：澄清意图、拆解任务、拟好可派提示词、建议
+  派给谁」。删除全部亲自干活话术（open_website/open_app/type_text/文件/办公/ui_click 等），
+  保留派单铁律 G1/G3/G4/G5、嘴炮铁律、观察循环（改为针对维护动作）、只读感知与系统维护
+  闭环、红区禁止、安全闸门一条都不放宽。G1 兜底改为「维护类仍直接做；其余干活任务帮用户
+  想清楚再派，绝不亲自兜底干活」。
+- 19 条新判据（`tests/test_brain_only_cut.py`，双向）：砍除面 27 工具不在 TOOLS/enum；保留面
+  13 动作＋17 只读＝30 仍在；引擎留存（被砍工具仍在注册表、validate/execute 可调用，
+  delegate_gui 内部 open_app/ui_fill 引擎不断）；纯大脑定位与派单/维护/感知话术保留、
+  安全闸门不放宽。3 个断言旧「亲自干活」话术的提示词测试随定位演进更新。变异 M51–M57
+  改坏必红＋字节级还原；全量 **1131/1131**（skipped=3，基线 1112＋19）；AST app
+  SILENT_SWALLOW 74/STR_IN_TUPLE 17 无新增、UNDEFINED_NAME/DUP_DEF/SHELL_TRUE/SYNTAX_ERROR 0、
+  f-string 混用 0；BOM/换行全保持（app CRLF 无 BOM、tests LF 无 BOM）。
+- **后续版本（需另行授权）**：派活思路加强（意图澄清/任务拆解/帮拟可派提示词/建议派给谁）；
+  系统维护加强；执行边界硬拒幻觉守卫＋引擎测试演进；设置页权限开关/卡片面板干活卡片 UI 清理。
+
 ## v0.26.1 — 2026-11-25 — 计划步骤匹配对快照漂移的容错（路线图后置第 11 项）
 
 大哥拍板释放第 11 项（v0.19.0 实测体验债）。同一文件多步 `append_text_file`/

@@ -194,8 +194,9 @@ class ObservationLoopPromptTests(unittest.TestCase):
         self.assertIn("observe_screen", ai_client.SYSTEM_PROMPT)
 
     def test_prompt_lists_evidence_free_actions(self):
-        """无证据动作清单必须点名，模型才知道哪些动作后要观察。"""
-        for action in ("send_hotkey", "open_app", "focus_app", "window_control"):
+        """无证据动作清单必须点名，模型才知道哪些动作后要观察。
+        v0.27.0 纯大脑：亲自干活工具已收回，观察循环针对系统维护动作。"""
+        for action in ("clean_temp_files", "end_process", "network_repair", "open_settings"):
             self.assertIn(action, ai_client.SYSTEM_PROMPT)
 
     def test_prompt_defines_tool_split(self):

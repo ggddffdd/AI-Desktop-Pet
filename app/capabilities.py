@@ -1022,6 +1022,48 @@ def tool_specs():
     return _REGISTRY.tool_specs()
 
 
+# ---- v0.27.0 纯大脑转向：大脑工具面子集 ----------------------------------
+# 雪糕＝纯大脑，只负责思考、点名派活、收执验收、反馈＋系统维护（电脑管家本职）。
+# 下列「亲自干活」的手脚能力从大脑面向工具面（TOOLS / propose_plan）收回，一律
+# 派给合适的 Agent。**注册表与引擎完整保留**：delegate_gui 仍直调 actions.open_app
+# 与 ui_actions.ui_fill 引擎函数（不走大脑工具面），既有工作流/观察引擎与测试不受
+# 影响。这是「大脑面向工具面」的过滤，有界、可逆，不删除任何引擎能力。
+_BRAIN_DISABLED_ACTIONS = frozenset({
+    # 浏览器手脚（browser_read 只读感知保留）
+    "open_website", "browser_navigate", "browser_click", "browser_fill",
+    # 系统手脚（clipboard_read / list_start_menu_apps 只读感知保留）
+    "clipboard_write", "start_menu_open", "window_control", "media_control",
+    # 应用输入手脚（open_app 仍作 delegate_gui 内部启动引擎保留）
+    "open_app", "focus_app", "adjust_volume", "open_file", "type_text",
+    # 文件 / 办公手脚（search_files / read_document 只读感知保留）
+    "create_text_file", "append_text_file", "overwrite_text_file", "make_dir",
+    "copy_file", "move_path", "delete_path", "xlsx_write_cells", "docx_write_text",
+    # UI 输入手脚（read_ui_tree / ui_read_control / diagnose_uia 只读感知保留；
+    # ui_fill 仍作 delegate_gui 内部填词引擎保留）
+    "send_hotkey", "ui_click", "ui_select", "ui_fill", "mouse_click",
+})
+
+
+def is_brain_disabled(name):
+    """该动作是否已从大脑工具面收回（引擎仍保留，供派单内部复用）。"""
+    return str(name) in _BRAIN_DISABLED_ACTIONS
+
+
+def brain_action_names():
+    """大脑可面向的动作名＝注册表全集剔除已收回的手脚能力。"""
+    return frozenset(
+        name for name in _REGISTRY.names() if name not in _BRAIN_DISABLED_ACTIONS
+    )
+
+
+def brain_tool_specs():
+    """大脑可面向的工具规格＝注册表工具规格剔除已收回的手脚能力（保持原顺序）。"""
+    return [
+        spec for spec in _REGISTRY.tool_specs()
+        if spec["function"]["name"] not in _BRAIN_DISABLED_ACTIONS
+    ]
+
+
 def validate(name, arguments, policy=None):
     return _REGISTRY.validate(name, arguments, policy=policy)
 

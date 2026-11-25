@@ -1,6 +1,6 @@
 ﻿# AI Desktop Pet 路线图
 
-更新：2026-11-25（v0.26.1 视角：后置第 11 项「计划快照漂移容错」落地——_match_planned_action 计划身份比对只忽略 snapshot 新鲜度指纹，同文件多步 append/overwrite、同工作簿多步写单元格不再被误判计划外、丢失 plan_step 编号与工作流记账；其余字段严格相等，value_key/revalidate/高风险逐项确认等目标复核一概不放宽。审计 P0–P3 + 战略 G1–G6 已全部交付；剩后置第 10 文档读取增强 / 第 12 Agnes PAT 轮换需大哥定方向）
+更新：2026-11-25（v0.27.0 视角：纯大脑转向第一版「先砍干活能力」落地——雪糕定位收得更纯：只负责思考、点名派活、收执验收、反馈＋系统维护，亲自干活的手脚全部砍掉派给 Agent。新增 capabilities brain 子集过滤（_BRAIN_DISABLED_ACTIONS 27 工具 + brain_action_names/brain_tool_specs/is_brain_disabled），TOOLS 与 propose_plan enum 收口（57→30：13 动作＋17 只读），SYSTEM_PROMPT 纯大脑定位重写；**注册表与引擎完整保留**，delegate_gui 仍直调 open_app/ui_fill 引擎，工作流/观察引擎与既有测试零破坏。后续：派活思路加强＋系统维护加强＋执行边界硬拒幻觉守卫＋设置页/卡片面板 UI 清理。审计 P0–P3 + 战略 G1–G6 已交付；剩后置第 10 文档读取增强（偏手脚已搁置）/ 第 12 Agnes PAT 轮换需大哥定方向）
 
 原则（2026-11-25 大哥重新定义）：**雪糕 = 住在电脑上的大脑，其他 Agent 才是手脚。**
 雪糕的本职是三件事——① 系统感知（CPU/磁盘/进程真数据，这是体感不是功能）；
@@ -74,7 +74,7 @@ Grok Bot / 小臭玩AI / dsh / claude / codex / Kimi / 千问 / 智谱 / ima / N
   这些正是"大脑"的地基，继续保留并作为派单闭环的支撑。
 - 文档读取增强（原第 6 项）：降级为按需能力，不占主线；派单后被派 Agent 更擅长。
 
-## 版本演进总览（v0.2.0 → v0.26.1）
+## 版本演进总览（v0.2.0 → v0.27.0）
 
 | 版本 | 主题 | 核心内容 |
 |---|---|---|
@@ -97,7 +97,8 @@ Grok Bot / 小臭玩AI / dsh / claude / codex / Kimi / 千问 / 智谱 / ima / N
 | v0.18.0 | L3 坐标几何护栏 | 屏幕几何基线 + 坐标红区 + 稳定性实测；决策维持试验档 |
 | v0.19.0 | all_once 教学与 T3 批量可视化 | 设置页三段教学 + 任务面板执行方式列/配色/逐步明细 |
 | v0.20.0 | 后台任务队列 | 独立调度器 + SQLite 持久化 + 定时任务管理页；到点只提醒，续跑需显式开启 |
-| v0.26.1 | 计划快照漂移容错（后置第 11 项） | _match_planned_action 计划身份比对只忽略 snapshot 新鲜度指纹（同文件多步 append/overwrite、同工作簿多步写单元格不再误判计划外），其余字段严格相等；value_key/revalidate/高风险逐项确认目标复核一概不放宽（当前版本） |
+| v0.27.0 | 纯大脑转向·先砍干活能力 | 收回大脑工具面：capabilities brain 子集过滤（27 手脚工具），TOOLS/propose_plan enum 57→30（13 动作＋17 只读），SYSTEM_PROMPT 纯大脑定位重写（思考/派活/验收/维护，帮用户想清楚再派）；注册表与引擎完整保留，delegate_gui 内部 open_app/ui_fill 不断，工作流/观察引擎零破坏（当前版本） |
+| v0.26.1 | 计划快照漂移容错（后置第 11 项） | _match_planned_action 计划身份比对只忽略 snapshot 新鲜度指纹（同文件多步 append/overwrite、同工作簿多步写单元格不再误判计划外），其余字段严格相等；value_key/revalidate/高风险逐项确认目标复核一概不放宽 |
 | v0.26.0 | G5 名册自维护 | 只读扫描器（移植 AgentHub scanner.ts：CLI npm/PATH + GUI 快捷方式，危险宿主护栏）+ 定期提醒（默认关、指纹去重、只提醒不执行）+ 大脑只读 agent_scan；agent_register 逐项确认入册（只接受现扫候选，CLI basename+{{task}}，GUI 待配置 locator 绝不猜）；设置页名册管理/补全 locator |
 | v0.25.0 | G4 GUI 半自动派单 | 薄编排+GUI 名册（channel=gui）：delegate_gui 复用 open_app/ui_fill 护栏打开→填词→停下等人工发送（绝不自动点发送）；UIA 残缺如实标需人工不降级坐标；权限默认关且须同时持有填词权限；回执 UIA/OCR 由大脑读回；G3 账本扩 GUI |
 | v0.24.0 | G3 回执账本与真验收 | 结构化回执账本（派给谁/退出码/stdout摘要/谁派的）+ 任务面板独立展示 + 大脑驱动只读验收钩子（代码不自动回读/重放） |
@@ -110,6 +111,41 @@ Grok Bot / 小臭玩AI / dsh / claude / codex / Kimi / 千问 / 智谱 / ima / N
 | v0.22.0 | open_app 任意应用 + 打字停下修复 | 四路应用发现（开始菜单/桌面 lnk + App Paths + PATH）+ 打字「停下」busy 生效 |
 | v0.21.1 | 点名就派 + 叫停机制 | 拆白名单 + PATH 自动发现 + delegate_stop 叫停杀树；派单默认开，每单仍逐项确认 |
 | v0.21.0 | CLI 派单闭环 | 战略转向后首个版本：Agent 通信录 + delegate_cli + 真回执/超时/失败如实报 |
+
+## v0.27.0 — 纯大脑转向第一版：收回大脑工具面（先砍干活能力）
+
+大哥拍板战略转向：「包括现在已有的干活能力都想砍掉，只专心加强派活功能和派活思路；
+有些活我用提示词说不清楚，它得帮我想到；系统维护能力可以加强。」定位收得更纯——
+**雪糕＝纯大脑，只负责思考、点名派活、收执验收、反馈＋系统维护（电脑管家本职），
+亲自干活的手脚全部砍掉派给 Agent。** 本版（Q1「窗口/媒体/音量都砍，纯大脑」、
+Q2「先砍干活能力」）只做「收回大脑工具面＋定位重写」，有界、可逆、不瘫派单：
+- **大脑工具面收口**（`capabilities`）：新增 `_BRAIN_DISABLED_ACTIONS`（27 手脚工具）与
+  `brain_action_names()`/`brain_tool_specs()`/`is_brain_disabled()`。**注册表与引擎完整保留**
+  （`action_names()`/`tool_specs()`/`validate`/`execute` 全不动）——`delegate_gui` 仍直调
+  `actions.open_app`/`ui_actions.ui_fill` 引擎函数（不走大脑工具面），工作流/观察引擎与
+  既有测试零破坏。砍的是「大脑面向工具面」，不是删引擎，可逆。
+- **TOOLS / propose_plan 收口**（`ai_client`）：`TOOLS = _READONLY_TOOLS + brain_tool_specs()`
+  （57→**30**：13 动作＋17 只读）；propose_plan tool enum 改 `brain_action_names()`。
+  `SIDE_EFFECT_TOOLS` 保持全集（副作用重试安全网不放宽）；`_prepare_plan._validate` 与 agent
+  执行边界保持通用（基础设施可执行任意注册动作）。执行边界硬拒幻觉守卫＋引擎测试演进留 v0.27.1。
+- **砍 27**：浏览器 open_website/browser_navigate/browser_click/browser_fill；系统 clipboard_write/
+  start_menu_open/window_control/media_control；应用输入 open_app/focus_app/adjust_volume/open_file/
+  type_text；文件 create_text_file/append_text_file/overwrite_text_file/make_dir/copy_file/move_path/
+  delete_path；办公 xlsx_write_cells/docx_write_text；UI 输入 send_hotkey/ui_click/ui_select/ui_fill/mouse_click。
+- **留 13 动作**：派活 delegate_cli/delegate_stop/delegate_gui/agent_register（4）＋维护 clean_temp_files/
+  end_process/toggle_startup/rebuild_index/network_repair/open_settings（6）＋感知 read_ui_tree/
+  diagnose_uia/ui_read_control（3）；加 17 只读＝30 大脑工具。
+- **SYSTEM_PROMPT 纯大脑定位重写**：新增「纯大脑定位（v0.27.0）」段（手脚已收回、一律派给
+  Agent；用户说不清的活帮他想清楚：澄清意图/拆解任务/拟可派提示词/建议派给谁）；删除全部
+  亲自干活话术；保留派单铁律 G1/G3/G4/G5、嘴炮铁律、观察循环（改针对维护动作）、只读感知、
+  系统维护闭环、红区禁止、安全闸门一条都不放宽。G1 兜底改为「维护类仍直接做；其余干活任务
+  帮用户想清楚再派，绝不亲自兜底干活」。
+- 验证：19 判据（`tests/test_brain_only_cut.py` 双向：砍除面/保留面/引擎留存/纯大脑定位）
+  + 3 提示词测试随定位演进 + 变异 M51–M57（改坏必红 + 字节级还原）+ 全量 **1131/1131**
+  （skipped=3，基线 1112＋19）+ AST app SILENT_SWALLOW 74/STR_IN_TUPLE 17 无新增、
+  UNDEFINED_NAME/DUP_DEF/SHELL_TRUE/SYNTAX_ERROR 0、f-string 0、BOM/换行保持。
+- **后续版本（需另行授权）**：派活思路加强（意图澄清/任务拆解/帮拟可派提示词/建议派给谁）；
+  系统维护加强；执行边界硬拒幻觉守卫＋引擎测试演进；设置页权限开关/卡片面板干活卡片 UI 清理。
 
 ## v0.26.1 — 计划快照漂移容错（后置第 11 项）
 
@@ -510,7 +546,7 @@ cd D:\AI-Desktop-Pet
 & "C:\Users\xyb\AppData\Local\Programs\Python\Python312\python.exe" -m unittest discover -s tests -v
 ```
 
-当前：1112 项单元测试 + 8 套端到端/真入口冒烟（tools/e2e_smoke_v012.py 含 Runtime 断言；
+当前：1131 项单元测试 + 8 套端到端/真入口冒烟（tools/e2e_smoke_v012.py 含 Runtime 断言；
 tools/e2e_smoke_v015.py 含全双工播报→打断→插话；tools/eval_gap_check.py 含五项评测缺口真入口；
 tools/e2e_uia_tiers.py 含 L2 逐类真机实测 7/7；tools/e2e_l3_coord.py 含 L3 几何护栏真机实测 10/10；
 tools/e2e_all_once_ui.py 含 all_once/T3/快照漂移真链路 4/4；
@@ -521,10 +557,11 @@ tools/e2e_delegate_cli.py 含真子进程派单/真失败/真 PATH 自动发现/
 ## 变异测试纪律（v0.12.0 起固化）
 
 - 每个新判据至少配一次变异验证：改坏源码 → 判据必须变红 → 脚本还原（**绝不用 git restore**，会回滚全部未提交改动）。
-  最新一轮：mutation_check_g5.py（M36–M45，含危险宿主护栏/提醒指纹去重/GUI 待配置拒派/
-  入册 pending/只接受现扫候选拒任意名/默认关/家族权限闸门/agent_scan 未就绪如实报错/
-  大脑铁律绝不自动入册/噪声过滤；等长变异加 PYTHONDONTWRITEBYTECODE 杜绝 stale .pyc 遮蔽）。
-  承 v021 的 72 轮 + v0.23.x/G1/G2/P3/G3/G4/G5 的 M1–M45 + 后置第 11 项的 M46–M50，累计 122 轮。
+  最新一轮：mutation_check_v027.py（M51–M57，纯大脑砍能力：TOOLS 还原全集/enum 还原全集/
+  brain_action_names 不过滤/brain_tool_specs 不过滤/is_brain_disabled 恒 False/误砍 delegate_gui/
+  纯大脑定位段删除；各变异字节级还原后回 GREEN）。
+  承 v021 的 72 轮 + v0.23.x/G1/G2/P3/G3/G4/G5 的 M1–M45 + 后置第 11 项的 M46–M50
+  + 纯大脑 v0.27.0 的 M51–M57，累计 129 轮。
 - 变异点必须落在真执行链路上——mock 边界测不出真问题（v0.12.0 实测教训）。
 
 ## 性能预算（普通轻薄本）
