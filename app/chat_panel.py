@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
     QProgressBar,
 )
 
-from . import ai_client, document_reader, environment, eval_recorder, screen_ocr, config as cfg, memory, task_resume, usage as usage_utils
+from . import ai_client, document_reader, environment, eval_recorder, observation, screen_ocr, config as cfg, memory, task_resume, usage as usage_utils
 
 
 class EnvWorker(QThread):
@@ -777,9 +777,17 @@ class ChatPanel(QWidget):
         self.progress_bar.show()
         self._set_busy(True)
         self.message_started.emit()
+        # v0.14.0 阶段 2：注入观察服务，让运行时能给窗口目标步骤抓动作前基线、
+        # 对 unknown 结果重新观察后验。观察是 best-effort（失败只记 degraded，
+        # 不影响动作执行与确认闸门）；可用 agent.enable_observation=false 关闭。
+        observer = None
+        agent_cfg = self.config.get("agent", {}) if isinstance(self.config, dict) else {}
+        if not isinstance(agent_cfg, dict) or agent_cfg.get("enable_observation", True):
+            observer = observation.ObservationService()
         self.worker = ai_client.ChatWorker(
             self.config, messages, memory_store=self.memory,
             model_override=model_override, resume_blocked=resume_blocked,
+            observer=observer,
         )
         self.worker.finished_ok.connect(self._on_ok)
         self.worker.finished_err.connect(self._on_err)

@@ -34,7 +34,25 @@
 
 端到端实测（tools/e2e_smoke_v012.py，3/3 绿）：真 ChatWorker → 真计划批准 → 真 ActionWorker（revalidate/execute/verify）→ 真实文件写入 → .bak 备份凭据落地 → 催办补完 → completed；被拒步骤 → last_workflow_has_failure=True 且文件不被改动。
 
-## v0.13.0 — 架构审查落地（当前版本）
+## v0.14.0 — 架构意见书阶段 2：持续视觉观察与重规划（当前版本）
+
+按 docs/ARCH-REVIEW-2026-11-25.md 的阶段 2（持续视觉观察与重规划）全量落地。
+铁律：截图是证据不是验证——只有 UIA/OCR 可读文字才判后验达成；未知绝不重放副作用。
+
+1. **ObservationService**（app/observation.py，新模块）：目标重定位（窗口移动/缩放后
+   按标题找回）、动作前基线、连续帧稳定等待（超时如实 stable=False）、语义后验断言、
+   UIA 不可用时本地 OCR 降级；视觉定位只给坐标建议、绝不自动点击（mouse_click 闸门不动）。
+   可注入探针、无 Qt；真 win32 窗口探针测试在列。
+2. **ProviderAdapter**（app/provider_adapter.py，新模块）：修复真实 bug——当前 agnes 配置
+   却把 deepseek-flash 发给它；显式 vision_model > 按供应商能力 > 历史默认。
+3. **unknown 再观察闭环**：AgentRuntime.observe_and_resolve 对 reobserve 步骤重新观察+
+   断言（met→skip / not_met→replan / unknown→reobserve，都不重放）；ChatWorker 收尾
+   一次性注入观察提示；chat_panel 生产路径默认注入 ObservationService
+   （`agent.enable_observation=false` 可关）。
+
+验证：720/720 全量绿 + 5 轮变异全红 + E2E 真链路 3/3 + 开发版真启动无 crash。
+
+## v0.13.0 — 架构审查落地
 
 外部审查 docs/ARCH-REVIEW-2026-11-25.md 剩余三项全部完成（全双工语音/提权代理按结论放远期）：
 
@@ -79,7 +97,7 @@ cd D:\AI-Desktop-Pet
 & "C:\Users\xyb\AppData\Local\Programs\Python\Python312\python.exe" -m unittest discover -s tests -v
 ```
 
-当前：681 项单元测试 + 3 项端到端真链路冒烟（tools/e2e_smoke_v012.py，含 v0.13.0 Runtime 断言）。涉及第三方库 API 的改动（sherpa-onnx/pywinauto 等）必须带真库测试，不能只靠 mock；接线类改动必须真启动验证。
+当前：720 项单元测试 + 3 项端到端真链路冒烟（tools/e2e_smoke_v012.py，含 v0.13.0 Runtime 断言）。涉及第三方库 API 的改动（sherpa-onnx/pywinauto 等）必须带真库测试，不能只靠 mock；接线类改动必须真启动验证。
 
 ## 变异测试纪律（v0.12.0 起固化）
 

@@ -1,5 +1,42 @@
 # 更新日志
 
+## v0.14.0 — 2026-11-25 — 阶段 2 观察闭环：动作前基线 + 稳定等待 + 后验断言 + 视觉路由按供应商
+
+按外部架构审查（docs/ARCH-REVIEW-2026-11-25.md）阶段 2 全量落地。
+观点「截图是证据不是验证」贯穿始终：只有 UIA/OCR 可读文字才判后验达成；
+画面未稳定 / 无可读证据一律 `unknown`，绝不凭截图宣称成功或重放副作用。
+
+### ① ObservationService（app/observation.py，新模块）
+- 目标重定位：句柄失效按标题找回；移动/缩放（rect 变、四元指纹不变）视为同一目标。
+- 动作前基线：步骤认领时抓快照（仅带 hwnd/title 的窗口目标步骤），记 `baseline` 事件；
+  观察失败只记 `baseline_failed`，不阻断动作与确认闸门。
+- 画面稳定等待：连续 N 帧签名一致才算稳定，超时如实返回 `stable=False`——
+  动作尚未刷新时绝不把中间态当最终结果。签名刻意不含截图字节。
+- 语义后验断言 `assert_postcondition`：期望文字出现在 UIA/OCR 可读文本才 `met`；
+  无可读证据 / 画面未稳 / 探针 degraded → `unknown`，绝不自动重放。
+- OCR 降级：仅 UIA 读不到时触发；复用本地 `app.ocr`（不联网、不落盘）。
+- 视觉坐标定位只给建议、**绝不执行点击**——mouse_click 高风险默认关的闸门不动。
+- 可注入探针（window/uia/capture/ocr/clock/sleep），无 Qt、可测；15 条判据含真 win32 窗口探针测试。
+
+### ② ProviderAdapter（app/provider_adapter.py，新模块）
+- 修复真实 bug：当前配置 `provider=agnes` 却硬编码把 `deepseek-flash` 发给 Agnes。
+- 解析优先级：显式 `ai.vision_model` > 按供应商能力（DeepSeek→deepseek-flash，
+  其它供应商→其主模型）> 无 provider 回落历史默认（兼容 v0.12.0）。
+- `ChatWorker._vision_model_override` 委托 Adapter；10 条判据（含 3 条既有兼容判据）。
+
+### ③ unknown 再观察/重规划接进 AgentRuntime + ChatWorker 主循环
+- `AgentRuntime.observe_and_resolve`：对 `recover()` 标为 reobserve 的步骤重新观察+
+  语义断言；met→skip / not_met→replan / unknown→reobserve，三条路都不重放副作用。
+- `recover()` 对观察确认 met 的步骤升级为 skip（带 `observed_verdict` 证据字段）。
+- ChatWorker 收尾时一次性注入观察提示，让模型核对真实画面后决定继续/重规划
+  （每轮只跑一次防死循环；无 observer / 无基线返回 unavailable，不编造结论）。
+- 生产路径 chat_panel 默认注入 ObservationService，`agent.enable_observation=false` 可关闭。
+
+### 验证
+- 720/720 全量绿（3 skip）；新增 3 个判据文件 39 条（15+14+10）。
+- 5 轮变异全红：截图判成功 / 第一帧判稳定 / 别家仍发 deepseek / met 不升级 / 不接线。
+- E2E 真链路 3/3；开发版真启动无 crash；真 ChatPanel 注入点验证通过。
+
 ## v0.13.0 — 2026-11-25 — 架构审查落地：统一结果契约 + AgentRuntime 自主调度
 
 按外部架构审查（docs/ARCH-REVIEW-2026-11-25.md）的三项剩余建议全量落地。

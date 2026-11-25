@@ -19,6 +19,7 @@ from PySide6.QtCore import QThread, Signal
 from . import capabilities, net, usage as usage_utils, workflow
 from .agent_runtime import AgentRuntime
 from .action_result import normalize_action_result
+from .provider_adapter import ProviderAdapter
 
 _READONLY_TOOLS = [
     {
@@ -773,13 +774,14 @@ class ChatWorker(QThread):
 
     def __init__(
         self, config, messages, parent=None, memory_store=None,
-        model_override=None, resume_blocked=None,
+        model_override=None, resume_blocked=None, observer=None,
     ):
         super().__init__(parent)
         self.config = config
         self.messages = messages
         self.memory_store = memory_store
         self.model_override = model_override
+        self.observer = observer  # 阶段 2：观察服务（默认 None，兼容既有调用）
         self.resume_blocked = {
             str(name).strip() for name in (resume_blocked or set()) if str(name).strip()
         }
@@ -811,6 +813,8 @@ class ChatWorker(QThread):
         self.last_workflow_has_failure = False
         # v0.12.0：收尾催办提示每轮只发一次，防模型反复宣告完成→催办死循环。
         self._plan_nudge_used = False
+        # v0.14.0：阶段 2 观察闭环每轮只跑一次，防"再观察→宣告完成"死循环。
+        self._observation_resolve_used = False
         self._usage_total = usage_utils.empty_usage()
         self._api_calls = 0
         self._last_model = ""
@@ -820,15 +824,52 @@ class ChatWorker(QThread):
         self.cancel_token.cancel()
 
     def _vision_model_override(self):
-        """带截图时的视觉模型路由。
+        """带截图时的视觉模型路由（v0.14.0 委托 ProviderAdapter）。
 
-        默认空 = 沿用既有硬编码 "deepseek-flash"（视觉专用）；config
-        ai.vision_model 配置后覆盖——切供应商时不再把 DeepSeek 模型名
-        发给别家 API。
+        显式 ai.vision_model 优先；否则按供应商能力选——DeepSeek 用专用
+        deepseek-flash，其它供应商（如当前 agnes）用其主模型，绝不再把
+        DeepSeek 模型名发给别家 API。无 provider 的历史缺省配置仍回落
+        deepseek-flash，保持 v0.12.0 行为兼容。
         """
-        ai_cfg = self.config.get("ai", {}) if isinstance(self.config, dict) else {}
-        configured = str(ai_cfg.get("vision_model") or "").strip()
-        return configured or "deepseek-flash"
+        return ProviderAdapter(self.config).vision_model()
+
+    def _resolve_observations(self, messages, content):
+        """阶段 2：对 reobserve 步骤做一次观察闭环，注入结论让模型决策。
+
+        返回 True 表示已注入提示、主循环应 continue 再给模型一轮；
+        返回 False 表示无需处理（无 reobserve 步骤 / 全部 unavailable）。
+        每轮只跑一次（_observation_resolve_used），防死循环。
+        """
+        self._observation_resolve_used = True
+        advice = self.agent_runtime.recover().get("steps") or []
+        reobserve = [s for s in advice if s.get("action") == "reobserve"]
+        if not reobserve:
+            return False
+        notes = []
+        for step in reobserve:
+            source = int(step.get("source_index", 0))
+            result = self.agent_runtime.observe_and_resolve(source)
+            verdict = result.get("verdict")
+            if verdict == "unavailable":
+                continue  # 无基线/无观察能力：如实跳过，不编造结论
+            notes.append(
+                f"第 {source} 步《{step.get('tool', '')}》重新观察结论：{verdict}"
+                f"（{result.get('reason', '')[:120]}）"
+            )
+        if not notes:
+            return False
+        self.agent_runtime.note_replan("观察闭环：unknown 步骤交由模型确认/重规划")
+        messages.append({"role": "assistant", "content": content or None})
+        messages.append({
+            "role": "user",
+            "content": (
+                "[系统] 以下是运行时重新观察后仍不确定的步骤："
+                + "；".join(notes)
+                + "。请先调用 observe_screen 核对真实画面，再决定继续、换路径或说明"
+                "无法完成；不要凭空声称成功，也不要重放已产生副作用的动作。"
+            ),
+        })
+        return True
 
     def resolve_action(self, request_id, approved, message, status=None, image_url=None):
         """Called from the UI thread after the confirmation dialog closes.
@@ -1037,6 +1078,7 @@ class ChatWorker(QThread):
                 uuid.uuid4().hex, wf_plan,
                 max_actions=wf_max_effects, max_seconds=wf_max_seconds,
                 max_model_calls=runtime_model_budget,
+                observer=self.observer,
             )
             self._workflow_runtime = self.agent_runtime.workflow
             if plan["approval_scope"] == "all_once":
@@ -1279,6 +1321,17 @@ class ChatWorker(QThread):
                     if self.cancel_token.is_cancelled():
                         self._finish_cancelled()
                         return
+                    # v0.14.0 阶段 2 观察闭环：模型宣告完成、且没有可执行步骤时，
+                    # 对 recover() 标为 reobserve 的步骤重新观察 + 语义断言，
+                    # 把结论交给模型决定收尾 / 重规划——绝不自动重放副作用。
+                    # 每轮只跑一次；无 observer / 无基线时 observe_and_resolve
+                    # 返回 unavailable，不会编造观察结论。
+                    if (self.agent_runtime is not None
+                            and self.observer is not None
+                            and not self._observation_resolve_used
+                            and _step < self.max_steps - 1):
+                        if self._resolve_observations(messages, content):
+                            continue
                     self._emit_usage()
                     # 收尾时把"已批准但没执行的计划步骤数"留给上层判定任务状态。
                     self.last_remaining_plan_steps = len(self._approved_plan_steps)
