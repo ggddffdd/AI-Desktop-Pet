@@ -114,6 +114,9 @@ DEFAULTS = {
         "allow_mouse_click": False,  # 坐标点击最不稳，默认关
         # 工作流编排（短板③）：一次批准整条流水线默认关（试验档）；执行前每步仍 revalidate。
         "allow_all_once": False,
+        # v0.21.0 CLI 派单：把任务送给外部 CLI Agent（dsh 等）。默认关闭，
+        # 需在设置页显式开启；未登记/停用的 Agent 一律拒绝。
+        "allow_delegate_cli": False,
         "workflow_max_side_effects": 6,
         "workflow_max_seconds": 300,
         # 会话信任（P2）：同一低风险动作确认满 N 次后本会话免问，缓解确认疲劳。
@@ -144,6 +147,14 @@ DEFAULTS = {
         "missed_policy": "skip",
         "allow_resume": False,
         "max_tasks": 30,
+    },
+    "delegate": {
+        # v0.21.0 CLI 派单：通信录路径 + 白名单工作目录 + 超时。
+        # allowed_roots 默认为空 = 即使开关打开也拒绝执行（必须显式配置）。
+        "registry_path": "",
+        "allowed_roots": [],
+        "timeout_seconds": 120,
+        "max_task_chars": 20000,
     },
     "agent": {
         "max_steps": 6,
@@ -326,7 +337,7 @@ def load():
         data = {}
     merged = _deep_merge(copy.deepcopy(DEFAULTS), data)
     # A hand-edited config may set a section to null or a string; keep callers simple.
-    for section in ("ai", "pet", "system", "permissions", "reminders", "background", "agent"):
+    for section in ("ai", "pet", "system", "permissions", "reminders", "background", "delegate", "agent"):
         if not isinstance(merged.get(section), dict):
             merged[section] = {}
     merged = migrate_config(merged)

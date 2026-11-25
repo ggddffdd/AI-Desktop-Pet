@@ -355,6 +355,32 @@ class SettingsPanelTests(unittest.TestCase):
         self.assertEqual(len(scheduler.applied), 1)
         self.assertTrue(scheduler.applied[0]["background"]["enabled"])
 
+    def test_delegate_cli_setting_roundtrip_and_reconfigure(self):
+        reconfigured = []
+        panel = SettingsPanel(
+            self.pet, self.chat, self.voice, fullscreen_watcher=self.watcher,
+            delegate_reconfigure=lambda config: reconfigured.append(config),
+        )
+        self.addCleanup(panel.close)
+        self.assertFalse(panel.allow_delegate_cli_check.isChecked())
+        panel.allow_delegate_cli_check.setChecked(True)
+        with patch("app.settings_panel.explorer_menu.is_enabled", return_value=False):
+            panel._save()
+        with open(cfg.CONFIG_PATH, encoding="utf-8") as handle:
+            data = json.load(handle)
+        self.assertTrue(data["permissions"]["allow_delegate_cli"])
+        self.assertEqual(len(reconfigured), 1)
+        self.assertTrue(reconfigured[0]["permissions"]["allow_delegate_cli"])
+
+    def test_delegate_lesson_is_visible(self):
+        panel = SettingsPanel(
+            self.pet, self.chat, self.voice, fullscreen_watcher=self.watcher,
+        )
+        self.addCleanup(panel.close)
+        text = panel.delegate_lesson_label.text()
+        self.assertIn("dsh", text)
+        self.assertIn("派单", text)
+
 
 if __name__ == "__main__":
     unittest.main()

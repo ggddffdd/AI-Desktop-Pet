@@ -53,6 +53,7 @@ from PySide6.QtCore import Qt, QTimer, QThread, Signal
 from PySide6.QtGui import QGuiApplication
 
 from app import config as cfg
+from app import agent_registry, delegate_cli
 from app.pet_window import PetWindow
 from app.chat_panel import ChatPanel
 from app.card_panel import CardPanel
@@ -192,9 +193,40 @@ def main():
     )
     reminder_monitor = ReminderMonitor(conf, parent=app)
     background_scheduler = TaskScheduler(getattr(chat, "memory", None), conf)
+
+    def configure_delegate(config):
+        """把派单客户端按配置注入；未开启或无白名单工作目录时一律不注入（默认拒绝）。"""
+        if not bool(config.get("permissions", {}).get("allow_delegate_cli", False)):
+            delegate_cli.configure(None)
+            return
+        delegate_conf = config.get("delegate", {}) or {}
+        roots = [str(r) for r in (delegate_conf.get("allowed_roots") or []) if str(r)]
+        if not roots:
+            delegate_cli.configure(None)
+            return
+        registry_path = str(delegate_conf.get("registry_path", "") or "")
+        if not registry_path:
+            registry_path = os.path.join(cfg.APP_DATA_DIR, "agents.json")
+        registry = agent_registry.AgentRegistry(registry_path)
+        if not registry.list():
+            # 首次使用：写入出厂预置（默认停用，需大哥逐个开启）。
+            for item in agent_registry.default_registry():
+                try:
+                    registry.register(item)
+                except ValueError:
+                    continue
+        client = delegate_cli.DelegateClient(
+            registry,
+            allowed_roots=roots,
+            timeout=int(delegate_conf.get("timeout_seconds", 120) or 120),
+        )
+        delegate_cli.configure(client)
+
+    configure_delegate(conf)
     settings = SettingsPanel(
         pet, chat, voice_bar, fullscreen_watcher=fullscreen_watcher,
         reminder_monitor=reminder_monitor, scheduler=background_scheduler,
+        delegate_reconfigure=configure_delegate,
     )
     memory_panel = MemoryPanel(chat)
     audit_panel = AuditPanel(chat)

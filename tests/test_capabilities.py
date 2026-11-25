@@ -21,6 +21,25 @@ class CapabilityRegistryTests(unittest.TestCase):
             item["function"]["name"] for item in ai_client.TOOLS
         })
 
+    def test_delegate_cli_denied_by_default_even_without_client(self):
+        policy = capabilities.policy_from_config({})
+        with self.assertRaises(capabilities.PermissionDenied):
+            policy.check_toggle("delegate_cli")
+        self.assertTrue(capabilities.is_high_risk("delegate_cli"))
+        self.assertFalse(capabilities.has_undo("delegate_cli"))
+
+    def test_delegate_cli_toggle_opens_but_client_still_gates(self):
+        from app import delegate_cli
+        policy = capabilities.policy_from_config({
+            "permissions": {"allow_delegate_cli": True}
+        })
+        policy.check_toggle("delegate_cli")  # 开关通过
+        delegate_cli.configure(None)
+        with self.assertRaises(delegate_cli.DelegateError):
+            capabilities.validate(
+                "delegate_cli", {"agent": "dsh", "task": "做点事"}, policy=policy
+            )
+
     def test_risk_and_undo_metadata_are_centralized(self):
         self.assertTrue(capabilities.is_high_risk("create_text_file"))
         self.assertTrue(capabilities.is_high_risk("browser_click"))

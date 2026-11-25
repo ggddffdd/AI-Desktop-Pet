@@ -37,6 +37,7 @@ ACTION_NAMES = {
     "ui_click", "ui_select", "ui_fill", "mouse_click",
     "append_text_file", "overwrite_text_file", "make_dir", "copy_file",
     "move_path", "delete_path", "xlsx_write_cells", "docx_write_text",
+    "delegate_cli",
 }
 
 # A plan may batch routine navigation/volume steps after one preview. These
@@ -50,6 +51,8 @@ HIGH_RISK_ACTIONS = {
     "send_hotkey", "ui_click", "ui_select", "ui_fill", "mouse_click",
     "append_text_file", "overwrite_text_file", "make_dir", "copy_file",
     "move_path", "delete_path", "xlsx_write_cells", "docx_write_text",
+    # v0.21.0 CLI 派单：外部进程动作，高风险且不可由雪糕撤销。
+    "delegate_cli",
 }
 UNDOABLE_ACTIONS = {
     "create_text_file", "append_text_file", "overwrite_text_file",

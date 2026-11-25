@@ -17,7 +17,7 @@ import urllib.parse
 from dataclasses import dataclass
 from typing import Callable
 
-from . import actions, browser, file_ops, maintenance, office_ops, system_actions, ui_actions
+from . import actions, browser, delegate_cli, file_ops, maintenance, office_ops, system_actions, ui_actions
 
 
 def _tool(name, description, properties=None, required=None):
@@ -456,6 +456,21 @@ _ACTION_TOOL_SPECS = [
         },
         ["path", "text"],
     ),
+    _tool(
+        "delegate_cli",
+        "Delegate a task BY NAME to a registered local CLI agent (e.g. dsh), then return "
+        "that agent's real stdout/stderr and exit code verbatim. The user must name the "
+        "agent explicitly; NEVER pick an agent yourself and NEVER implement the task in "
+        "your own tools. Only agents enabled in Settings > Permissions > CLI delegation "
+        "can receive work; unregistered or disabled agents are refused. The task is passed "
+        "as one single argument with no shell parsing. A non-zero exit code or timeout is "
+        "an honest failure, not success. Never include passwords or API keys in the task.",
+        {
+            "agent": {"type": "string", "minLength": 1, "maxLength": 64},
+            "task": {"type": "string", "minLength": 1, "maxLength": 20000},
+        },
+        ["agent", "task"],
+    ),
 ]
 
 
@@ -516,6 +531,9 @@ _ACTION_META = {
     "delete_path": ("high", "file", False),
     "xlsx_write_cells": ("high", "file", True),
     "docx_write_text": ("high", "file", True),
+    # v0.21.0 CLI 派单：以子进程执行外部 Agent，风险由被派 Agent 的命令决定，
+    # 默认关闭且逐项确认；不提供撤销（外部副作用不在雪糕掌控内，如实告知）。
+    "delegate_cli": ("high", "delegate", False),
 }
 _ACTION_TOOLS_BY_NAME = {item["function"]["name"]: item for item in _ACTION_TOOL_SPECS}
 _BROWSER_ACTIONS = frozenset({"browser_navigate", "browser_click", "browser_fill"})
@@ -553,6 +571,8 @@ def _build_capabilities():
             engine = office_ops
         elif name in _FILE_OPS_ACTIONS:
             engine = file_ops
+        elif name == "delegate_cli":
+            engine = delegate_cli
         else:
             engine = actions
         # 可撤销能力各自提供 undo 实现；create_text_file 历史实现在 actions.py，
@@ -615,6 +635,9 @@ class PermissionPolicy:
     ui_mode: str = "confirmed"
     # 工作流编排：一次批准整条流水线（含高风险）默认关；执行前每步仍 revalidate。
     allow_all_once: bool = False
+    # v0.21.0 CLI 派单：把任务送给外部 CLI Agent。默认关闭，需显式开启；
+    # 全局 client 未注入时即使开关打开也拒绝（双闸门）。
+    allow_delegate_cli: bool = False
     # 自动执行总档位（L3 本体）：confirmed=逐项确认（默认）/ auto=非高危免问。
     # auto 永不绕过高危硬闸门：is_high_risk 的动作在 main.py 仍逐项弹窗。
     auto_mode: str = "confirmed"
@@ -657,6 +680,8 @@ class PermissionPolicy:
             raise PermissionDenied("当前权限不允许执行网络修复")
         if name == "rebuild_index" and not self.allow_rebuild_index:
             raise PermissionDenied("当前权限不允许重建文件索引")
+        if name == "delegate_cli" and not self.allow_delegate_cli:
+            raise PermissionDenied("当前权限不允许派单给外部 Agent")
         # 软件操作：ui_mode=off 一律拒绝；其余按各动作开关。
         if name in _UI_ACTIONS and self.ui_mode == "off":
             raise PermissionDenied("软件操作当前已整体关闭")
@@ -703,6 +728,8 @@ class PermissionPolicy:
             raise PermissionDenied("当前权限不允许管理文件（写入/移动/删除/办公文档编辑）")
         elif name == "clean_temp_files" and not self.allow_temp_cleanup:
             raise PermissionDenied("当前权限不允许清理临时文件")
+        elif name == "delegate_cli" and not self.allow_delegate_cli:
+            raise PermissionDenied("当前权限不允许派单给外部 Agent")
 
 
 def policy_from_config(config):
@@ -748,6 +775,7 @@ def policy_from_config(config):
         allow_mouse_click=bool(permissions.get("allow_mouse_click", False)),
         ui_mode=str(permissions.get("ui_mode", "confirmed") or "confirmed").strip().lower(),
         allow_all_once=bool(permissions.get("allow_all_once", False)),
+        allow_delegate_cli=bool(permissions.get("allow_delegate_cli", False)),
         auto_mode=str(permissions.get("auto_mode", "confirmed") or "confirmed").strip().lower(),
     )
 
