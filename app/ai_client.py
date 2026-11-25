@@ -1298,6 +1298,10 @@ class ChatWorker(QThread):
                 else:
                     message = call_api(self.config, messages, model_override=model_override)
                 self._api_calls += 1
+                # P2-7：模型轮数预算闸接线——此前 note_model_call 仅测试调用，
+                # 生产 model_calls 恒 0，check_budget 的轮数上限永不触发（死代码）。
+                if self.agent_runtime is not None:
+                    self.agent_runtime.note_model_call()
                 self._last_model = str(
                     model_override or ai_cfg.get("model", "") or ""
                 )
@@ -1497,6 +1501,18 @@ class ChatWorker(QThread):
                                 "本次请求的操作次数过多，已停止。请把任务拆小一点再试。"
                             )
                             return
+                        # P2-6：预算闸对所有副作用动作生效——此前仅计划内分支
+                        # 调用 check_limits/check_budget，计划外动作绕过
+                        # workflow_max_side_effects 与墙钟闸。前移到 plan_match 之前。
+                        try:
+                            if self._workflow_runtime is not None:
+                                self._workflow_runtime.check_limits()
+                            if self.agent_runtime is not None:
+                                self.agent_runtime.check_budget()
+                        except workflow.WorkflowError as exc:
+                            self._emit_usage()
+                            self.finished_err.emit(str(exc))
+                            return
                         request_id = uuid.uuid4().hex
                         plan_match = self._match_planned_action(name, arguments)
                         matched_step = None
@@ -1535,15 +1551,6 @@ class ChatWorker(QThread):
                                     }, ensure_ascii=False),
                                 })
                                 continue
-                            try:
-                                if rt is not None:
-                                    rt.check_limits()
-                                if self.agent_runtime is not None:
-                                    self.agent_runtime.check_budget()
-                            except workflow.WorkflowError as exc:
-                                self._emit_usage()
-                                self.finished_err.emit(str(exc))
-                                return
                             if self.agent_runtime is not None and source:
                                 try:
                                     self.agent_runtime.claim(source)

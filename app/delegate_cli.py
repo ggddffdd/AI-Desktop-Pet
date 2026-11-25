@@ -25,6 +25,15 @@ MAX_TASK_CHARS = 20000
 MAX_OUTPUT_CHARS = 12000
 DEFAULT_TIMEOUT = 120
 
+# P2-11：PATH 自动发现护栏——危险 shell/脚本宿主绝不自动登记启用。
+# 点名「派给 powershell/cmd」会直接获得任意命令执行能力，扩大攻击面；
+# 这类名字自动发现阶段直接拒绝（需用户手动入册并逐项确认）。python/node
+# 等跑脚本文件的合法 Agent 运行时不在此列（任务作为 argv 传给脚本）。
+AUTO_DISCOVERY_BLOCKLIST = frozenset({
+    "powershell", "powershell_ise", "pwsh", "cmd", "wscript", "cscript",
+    "mshta", "bash", "sh", "zsh", "ksh", "csh", "tcsh", "fish",
+})
+
 
 class DelegateError(ValueError):
     """派单被拒绝或执行失败。"""
@@ -215,6 +224,14 @@ class DelegateClient:
             raise KeyError(
                 f"电脑上没找到可执行文件：{name}（已尝试 PATH 自动发现）。"
                 "GUI 软件暂不能派单，只能派命令行 Agent。"
+            )
+        base = os.path.basename(resolved).lower()
+        if base.endswith(".exe"):
+            base = base[:-4]
+        if name.lower() in AUTO_DISCOVERY_BLOCKLIST or base in AUTO_DISCOVERY_BLOCKLIST:
+            raise KeyError(
+                f"{name} 是危险 shell/脚本宿主，不允许自动发现入册。"
+                "如确需派单，请在设置页手动登记并逐项确认。"
             )
         record = self.registry.register({
             "id": name.lower(),

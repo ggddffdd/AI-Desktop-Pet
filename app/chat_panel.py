@@ -1101,6 +1101,9 @@ class ChatPanel(QWidget):
             "plan_title": batch_info.get("plan_title", ""),
             "plan_value_key": approved_value_key,
             "plan_step": int(batch_info.get("plan_step", 0) or 0),
+            # P2-8：all_once 必须透传到 main 层，否则 main 恒读 False，
+            # 整条授权对高危步骤实际失效（与设置页教学不符）。
+            "all_once": all_once,
         })
 
     def resolve_action(self, request_id, approved, message, status=None, image_url=None):

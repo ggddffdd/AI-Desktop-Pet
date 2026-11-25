@@ -242,7 +242,7 @@ class EvalWiringGuardTests(unittest.TestCase):
         """判据：inc_confirm 必须晚于两个免弹框分支（批量放行/会话信任）。"""
         src = self._src(os.path.join(os.path.dirname(__file__), "..", "main.py"))
         batch_idx = src.index("run_action_async(action_label, plan_step, batch_approved=True)")
-        trust_idx = src.index("trust_store.is_trusted(name)")
+        trust_idx = src.index("trust_store.is_trusted(name")
         confirm_idx = src.index("chat.eval.inc_confirm(chat.current_task_id)")
         self.assertGreater(confirm_idx, batch_idx)
         self.assertGreater(confirm_idx, trust_idx)

@@ -1,5 +1,43 @@
 # 更新日志
 
+## v0.23.1 — 2026-11-25 — 护栏与承诺一致（审计第 3 组 P2，7 处）
+
+承 v0.23.0 派单如实性，本轮补齐「护栏缺口 / 功能与承诺不符」7 处，让安全闸门
+与设置页教学、注释承诺真正一致。
+
+- **P2-6 预算闸全覆盖（`app/ai_client.py`）**：`check_limits`/`check_budget`
+  此前仅在计划内（plan_match）分支调用，计划外副作用动作绕过
+  workflow_max_side_effects 与墙钟闸。前移到动作计数闸之后、plan_match 之前，
+  对所有副作用动作生效；移除计划内分支的重复闸。
+- **P2-7 模型轮数闸接线（`app/ai_client.py`）**：`note_model_call` 此前仅测试
+  调用，生产 `model_calls` 恒 0，`check_budget` 的轮数上限是死代码。在
+  `_api_calls += 1` 处同步 `agent_runtime.note_model_call()`，轮数闸真生效。
+- **P2-8 all_once 透传（`app/chat_panel.py`）**：`action_proposed` 的 details
+  此前不含 all_once 键，main 层恒读 False → 整条授权对高危步骤实际失效（与
+  v0.19 设置页教学不符）。emit 补 `"all_once": all_once`，高危整条授权真生效
+  （目标仍逐项 revalidate，变化降级确认，安全方向不放宽）。
+- **P2-9 信任按目标记账（`app/trust.py` + `main.py`）**：会话信任此前只按动作名
+  计数，open_app 确认满 3 次后本会话换任意应用仍免问。改 `name + value_key`
+  复合键记账，换目标 → 未信任 → 降级逐项确认（而非再次自动放行，防死循环）；
+  main 信任检查/记账/计数三处携带当前目标键。高风险硬闸门、默认空键向后兼容不变。
+- **P2-10 叫停免确认（`main.py`）**：delegate_stop 在默认 confirmed 档也弹确认框，
+  语音喊停被延迟。新增 `_confirmation_exempt` 谓词，叫停任何档位免确认直通
+  （只杀自派进程树，已核实无任意进程风险）。
+- **P2-11 自动发现护栏（`app/delegate_cli.py`）**：PATH 自动发现此前零校验，
+  powershell/cmd/pwsh 等危险 shell/脚本宿主找到即登记启用。新增
+  `AUTO_DISCOVERY_BLOCKLIST`，这类名字自动发现阶段直接拒绝（需手动入册）；
+  python/node 等跑脚本文件的合法 Agent 运行时不受影响。
+- **P2-16 动作协作取消（`main.py`）**：ActionWorker 此前无取消机制，喊「停下」
+  时正在跑的副作用仍执行到底。加协作取消标志 + `cancel()`，execute 前检查拦下；
+  紧急刹车 `_interrupt_all` 遍历取消所有尚未开始执行的后台动作（已起的同步
+  execute 无法硬中断，如实局限）。
+- 验证：全量 **957/957**（skipped=3，+13 新判据）；P2 变异 **7/7 ALL PASS**
+  （信任复合键/自动发现护栏/协作取消/all_once 透传/模型轮数接线/预算闸全覆盖/
+  叫停免确认，改坏必红+字节级还原复绿）；派单真链路 E2E **9/9**；AST app 扫描
+  与基线零增长（UNDEFINED_NAME/DUP_DEF/SHELL_TRUE 全 0）。
+- 下一组（待授权）：战略级 G1/G2 提示词（优先派单通用化 + 嘴炮硬兜底）需大哥
+  定方向；P3 鲁棒性/一致性/文档随后。
+
 ## v0.23.0 — 2026-11-25 — 派单闭环如实性：回执带回真结果 + 超时/叫停/失败不冒充
 
 全量审计（以「电脑 AI 大脑」定位：桌宠只思考、点名派单、收执验收）后，修复

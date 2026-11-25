@@ -29,44 +29,59 @@ class TrustStore:
     def is_high_risk(self, name):
         return str(name) in self.high_risk
 
-    def is_trusted(self, name):
-        """该动作本会话是否已免确认。高风险恒为 False。"""
+    @staticmethod
+    def _key(name, value_key=""):
+        # P2-9：信任按「动作名 + 目标键」复合记账。此前只按动作名，
+        # open_app 确认满 3 次后本会话换任意应用仍免问（目标变化不比对）。
+        # 复合键后：换目标 → 未信任 → 降级逐项确认（而非再次自动放行，防死循环）。
+        return (str(name), str(value_key or ""))
+
+    @staticmethod
+    def _fmt(key):
+        name, vk = key
+        return f"{name}|{vk}" if vk else name
+
+    def is_trusted(self, name, value_key=""):
+        """该动作+目标本会话是否已免确认。高风险恒为 False。"""
         name = str(name)
         if self.is_high_risk(name):
             return False
-        return name in self.trusted
+        return self._key(name, value_key) in self.trusted
 
-    def record(self, name, approved):
+    def record(self, name, approved, value_key=""):
         """记录一次确认结果。返回本次是否「刚刚达成」免确认。
 
         - approved=False（取消/拒绝/执行失败）不计数、不放行；
         - 高风险动作可计数用于统计，但绝不进 trusted（硬闸门）；
-        - 达阈值后加入 trusted，之后 is_trusted 恒 True 直到 reset。
+        - 达阈值后加入 trusted，之后 is_trusted 恒 True 直到 reset；
+        - 记账按 name+value_key 复合键，目标变化不共享信任。
         """
         name = str(name)
         if not approved:
             return False
-        self.counts[name] += 1
+        key = self._key(name, value_key)
+        self.counts[key] += 1
         if self.is_high_risk(name):
             return False  # 硬闸门：高风险永不免确认
-        if name in self.trusted:
+        if key in self.trusted:
             return False  # 已经免问，不是"刚刚达成"
-        if self.counts[name] >= self.threshold:
-            self.trusted.add(name)
+        if self.counts[key] >= self.threshold:
+            self.trusted.add(key)
             return True
         return False
 
-    def count(self, name):
-        return self.counts.get(str(name), 0)
+    def count(self, name, value_key=""):
+        return self.counts.get(self._key(name, value_key), 0)
 
-    def remaining(self, name):
+    def remaining(self, name, value_key=""):
         """距离免确认还差几次确认；高风险恒返回 None（永不可达）。"""
         name = str(name)
         if self.is_high_risk(name):
             return None
-        if name in self.trusted:
+        key = self._key(name, value_key)
+        if key in self.trusted:
             return 0
-        return max(0, self.threshold - self.counts.get(name, 0))
+        return max(0, self.threshold - self.counts.get(key, 0))
 
     def reset(self):
         """会话重置：清空全部计数与信任（进程重启也会自然走到这里）。"""
@@ -74,11 +89,11 @@ class TrustStore:
         self.trusted.clear()
 
     def snapshot(self):
-        """供调试/审计的只读快照。"""
+        """供调试/审计的只读快照（键渲染为 name 或 name|value_key 字符串）。"""
         return {
             "threshold": self.threshold,
-            "trusted": sorted(self.trusted),
-            "counts": dict(self.counts),
+            "trusted": sorted(self._fmt(k) for k in self.trusted),
+            "counts": {self._fmt(k): v for k, v in self.counts.items()},
         }
 
 

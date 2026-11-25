@@ -107,6 +107,14 @@ class ActionWorker(QThread):
         self.policy = policy
         self.executor = executor
         self.batch = bool(batch)
+        self._cancelled = False
+
+    def cancel(self):
+        """P2-16：协作取消。置标志后 run 在 execute 前检查并拦下。
+
+        已起的同步 execute 无法硬中断（如实局限），但尚未开始执行的动作
+        会被取消，不再把副作用执行到底。"""
+        self._cancelled = True
 
     def run(self):
         label = str(self.details.get("label") or self.name)
@@ -129,6 +137,10 @@ class ActionWorker(QThread):
             if capabilities.value_key(value) != approved_key:
                 self.target_changed.emit(label, value)
                 return
+        if self._cancelled:
+            # P2-16：紧急刹车在 revalidate 之后、execute 之前置位 → 拦下，不执行副作用。
+            self.failed.emit(label, "操作已被叫停，未执行。", False, self.batch)
+            return
         try:
             # v0.12.0：executor 返回 4 元组，第 4 项是 undo 凭据（备份路径），
             # 供工作流回滚 / 紧急刹车恢复写入类动作的原文件。
@@ -143,6 +155,12 @@ class ActionWorker(QThread):
             self.failed.emit(
                 label, str(exc), isinstance(exc, capabilities.PermissionDenied), self.batch
             )
+
+
+def _confirmation_exempt(name):
+    """P2-10：叫停是安全刹车动作（只杀自派进程树，已核实无任意进程风险），
+    任何确认档位都免确认直通——默认 confirmed 档下语音喊停不该先点确认框。"""
+    return str(name) == "delegate_stop"
 
 
 def main():
@@ -906,6 +924,12 @@ def main():
         if not was_active:
             return
         chat.append_status("🛑 已按下紧急刹车：停止后续执行")
+        # P2-16：协作取消所有尚未开始 execute 的后台动作（已起的同步执行无法硬中断）。
+        for w in list(_active_action_workers):
+            try:
+                w.cancel()
+            except Exception:
+                pass
         plan = workflow_undo_batch.rollback_plan()
         if plan:
             done, failed = 0, 0
@@ -1087,6 +1111,15 @@ def main():
             action_label = label
             action_id = 0
             plan_step = max(0, int(details.get("plan_step") or 0))
+            # P2-9：会话信任按「动作名 + 目标键」记账，换目标不共享免确认。
+            trust_value_key = capabilities.value_key(details.get("value"))
+            # P2-10：叫停免确认直通（安全刹车，confirmed 档也不弹框延迟刹车）。
+            if _confirmation_exempt(name):
+                chat.log_audit_event(
+                    "delegate_stop", f"{name}: 叫停免确认直通", True, "安全刹车动作",
+                )
+                run_action_async(action_label, plan_step, batch_approved=True)
+                return
             # A plan authorizes only its low-risk steps by default. all_once
             # (explicit opt-in) extends this to high-risk steps, but the target
             # is still revalidated inside ActionWorker — a changed target is
@@ -1103,9 +1136,9 @@ def main():
             # 会话信任（P2）：同一低风险动作确认满 N 次后本会话免弹窗。
             # 高风险恒不命中（trust_store.is_trusted 硬排除）；目标变化仍由
             # ActionWorker 的 revalidate 拦截并回主线程重弹确认，不因信任放宽。
-            if trust_store.is_trusted(name) and not capabilities.is_high_risk(name):
+            if trust_store.is_trusted(name, trust_value_key) and not capabilities.is_high_risk(name):
                 chat.log_audit_event(
-                    "session_trust", f"{name}: 本会话已免确认（累计 {trust_store.count(name)} 次）",
+                    "session_trust", f"{name}: 本会话已免确认（累计 {trust_store.count(name, trust_value_key)} 次）",
                     True, "会话信任自动放行",
                 )
                 chat.append_status(f"会话信任免确认：{action_label}")
@@ -1187,7 +1220,7 @@ def main():
                 )
                 return
             # 会话信任记账：只有用户点了「允许」才 +1；满阈值后本会话免问。
-            newly_trusted = trust_store.record(name, True)
+            newly_trusted = trust_store.record(name, True, trust_value_key)
             if newly_trusted:
                 chat.append_status(
                     f"「{name}」已确认 {trust_store.threshold} 次，本会话后续不再询问"
