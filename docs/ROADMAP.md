@@ -1,6 +1,6 @@
 ﻿# AI Desktop Pet 路线图
 
-更新：2026-11-25（v0.24.0 视角：G3 回执账本与真验收落地——结构化账本+大脑驱动只读验收钩子；派单仍点名就派、叫停好使、副作用逐项确认）
+更新：2026-11-25（v0.25.0 视角：G4 GUI 半自动派单落地——薄编排+GUI 名册，打开→填词→人工发送，绝不自动点发送；回执 UIA 优先+OCR 兜底，读不到如实标需人工确认；派单仍点名就派、叫停好使、副作用逐项确认）
 
 原则（2026-11-25 大哥重新定义）：**雪糕 = 住在电脑上的大脑，其他 Agent 才是手脚。**
 雪糕的本职是三件事——① 系统感知（CPU/磁盘/进程真数据，这是体感不是功能）；
@@ -43,7 +43,7 @@ Grok Bot / 小臭玩AI / dsh / claude / codex / Kimi / 千问 / 智谱 / ima / N
   | 档位 | 代表 | 能力 | 是否本轮范围 |
   |---|---|---|---|
   | CLI 全自动 | dsh / claude / codex | 任务送进去、stdout 回执带回来；dsh 已在 AgentHub 验证 `dsh --profile headless {{prompt}}` | ✅ 本轮先做 |
-  | GUI 半自动 | TRAE / Qoder / 豆包 / 千问 / Kimi / 小臭玩AI | 只能打开→填提示词→人工点发送，无结构化回执 | ⏸ 后置 |
+  | GUI 半自动 | TRAE / Qoder / 豆包 / 千问 / Kimi / 小臭玩AI | 打开→填提示词→人工点发送，回执靠 UIA/OCR 读回 | ✅ v0.25.0（G4） |
   | 只读观察 | 无可调用入口的 | 仅登记，不派单 | ⏸ 后置 |
 
 - **大哥否掉"自动路由"**：以前确有过马维斯/小臭/Grokbot 分工，现在不需要。
@@ -57,8 +57,10 @@ Grok Bot / 小臭玩AI / dsh / claude / codex / Kimi / 千问 / 智谱 / ima / N
    安全：默认关闭；命令模板禁止 shell 元字符注入；工作目录白名单；不代管 Key。
 7. **回执账本与验收**：派单结果进任务记录（谁派的/派给谁/回执摘要/退出码），
    雪糕用现有只读系统感知做验收（派 dsh 清完，自己读磁盘核对），不重复实现副作用。
-8. **GUI 半自动派单**（后置）：名册登记 GUI Agent；雪糕打开→填提示词→人工发送；
-   回执靠 UIA/OCR 读取，读不到就如实标"需人工确认"。
+8. **GUI 半自动派单**（v0.25.0 已完成，G4 方向 A）：名册扩 channel=gui 登记 GUI Agent
+   （app_name/输入框/回执 locator）；`delegate_gui` 复用 open_app/ui_fill 护栏打开→填提示词→
+   **停下等人工发送（绝不自动点发送）**；UIA 残缺填不了如实标需人工，不降级坐标。回执靠
+   UIA/OCR 读取（大脑编排），读不到就如实标"需人工确认"。权限默认关且须同时持有填词权限。
 9. **名册自维护**：复用 AgentHub 扫描发现逻辑，定期提示新增/失效 Agent，由大哥确认入册。
 
 ### 被重新定位的存量（不删代码）
@@ -92,7 +94,8 @@ Grok Bot / 小臭玩AI / dsh / claude / codex / Kimi / 千问 / 智谱 / ima / N
 | v0.18.0 | L3 坐标几何护栏 | 屏幕几何基线 + 坐标红区 + 稳定性实测；决策维持试验档 |
 | v0.19.0 | all_once 教学与 T3 批量可视化 | 设置页三段教学 + 任务面板执行方式列/配色/逐步明细 |
 | v0.20.0 | 后台任务队列 | 独立调度器 + SQLite 持久化 + 定时任务管理页；到点只提醒，续跑需显式开启 |
-| v0.24.0 | G3 回执账本与真验收 | 结构化回执账本（派给谁/退出码/stdout摘要/谁派的）+ 任务面板独立展示 + 大脑驱动只读验收钩子（代码不自动回读/重放）（当前版本） |
+| v0.25.0 | G4 GUI 半自动派单 | 薄编排+GUI 名册（channel=gui）：delegate_gui 复用 open_app/ui_fill 护栏打开→填词→停下等人工发送（绝不自动点发送）；UIA 残缺如实标需人工不降级坐标；权限默认关且须同时持有填词权限；回执 UIA/OCR 由大脑读回；G3 账本扩 GUI（当前版本） |
+| v0.24.0 | G3 回执账本与真验收 | 结构化回执账本（派给谁/退出码/stdout摘要/谁派的）+ 任务面板独立展示 + 大脑驱动只读验收钩子（代码不自动回读/重放） |
 | v0.23.4 | P3 鲁棒性/一致性/文档 | 执行态如实（recover 据实对账）+ 流式 tool_calls 缺 index/截断鲁棒 + 派单默认值一致 + 名册通道字段/forbidden 变活 + 静态杂项核实清理 |
 | v0.23.3 | G2 嘴炮硬兜底 | 零工具调用却承诺/谎称已发起 → 催办一次，再空转硬改如实「我没有发起任何操作」，不强制 tool_choice |
 | v0.23.2 | G1 优先派单通用化 | 未点名一般任务也优先派单（先问派给谁，绝不自己挑 Agent），自用工具降兜底，只读感知仍直接做 |
@@ -102,6 +105,29 @@ Grok Bot / 小臭玩AI / dsh / claude / codex / Kimi / 千问 / 智谱 / ima / N
 | v0.22.0 | open_app 任意应用 + 打字停下修复 | 四路应用发现（开始菜单/桌面 lnk + App Paths + PATH）+ 打字「停下」busy 生效 |
 | v0.21.1 | 点名就派 + 叫停机制 | 拆白名单 + PATH 自动发现 + delegate_stop 叫停杀树；派单默认开，每单仍逐项确认 |
 | v0.21.0 | CLI 派单闭环 | 战略转向后首个版本：Agent 通信录 + delegate_cli + 真回执/超时/失败如实报 |
+
+## v0.25.0 — G4 GUI 半自动派单（主线第 8 项，方向 A）
+
+大哥拍板方向 A：薄编排 + GUI 名册；回执 UIA 优先 + OCR 兜底。把派单从命令行 Agent
+扩到 GUI 软件，红线是**绝不自动点发送**：
+- **GUI 名册**：`agent_registry.validate_agent` 扩 `channel="gui"` 分支（app_name/输入框/
+  回执 locator 校验，`_clean_locator` 规范化）；CLI 校验分支完全不变。
+- **薄编排引擎**：新增 `delegate_gui.DelegateGuiClient`，复用 `open_app`（四路发现+名字
+  校验+跳卸载器）开应用 → 等窗口 → `ui_fill`（窗口指纹+控件类型白名单+敏感框拒填）填词，
+  然后停下。opener/filler/window_finder 可注入做测试。UIA 残缺/找不到控件/无窗口 →
+  如实 `filled=False`、`needs_manual_fill=True`，**绝不静默降级坐标点击**；receipt 恒
+  `needs_manual_send=True`。verify 只认「打开+填入」，明示「尚未发送」，绝不声称任务完成。
+- **权限双闸门**：`allow_delegate_gui` 默认关；`check_toggle`/`check` 同时要求
+  `allow_delegate_gui` 且 `allow_ui_fill` 且 `ui_mode!=off`——**绝不借 delegate_gui 绕过
+  填词权限**。client 未注入即使开关开也拒绝。高风险逐项确认，不可撤销。
+- **大脑侧 G4 铁律**：SYSTEM_PROMPT「GUI 半自动派单铁律（G4）」+ delegate_gui 执行后
+  payload `acceptance_note`（人工发送+读回指引）。人工发送后用 ui_read_control 读
+  response_locator，UIA 读不到用 OCR/observe_screen 兜底，仍读不到如实标「需人工确认」。
+- **G3 账本扩 GUI**：`delegate_ledger_receipt` 识别 channel=gui（无退出码记 None、落
+  opened/filled/needs_manual_send，dispatcher 恒「用户点名」）；面板展示「待人工发送」/
+  「填不了需人工」。CLI 回执零影响。
+- 验证：35 判据 + 变异 M28–M35（等长变异加 PYTHONDONTWRITEBYTECODE 杜绝 stale .pyc）
+  + 全量 1046/1046（skipped=3）+ AST app 零增长（72/17）/root 18 无新增/f-string 0/BOM 保持。
 
 ## v0.24.0 — G3 回执账本与真验收（主线第 7 项，方向 A）
 
@@ -325,8 +351,11 @@ VK_NULL、iface_value 属性形态），详见 CHANGELOG。
 7. ~~**回执账本与验收**~~ **v0.24.0 已完成（G3 方向 A）**：派单回执结构化落账
    （派给谁/退出码/stdout 摘要/谁派的＝用户点名），任务面板独立展示；派单成功后
    给大脑一条只读验收提示，验收由大脑用 search_files/读文件/系统状态回读核对，
-   代码不自动回读、不重放副作用。下一步从第 8 项「GUI 半自动派单」继续（需大哥定方向）。
-8. **GUI 半自动派单**（后置）：打开→填词→人工发送，回执靠 UIA/OCR，读不到如实标注。
+   代码不自动回读、不重放副作用。下一步从第 9 项「名册自维护」继续（需大哥定方向）。
+8. ~~**GUI 半自动派单**~~ **v0.25.0 已完成（G4 方向 A）**：名册扩 channel=gui；delegate_gui
+   复用 open_app/ui_fill 护栏打开→填词→**停下等人工发送（绝不自动点发送）**；UIA 残缺填不了
+   如实标需人工不降级坐标；回执 UIA/OCR 由大脑读回，读不到如实标「需人工确认」；权限默认关
+   且须同时持有填词权限（不绕过）。下一步从第 9 项「名册自维护」继续（需大哥定方向）。
 9. **名册自维护**（后置）：复用 AgentHub 扫描发现逻辑，提示新增/失效，大哥确认入册。
 10. **文档读取增强**（降级为按需，不占主线）：表格结构还原、批量摘要、更多附件格式。
 11. **计划步骤匹配对快照漂移的容错**（v0.19.0 实测发现，优先级下调）：
@@ -349,8 +378,9 @@ VK_NULL、iface_value 属性形态），详见 CHANGELOG。
   被叫停如实报，不冒充成功；④ 副作用仍需逐项确认；⑤ 不代管任何 Agent 的 Key。
   **G3（v0.24.0）已达成账本与真验收**：任务记录结构化展示「派给谁/退出码/回执摘要/
   谁派的＝用户点名」；派单成功后大脑用只读感知回读核对目标真达成（读不到如实标
-  「需人工确认」），代码不自动回读、不重放副作用。剩余 G4 GUI 半自动派单 / G5 名册
-  自维护待大哥定方向。
+  「需人工确认」），代码不自动回读、不重放副作用。**G4（v0.25.0）已达成 GUI 半自动派单**：
+  打开点名的 GUI 软件→填提示词→停下等人工发送（绝不自动点发送），UIA 残缺如实标需人工
+  不降级坐标，回执由大脑 UIA/OCR 读回。剩余 G5 名册自维护待大哥定方向。
 
 ## 测试
 
@@ -359,7 +389,7 @@ cd D:\AI-Desktop-Pet
 & "C:\Users\xyb\AppData\Local\Programs\Python\Python312\python.exe" -m unittest discover -s tests -v
 ```
 
-当前：1011 项单元测试 + 8 套端到端/真入口冒烟（tools/e2e_smoke_v012.py 含 Runtime 断言；
+当前：1046 项单元测试 + 8 套端到端/真入口冒烟（tools/e2e_smoke_v012.py 含 Runtime 断言；
 tools/e2e_smoke_v015.py 含全双工播报→打断→插话；tools/eval_gap_check.py 含五项评测缺口真入口；
 tools/e2e_uia_tiers.py 含 L2 逐类真机实测 7/7；tools/e2e_l3_coord.py 含 L3 几何护栏真机实测 10/10；
 tools/e2e_all_once_ui.py 含 all_once/T3/快照漂移真链路 4/4；
@@ -370,9 +400,10 @@ tools/e2e_delegate_cli.py 含真子进程派单/真失败/真 PATH 自动发现/
 ## 变异测试纪律（v0.12.0 起固化）
 
 - 每个新判据至少配一次变异验证：改坏源码 → 判据必须变红 → 脚本还原（**绝不用 git restore**，会回滚全部未提交改动）。
-  最新一轮：mutation_check_g3.py（M22–M27，含旧库迁移/退出码 NULL 不冒充 0/dispatcher
-  点名/面板退出码展示/验收钩子闸门/明细回执子行；等长变异加 PYTHONDONTWRITEBYTECODE
-  杜绝 stale .pyc 遮蔽）。承 v021 的 72 轮 + v0.23.x/G1/G2/P3/G3 的 M1–M27，累计 99 轮。
+  最新一轮：mutation_check_g4.py（M28–M35，含绝不自动发送红线/填词权限不绕过/UIA 残缺
+  如实/账本无退出码不冒充 0/dispatcher 点名/GUI 验收钩子闸门/名册输入框必填/默认关；
+  等长变异加 PYTHONDONTWRITEBYTECODE 杜绝 stale .pyc 遮蔽）。承 v021 的 72 轮 +
+  v0.23.x/G1/G2/P3/G3/G4 的 M1–M35，累计 107 轮。
 - 变异点必须落在真执行链路上——mock 边界测不出真问题（v0.12.0 实测教训）。
 
 ## 性能预算（普通轻薄本）

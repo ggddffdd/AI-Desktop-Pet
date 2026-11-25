@@ -332,6 +332,7 @@ TOOL_LABELS = {
     "docx_write_text": "编辑 Word 文档",
     "delegate_cli": "派单给外部 Agent",
     "delegate_stop": "叫停派单任务",
+    "delegate_gui": "GUI 半自动派单（人工发送）",
 }
 
 
@@ -413,7 +414,15 @@ SYSTEM_PROMPT = (
     "只用 delegate_cli 把任务派给用户点名的那个 Agent（agent 填它的名字，task 填原样任务），"
     "然后把该工具返回的 stdout/stderr 与退出码如实转述给用户。**绝不自己挑 Agent**（用户没点名就先问），"
     "**绝不用你自己的文件/办公/系统工具去代替被派的 Agent 完成那个任务**——那是重复造车轮。"
-    "没登记的名字会自动从 PATH 发现；只有命令行 Agent 能被派单，纯 GUI 软件派不了就如实说。"
+    "没登记的名字会自动从 PATH 发现；命令行 Agent 用 delegate_cli 全自动派单。"
+    "GUI 半自动派单铁律（G4，v0.25.0）：用户点名「让 X（GUI 软件）干 Y」且 X 已登记为 GUI Agent 时，"
+    "用 delegate_gui（agent 填名字、task 填原样任务）：它会打开 X、把 Y 填进输入框，然后**停下等人工点发送**——"
+    "**绝不自动点发送按钮**，你也绝不要用 ui_click/mouse_click/send_hotkey 去替用户点发送或回车。"
+    "填好后如实告诉用户「已填入，请你点发送」；人工发送后，用 ui_read_control 读该 Agent 的回执控件"
+    "（response_locator）拿结果，UIA 残缺/读不到就用本地 OCR 或 observe_screen 兜底，仍读不到就如实标「需人工确认」，"
+    "绝不冒充已拿到结果。若输入框填不了（Electron/Chromium UIA 残缺），如实说「填不了，需人工填写」，绝不硬降级到坐标点击。"
+    "delegate_gui 被拒绝（未开启/缺填词权限）时如实告诉用户去设置页开启，不要改用其它工具变相完成。"
+    "纯 GUI 软件若未登记为 GUI Agent，就如实说派不了，不要自己挑 Agent。"
     "用户喊停（停/别跑了/取消派单）时立刻用 delegate_stop 叫停（不填 agent 就是全部叫停），"
     "并把叫停结果如实转述。派单工具被拒绝（未开启/已停用）时，如实告诉用户去设置页开启，"
     "不要改用其它工具变相完成。"
@@ -1776,6 +1785,17 @@ class ChatWorker(QThread):
                                 "核对文件是否真没了，派它统计/生成就核对产物路径与内容，派它改系统状态"
                                 "就用系统状态查询核对。读不到或无法核对就如实标「需人工确认」，"
                                 "绝不把回执当验收通过，也不要自己重做那个副作用。"
+                            )
+                        # G4（v0.25.0）：GUI 半自动派单只完成「打开+填词」，尚未发送。
+                        # 给大脑明确的人工发送 + 读回指引，绝不声称任务已完成。
+                        elif name == "delegate_gui":
+                            payload["acceptance_note"] = (
+                                "GUI 派单只完成了打开应用与填写提示词，**尚未发送**（needs_manual_send=true）。"
+                                "请告诉用户「已填入，请你点发送」，绝不要自己点发送/回车。"
+                                "若 filled=false，如实说「填不了，需人工填写」，不要硬降级坐标点击。"
+                                "人工发送后，用 ui_read_control 读该 Agent 的回执控件（response_locator）拿结果，"
+                                "UIA 读不到就用本地 OCR 或 observe_screen 兜底；仍读不到就如实标「需人工确认」，"
+                                "绝不冒充已拿到结果，也不要把这一步当成任务已完成。"
                             )
                         # v0.13.0：结果越不确定越需要画面核对——failed/unknown
                         # 也保留截图证据。只有用户明确拒绝（approved=False，

@@ -17,7 +17,7 @@ import urllib.parse
 from dataclasses import dataclass
 from typing import Callable
 
-from . import actions, browser, delegate_cli, file_ops, maintenance, office_ops, system_actions, ui_actions
+from . import actions, browser, delegate_cli, delegate_gui, file_ops, maintenance, office_ops, system_actions, ui_actions
 
 
 def _tool(name, description, properties=None, required=None):
@@ -488,6 +488,25 @@ _ACTION_TOOL_SPECS = [
         },
         [],
     ),
+    _tool(
+        "delegate_gui",
+        "Semi-automatic GUI delegation BY NAME to a registered GUI agent/app "
+        "(channel=gui). Opens the app and fills the task prompt into its input box, "
+        "then STOPS and waits for the human to click send — it NEVER clicks send "
+        "automatically. The user must name the GUI agent explicitly; NEVER pick one "
+        "yourself. After the human sends, read the reply with ui_read_control on the "
+        "agent's response locator (OCR/observe_screen fallback if UIA is incomplete); "
+        "if still unreadable, honestly report 'needs manual confirmation', never fake a "
+        "result. If the input box cannot be filled (Electron/Chromium UIA incomplete), "
+        "report 'cannot fill, needs manual' honestly — never silently fall back to "
+        "coordinate clicks. Requires both the GUI-delegate and ui_fill permissions. "
+        "Never include passwords or API keys in the task.",
+        {
+            "agent": {"type": "string", "minLength": 1, "maxLength": 64},
+            "task": {"type": "string", "minLength": 1, "maxLength": 20000},
+        },
+        ["agent", "task"],
+    ),
 ]
 
 
@@ -553,6 +572,9 @@ _ACTION_META = {
     "delegate_cli": ("high", "delegate", False),
     # v0.21.1 叫停工具：只杀雪糕自己派出去的进程树，安全且要快（低风险免确认）。
     "delegate_stop": ("low", "delegate", False),
+    # v0.25.0 GUI 半自动派单（G4）：打开 GUI 应用 + 填提示词，停下等人工发送，
+    # 绝不自动点发送；逐项确认，不提供撤销（外部副作用如实告知）。
+    "delegate_gui": ("high", "delegate", False),
 }
 _ACTION_TOOLS_BY_NAME = {item["function"]["name"]: item for item in _ACTION_TOOL_SPECS}
 _BROWSER_ACTIONS = frozenset({"browser_navigate", "browser_click", "browser_fill"})
@@ -592,6 +614,8 @@ def _build_capabilities():
             engine = file_ops
         elif name in ("delegate_cli", "delegate_stop"):
             engine = delegate_cli
+        elif name == "delegate_gui":
+            engine = delegate_gui
         else:
             engine = actions
         # 可撤销能力各自提供 undo 实现；create_text_file 历史实现在 actions.py，
@@ -657,6 +681,10 @@ class PermissionPolicy:
     # v0.21.1 CLI 派单：把任务送给外部 CLI Agent。默认开（点名就派，与
     # config/policy_from_config 一致）；全局 client 未注入时即使开关打开也拒绝（双闸门）。
     allow_delegate_cli: bool = True
+    # v0.25.0 GUI 半自动派单（G4）：打开 GUI 应用 + 填提示词，停下等人工发送。
+    # 默认关；且因真的填输入框，check_toggle 同时要求 allow_ui_fill 与 ui_mode!=off，
+    # 绝不绕过填词权限。全局 client 未注入时即使开关打开也拒绝（双闸门）。
+    allow_delegate_gui: bool = False
     # 自动执行总档位（L3 本体）：confirmed=逐项确认（默认）/ auto=非高危免问。
     # auto 永不绕过高危硬闸门：is_high_risk 的动作在 main.py 仍逐项弹窗。
     auto_mode: str = "confirmed"
@@ -701,6 +729,13 @@ class PermissionPolicy:
             raise PermissionDenied("当前权限不允许重建文件索引")
         if name in ("delegate_cli", "delegate_stop") and not self.allow_delegate_cli:
             raise PermissionDenied("当前权限不允许派单给外部 Agent")
+        # G4：GUI 派单真的填输入框，必须同时持有 GUI 派单开关 + 填词开关，
+        # 且软件操作未整体关闭——绝不借 delegate_gui 绕过 allow_ui_fill 权限。
+        if name == "delegate_gui":
+            if not self.allow_delegate_gui:
+                raise PermissionDenied("当前权限不允许 GUI 半自动派单")
+            if self.ui_mode == "off" or not self.allow_ui_fill:
+                raise PermissionDenied("GUI 派单需要同时开启填词权限（allow_ui_fill）且软件操作未关闭")
         # 软件操作：ui_mode=off 一律拒绝；其余按各动作开关。
         if name in _UI_ACTIONS and self.ui_mode == "off":
             raise PermissionDenied("软件操作当前已整体关闭")
@@ -753,6 +788,11 @@ class PermissionPolicy:
             raise PermissionDenied("当前权限不允许清理临时文件")
         elif name in ("delegate_cli", "delegate_stop") and not self.allow_delegate_cli:
             raise PermissionDenied("当前权限不允许派单给外部 Agent")
+        elif name == "delegate_gui":
+            if not self.allow_delegate_gui:
+                raise PermissionDenied("当前权限不允许 GUI 半自动派单")
+            if self.ui_mode == "off" or not self.allow_ui_fill:
+                raise PermissionDenied("GUI 派单需要同时开启填词权限（allow_ui_fill）且软件操作未关闭")
 
 
 def policy_from_config(config):
@@ -799,6 +839,7 @@ def policy_from_config(config):
         ui_mode=str(permissions.get("ui_mode", "confirmed") or "confirmed").strip().lower(),
         allow_all_once=bool(permissions.get("allow_all_once", False)),
         allow_delegate_cli=bool(permissions.get("allow_delegate_cli", True)),
+        allow_delegate_gui=bool(permissions.get("allow_delegate_gui", False)),
         auto_mode=str(permissions.get("auto_mode", "confirmed") or "confirmed").strip().lower(),
     )
 

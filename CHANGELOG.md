@@ -1,5 +1,50 @@
 # 更新日志
 
+## v0.25.0 — 2026-11-25 — G4 GUI 半自动派单（路线图主线第 8 项，方向 A）
+
+大哥拍板方向 A：**薄编排 + GUI 名册**，回执 **UIA 优先 + OCR 兜底**。承接 G1 优先派单、
+G2 嘴炮硬兜底、G3 回执账本，本轮把派单从「命令行 Agent」扩到「GUI 软件」：雪糕打开
+点名的 GUI 应用、把提示词填进输入框，然后**停下等人工点发送——绝不自动点发送**。
+人工发送后回执由大脑用只读感知（ui_read_control / OCR）读回，读不到如实标「需人工确认」。
+复用既有 open_app/ui_fill 护栏，新增代码薄；安全闸门/点名就派/不代管 Key 一条不放宽。
+
+- **GUI 名册（`app/agent_registry.py`）**：`validate_agent` 扩 `channel="gui"` 分支——
+  校验 `app_name`（≤64、禁路径/特殊字符）、`window_title`（≤120）、`input_locator`
+  （必须含 auto_id/name/index 之一）、`response_locator`；新增 `_clean_locator` 规范化
+  （只留 auto_id/name/control_type/index，字符串截断 200，bool 不算合法 index）。
+  GUI 记录 command/args_template/work_dir 为空。**CLI 校验分支完全不变**。
+- **薄编排引擎（`app/delegate_gui.py`，新增）**：`DelegateGuiClient` 三段 plan/execute/verify，
+  opener/filler/window_finder 可注入做测试。execute 复用 `actions.open_app`（四路发现+名字
+  校验+跳卸载器）开应用 → `ui_actions._find_window_by_title` 重试等窗口 → `ui_actions.ui_fill`
+  （窗口指纹+控件类型白名单+敏感框拒填）填词。**绝不自动点发送**（receipt 恒
+  `needs_manual_send=True`）；UIA 残缺/控件不匹配/找不到窗口 → 如实 `filled=False`、
+  `needs_manual_fill=True`，**绝不静默降级坐标点击**。回执写回 `value["_delegate_receipt"]`
+  供 verify 与 G3 账本读取。verify 只认「打开+填入」这一步，明确「尚未发送」，绝不声称任务完成。
+- **权限双闸门（`app/capabilities.py` / `app/config.py`）**：注册 `delegate_gui` 工具
+  （agent/task）、`_ACTION_META` high/delegate/不可撤销、引擎分派到 delegate_gui。
+  `PermissionPolicy.allow_delegate_gui` **默认关**；`check_toggle`/`check` 同时要求
+  `allow_delegate_gui` **且 `allow_ui_fill` 且 `ui_mode!=off`**——**绝不借 delegate_gui
+  绕过填词权限**。`policy_from_config` 默认 False；全局 client 未注入时即使开关开也拒绝。
+- **接线（`main.py` / `app/actions.py` / `app/permission_audit.py` / `app/settings_panel.py`）**：
+  `configure_delegate` 让 CLI/GUI 共享同一本通信录、各自按开关注入；on_ok/on_failed 回执
+  闸门扩到 delegate_gui。`ACTION_NAMES`/`HIGH_RISK_ACTIONS` 加 delegate_gui（高风险逐项确认）。
+  设置页加「允许 GUI 半自动派单」开关（默认关，提示需同时开填词权限）；权限审计加标签。
+- **大脑侧 G4 铁律（`app/ai_client.py`）**：① SYSTEM_PROMPT 加「GUI 半自动派单铁律（G4）」——
+  打开→填词→**人工发送**，绝不用 ui_click/mouse_click/send_hotkey 替用户点发送/回车；
+  人工发送后用 ui_read_control 读 response_locator，UIA 读不到用 OCR/observe_screen 兜底，
+  仍读不到如实标「需人工确认」，绝不冒充结果；填不了如实说，不硬降级坐标。② delegate_gui
+  执行后 payload 注入 `acceptance_note`（人工发送+读回指引，明示 needs_manual_send=true、尚未发送）。
+- **G3 账本扩 GUI（`app/batch_presentation.py`）**：`delegate_ledger_receipt` 识别 channel=gui
+  回执（无退出码记 None、落 opened/filled/needs_manual_send，dispatcher 恒「用户点名」）；
+  `receipt_display` GUI 行展示「已填入·待人工发送」/「填不了需人工」，不显示退出码。CLI 回执零影响。
+- 35 条新判据（`tests/test_g4_gui_delegate.py`）：GUI 名册校验/CLI 分支不变/plan 点名解析/
+  开+填+停绝不发送/UIA 残缺如实/打开失败如实/无窗口不硬试/偷换目标取消/权限双闸门不绕过/
+  能力注册高风险/账本 GUI 无退出码/面板展示/大脑铁律与验收钩子。变异 M28–M35 改坏必红 +
+  字节级还原（等长变异加 PYTHONDONTWRITEBYTECODE 杜绝 stale .pyc）；全量 **1046/1046**
+  （skipped=3）；AST app 零增长（72/17）、root 18（无新增）、UNDEFINED_NAME/DUP_DEF/SHELL_TRUE 0、
+  f-string 混用 0；BOM 全保持。
+- 待授权：战略 G5 名册自维护 / G6 文档漂移残留。
+
 ## v0.24.0 — 2026-11-25 — G3 回执账本与真验收（路线图主线第 7 项，方向 A）
 
 大哥拍板方向 A：**结构化账本 + 大脑驱动验收钩子**。承接 G1 优先派单、G2 嘴炮硬兜底，

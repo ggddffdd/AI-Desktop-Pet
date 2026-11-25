@@ -181,6 +181,25 @@ def delegate_ledger_receipt(raw):
     """
     if not isinstance(raw, dict) or not raw:
         return None
+    # G4（v0.25.0）：GUI 半自动派单回执——无退出码，事实是「打开/填词/需人工发送」。
+    if str(raw.get("channel", "")) == "gui":
+        note = str(raw.get("fill_note", "") or raw.get("message", "") or "").strip().replace("\n", " ")
+        if len(note) > 200:
+            note = note[:200] + "…"
+        return {
+            "agent_id": str(raw.get("agent_id", "") or "")[:100],
+            "agent_name": str(raw.get("agent_name", "") or "")[:100],
+            "channel": "gui",
+            "exit_code": None,
+            "stdout_summary": note,
+            "dispatcher": "用户点名",
+            "ok": bool(raw.get("ok")),
+            "opened": bool(raw.get("opened")),
+            "filled": bool(raw.get("filled")),
+            "needs_manual_send": bool(raw.get("needs_manual_send", True)),
+            "timed_out": False,
+            "cancelled": False,
+        }
     summary = str(raw.get("stdout", "") or "").strip().replace("\n", " ")
     if len(summary) > 200:
         summary = summary[:200] + "…"
@@ -222,6 +241,22 @@ def receipt_display(receipt):
     if not isinstance(receipt, dict) or not receipt:
         return ""
     who = str(receipt.get("agent_name") or receipt.get("agent_id") or "?")
+    # G4：GUI 半自动派单——展示打开/填词状态与「需人工发送」，不显示退出码。
+    if str(receipt.get("channel", "")) == "gui":
+        if receipt.get("filled"):
+            state = "已填入提示词"
+        elif receipt.get("opened"):
+            state = "已打开·填不了需人工"
+        else:
+            state = "未打开·需人工"
+        send = "·待人工发送" if receipt.get("needs_manual_send", True) else ""
+        line = f"↳ 派给 {who}（GUI）· {state}{send}"
+        note = str(receipt.get("stdout_summary", "") or "").strip()
+        if note and not receipt.get("filled"):
+            if len(note) > 80:
+                note = note[:80] + "…"
+            line += f" · {note}"
+        return line
     code = receipt.get("exit_code")
     code_text = "—" if code is None else str(code)
     flags = []

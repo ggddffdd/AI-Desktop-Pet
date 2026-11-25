@@ -53,7 +53,7 @@ from PySide6.QtCore import Qt, QTimer, QThread, Signal
 from PySide6.QtGui import QGuiApplication
 
 from app import config as cfg
-from app import agent_registry, delegate_cli
+from app import agent_registry, delegate_cli, delegate_gui
 from app.pet_window import PetWindow
 from app.chat_panel import ChatPanel
 from app.card_panel import CardPanel
@@ -219,10 +219,8 @@ def main():
     background_scheduler = TaskScheduler(getattr(chat, "memory", None), conf)
 
     def configure_delegate(config):
-        """把派单客户端按配置注入；总开关关闭时不注入（默认开启，见 config 默认值）。"""
-        if not bool(config.get("permissions", {}).get("allow_delegate_cli", True)):
-            delegate_cli.configure(None)
-            return
+        """把派单客户端按配置注入；CLI/GUI 共享同一本通信录，各自按开关注入。"""
+        permissions = config.get("permissions", {}) or {}
         delegate_conf = config.get("delegate", {}) or {}
         registry_path = str(delegate_conf.get("registry_path", "") or "")
         if not registry_path:
@@ -235,11 +233,21 @@ def main():
                     registry.register(item)
                 except ValueError:
                     continue
-        client = delegate_cli.DelegateClient(
-            registry,
-            timeout=int(delegate_conf.get("timeout_seconds", 120) or 120),
-        )
-        delegate_cli.configure(client)
+        # CLI 全自动派单（默认开；总开关关闭时不注入）。
+        if bool(permissions.get("allow_delegate_cli", True)):
+            client = delegate_cli.DelegateClient(
+                registry,
+                timeout=int(delegate_conf.get("timeout_seconds", 120) or 120),
+            )
+            delegate_cli.configure(client)
+        else:
+            delegate_cli.configure(None)
+        # GUI 半自动派单（G4，默认关）；填词权限闸门由 policy.check_toggle 把关，
+        # 绝不借 delegate_gui 绕过 allow_ui_fill。
+        if bool(permissions.get("allow_delegate_gui", False)):
+            delegate_gui.configure(delegate_gui.DelegateGuiClient(registry))
+        else:
+            delegate_gui.configure(None)
 
     configure_delegate(conf)
     settings = SettingsPanel(
@@ -1004,7 +1012,7 @@ def main():
                     status=status, action_id=action_id, plan_step=plan_step,
                     receipt=batch_presentation.delegate_ledger_receipt(
                         getattr(worker, "_receipt", None)
-                    ) if name == "delegate_cli" else None,
+                    ) if name in ("delegate_cli", "delegate_gui") else None,
                 )
                 chat.resolve_action(
                     request_id, status == "completed", result, status=status,
@@ -1032,7 +1040,7 @@ def main():
                     action_id=action_id, plan_step=plan_step,
                     receipt=batch_presentation.delegate_ledger_receipt(
                         getattr(worker, "_receipt", None)
-                    ) if name == "delegate_cli" else None,
+                    ) if name in ("delegate_cli", "delegate_gui") else None,
                 )
                 chat.resolve_action(request_id, False, text, status="failed")
                 voice_bar.show_status(text)

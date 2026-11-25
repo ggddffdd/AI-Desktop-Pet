@@ -7,8 +7,8 @@
 设计约束：
 - 纯标准库、无 Qt、无网络；路径由调用方注入，便于测试与多实例隔离。
 - 名册落盘为 JSON；只有显式登记（register）的 Agent 才能被 resolve 到。
-- 只登记 CLI 型 Agent（有可执行命令 + 参数模板）；GUI 型不进本名册，
-  GUI 半自动派单是后置项（见 ROADMAP 第 8 项）。
+- 登记两类通道：cli（命令行全自动派单，有命令模板）与 gui（G4 半自动派单，
+  应用名 + UIA locator，打开→填词→人工发送）。通道字段区分，绝不智能选人。
 - 不存任何 API Key，也不读取目标 Agent 的配置。
 """
 import json
@@ -54,6 +54,25 @@ def _atomic_write(path, data):
             os.unlink(tmp)
 
 
+def _clean_locator(loc):
+    """规范化 UIA locator：只留 auto_id/name/index/control_type，字符串截断。"""
+    if not isinstance(loc, dict):
+        return {}
+    out = {}
+    for key in ("auto_id", "name", "control_type"):
+        val = str(loc.get(key, "") or "").strip()
+        if val:
+            out[key] = val[:200]
+    idx = loc.get("index")
+    if isinstance(idx, int) and not isinstance(idx, bool):
+        out["index"] = idx
+    return out
+
+
+# GUI 应用名禁止路径分隔符/特殊字符（与 actions.open_app 同约定）。
+_GUI_APP_FORBIDDEN = re.compile(r'[\\/:*?"<>|\n\r]')
+
+
 def validate_agent(agent):
     """校验一条名册记录，返回规范化后的 dict；不合格直接抛 ValueError。"""
     if not isinstance(agent, dict):
@@ -64,6 +83,42 @@ def validate_agent(agent):
     name = str(agent.get("name", "") or "").strip()
     if not name or len(name) > 80:
         raise ValueError("Agent 名称不能为空且不超过 80 字符")
+    # P3-15：通道字段（ROADMAP 第 8 项要求名册必带通道）。cli=命令行全自动派单；
+    # gui=半自动派单（G4，v0.25.0：打开→填提示词→人工发送，绝不自动点发送）。
+    channel = str(agent.get("channel", "") or "cli").strip().lower()[:20] or "cli"
+    capabilities = str(agent.get("capabilities", "") or "")[:300]
+    category = str(agent.get("category", "") or "通用")[:40]
+    forbidden = str(agent.get("forbidden", "") or "")[:300]
+    enabled = bool(agent.get("enabled", True))
+    if channel == "gui":
+        # G4：GUI Agent 没有命令模板，靠应用名启动 + UIA locator 填词/读回执。
+        app_name = str(agent.get("app_name", "") or "").strip()
+        if not app_name or len(app_name) > 64:
+            raise ValueError("GUI Agent 必须提供应用名 app_name（不超过 64 字符）")
+        if _GUI_APP_FORBIDDEN.search(app_name):
+            raise ValueError("GUI 应用名只能是名称本身，不接受路径或特殊字符")
+        window_title = str(agent.get("window_title", "") or "").strip()[:120]
+        input_locator = _clean_locator(agent.get("input_locator"))
+        if not any(input_locator.get(k) for k in ("auto_id", "name")) and \
+                not isinstance(input_locator.get("index"), int):
+            raise ValueError("GUI Agent 必须提供输入框 locator（auto_id / name / index）")
+        response_locator = _clean_locator(agent.get("response_locator"))
+        return {
+            "id": agent_id,
+            "name": name,
+            "command": "",
+            "args_template": "",
+            "work_dir": "",
+            "category": category,
+            "forbidden": forbidden,
+            "channel": "gui",
+            "capabilities": capabilities,
+            "app_name": app_name,
+            "window_title": window_title,
+            "input_locator": input_locator,
+            "response_locator": response_locator,
+            "enabled": enabled,
+        }
     command = str(agent.get("command", "") or "").strip()
     if not command or len(command) > 500:
         raise ValueError("执行命令不能为空且不超过 500 字符")
@@ -80,14 +135,6 @@ def validate_agent(agent):
     work_dir = str(agent.get("work_dir", "") or "").strip()
     if work_dir and not os.path.isabs(work_dir):
         raise ValueError("工作目录必须是绝对路径")
-    enabled = bool(agent.get("enabled", True))
-    category = str(agent.get("category", "") or "通用")[:40]
-    forbidden = str(agent.get("forbidden", "") or "")[:300]
-    # P3-15：通道字段（ROADMAP 第 8 项要求名册必带通道）。本名册只收 CLI 型，
-    # 默认 "cli"；GUI 半自动派单是后置项，届时以 "gui" 区分。capabilities 为
-    # 自由文本能力描述（供大脑判断派给谁时参考，不做智能选人）。
-    channel = str(agent.get("channel", "") or "cli").strip().lower()[:20] or "cli"
-    capabilities = str(agent.get("capabilities", "") or "")[:300]
     return {
         "id": agent_id,
         "name": name,

@@ -117,6 +117,9 @@ DEFAULTS = {
         # v0.21.1 CLI 派单：把任务送给外部 CLI Agent（dsh 等）。默认开（点名就派）；
         # 全局 client 未注入时即使开关打开也拒绝（双闸门）；未登记/停用的 Agent 一律拒绝。
         "allow_delegate_cli": True,
+        # v0.25.0 GUI 半自动派单（G4）：打开 GUI 应用 + 填提示词，停下等人工发送，
+        # 绝不自动点发送。默认关；执行时还须同时持有 allow_ui_fill（不绕过填词权限）。
+        "allow_delegate_gui": False,
         "workflow_max_side_effects": 6,
         "workflow_max_seconds": 300,
         # 会话信任（P2）：同一低风险动作确认满 N 次后本会话免问，缓解确认疲劳。

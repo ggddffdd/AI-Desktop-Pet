@@ -699,6 +699,12 @@ class SettingsPanel(QDialog):
             "关闭后雪糕不再派单，也不能叫停（没有派出去的进程可停）"
         )
         form.addRow("", self.allow_delegate_cli_check)
+        self.allow_delegate_gui_check = QCheckBox("允许 GUI 半自动派单（打开+填词，人工发送，默认关）")
+        self.allow_delegate_gui_check.setToolTip(
+            "打开点名的 GUI 软件并填入提示词后停下，绝不自动点发送；"
+            "需同时开启「允许填写软件输入框」才生效（不绕过填词权限）"
+        )
+        form.addRow("", self.allow_delegate_gui_check)
         form.addRow(self._section("会话信任（缓解确认疲劳）"))
         self.allow_session_trust_check = QCheckBox(
             "同一动作确认满 N 次后本会话不再询问（默认开）"
@@ -1036,6 +1042,9 @@ class SettingsPanel(QDialog):
         self.allow_delegate_cli_check.setChecked(
             bool(permissions.get("allow_delegate_cli", True))
         )
+        self.allow_delegate_gui_check.setChecked(
+            bool(permissions.get("allow_delegate_gui", False))
+        )
         self.workflow_max_effects_spin.setValue(
             max(1, min(6, int(permissions.get("workflow_max_side_effects", 6) or 6)))
         )
@@ -1337,6 +1346,7 @@ class SettingsPanel(QDialog):
             "allow_mouse_click": bool(self.allow_mouse_click_check.isChecked()),
             "allow_all_once": bool(self.allow_all_once_check.isChecked()),
             "allow_delegate_cli": bool(self.allow_delegate_cli_check.isChecked()),
+            "allow_delegate_gui": bool(self.allow_delegate_gui_check.isChecked()),
             "workflow_max_side_effects": int(self.workflow_max_effects_spin.value()),
             "workflow_max_seconds": int(self.workflow_max_seconds_spin.value()),
             "allow_session_trust": bool(self.allow_session_trust_check.isChecked()),
