@@ -178,29 +178,25 @@ class SettingsPanelTests(unittest.TestCase):
 
     def test_permissions_load_and_save(self):
         self.assertEqual(self.panel.tabs.count(), 6)
-        self.assertTrue(self.panel.app_checks["notepad"].isChecked())
-        self.assertTrue(self.panel.app_checks["calculator"].isChecked())
-        self.assertTrue(self.panel.allow_open_file_check.isChecked())
-        # 浏览器权限默认必须关闭（安全基线），旧版判据断言的是缺省开启
-        self.assertFalse(self.panel.allow_browser_check.isChecked())
-        self.assertTrue(self.panel.allow_clipboard_check.isChecked())
-        self.assertTrue(self.panel.allow_start_menu_apps_check.isChecked())
-        self.assertTrue(self.panel.allow_window_control_check.isChecked())
-        self.assertTrue(self.panel.allow_media_control_check.isChecked())
+        self.assertTrue(self.panel.allow_temp_cleanup_check.isChecked())
+        self.assertFalse(self.panel.allow_end_process_check.isChecked())
+        self.assertFalse(self.panel.allow_toggle_startup_check.isChecked())
+        self.assertFalse(self.panel.allow_network_repair_check.isChecked())
+        self.assertTrue(self.panel.allow_rebuild_index_check.isChecked())
+        self.assertTrue(self.panel.allow_read_ui_tree_check.isChecked())
+        self.assertTrue(self.panel.allow_diagnose_uia_check.isChecked())
+        self.assertTrue(self.panel.allow_ui_read_control_check.isChecked())
+        self.assertFalse(self.panel.allow_ui_fill_check.isChecked())
+        self.assertTrue(self.panel.allow_delegate_cli_check.isChecked())
+        self.assertFalse(self.panel.allow_delegate_gui_check.isChecked())
         self.assertFalse(self.panel.daily_reminder_check.isChecked())
         self.assertEqual(self.panel.daily_time_edit.time().toString("HH:mm"), "09:00")
 
-        for key, check in self.panel.app_checks.items():
-            check.setChecked(key == "notepad")
-        self.panel.web_domains_edit.setText(" Example.com, *.docs.example.com ")
-        self.panel.allow_open_file_check.setChecked(False)
-        self.panel.allow_file_write_check.setChecked(False)
         self.panel.allow_temp_cleanup_check.setChecked(False)
-        self.panel.allow_browser_check.setChecked(True)  # 验证仍可显式开启并持久化
-        self.panel.allow_clipboard_check.setChecked(False)
-        self.panel.allow_start_menu_apps_check.setChecked(False)
-        self.panel.allow_window_control_check.setChecked(False)
-        self.panel.allow_media_control_check.setChecked(False)
+        self.panel.allow_end_process_check.setChecked(True)
+        self.panel.allow_network_repair_check.setChecked(True)
+        self.panel.allow_ui_fill_check.setChecked(True)
+        self.panel.allow_delegate_gui_check.setChecked(True)
         self.panel.daily_reminder_check.setChecked(True)
         self.panel.daily_time_edit.setTime(QTime(8, 30))
         self.panel.daily_message_edit.setText("查看今日计划")
@@ -209,43 +205,28 @@ class SettingsPanelTests(unittest.TestCase):
 
         with open(cfg.CONFIG_PATH, "r", encoding="utf-8") as f:
             saved = json.load(f)
-        self.assertEqual(saved["permissions"]["apps"], ["notepad"])
-        self.assertEqual(
-            saved["permissions"]["web_domains"],
-            ["example.com", "docs.example.com"],
-        )
-        self.assertFalse(saved["permissions"]["allow_open_file"])
-        self.assertFalse(saved["permissions"]["allow_file_write"])
         self.assertFalse(saved["permissions"]["allow_temp_cleanup"])
-        self.assertTrue(saved["permissions"]["allow_browser"])
-        self.assertFalse(saved["permissions"]["allow_clipboard"])
-        self.assertFalse(saved["permissions"]["allow_start_menu_apps"])
-        self.assertFalse(saved["permissions"]["allow_window_control"])
-        self.assertFalse(saved["permissions"]["allow_media_control"])
+        self.assertTrue(saved["permissions"]["allow_end_process"])
+        self.assertTrue(saved["permissions"]["allow_network_repair"])
+        self.assertTrue(saved["permissions"]["allow_ui_fill"])
+        self.assertTrue(saved["permissions"]["allow_delegate_gui"])
+        # 已收回能力的旧配置仍保留，设置页不提供改写入口。
+        self.assertTrue(saved["permissions"]["allow_open_file"])
+        self.assertTrue(saved["permissions"]["allow_file_write"])
+        self.assertFalse(saved["permissions"]["allow_browser"])
         self.assertTrue(saved["reminders"]["daily_enabled"])
         self.assertEqual(saved["reminders"]["daily_time"], "08:30")
         self.assertEqual(saved["reminders"]["daily_message"], "查看今日计划")
-        # SettingsPanel applies the freshly loaded config to the chat panel.
-        self.assertEqual(self.chat.config["permissions"]["apps"], ["notepad"])
+        self.assertEqual(self.chat.config["permissions"], saved["permissions"])
         permission_events = [
             event for event in self.chat.audit_events
             if event[0] == "permission_change"
         ]
         self.assertEqual(len(permission_events), 1)
-        self.assertIn("应用移除", permission_events[0][1])
-        self.assertIn("允许打开本地文件：关", permission_events[0][1])
-        self.assertIn("允许操作独立 Edge 浏览器：开", permission_events[0][1])
-        self.assertIn("允许读写剪贴板：关", permission_events[0][1])
-        self.assertIn("允许列出并启动开始菜单应用：关", permission_events[0][1])
-        self.assertIn("允许控制窗口：关", permission_events[0][1])
-        self.assertIn("允许控制媒体播放：关", permission_events[0][1])
-
-    def test_invalid_web_domain_prevents_save(self):
-        self.panel.web_domains_edit.setText("https://example.com/path")
-        with patch("app.settings_panel.QMessageBox.warning") as warning:
-            self.panel._save()
-        warning.assert_called_once()
-        self.assertFalse(os.path.exists(cfg.CONFIG_PATH))
+        self.assertIn("允许清理临时文件：关", permission_events[0][1])
+        self.assertIn("允许结束占用进程：开", permission_events[0][1])
+        self.assertIn("允许修复网络：开", permission_events[0][1])
+        self.assertIn("允许填写软件输入框：开", permission_events[0][1])
 
     def test_parse_web_domains_rejects_urls_and_paths(self):
         self.assertEqual(

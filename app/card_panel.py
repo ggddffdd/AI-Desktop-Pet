@@ -147,7 +147,7 @@ class CardPanel(QWidget):
         title_box = QVBoxLayout()
         title = QLabel("电脑管家")
         title.setStyleSheet("font-size:16px; font-weight:500; color:#26215C;")
-        sub = QLabel("熟悉你的电脑配置，卡顿、耗电、崩溃我来定位原因帮你修")
+        sub = QLabel("只读感知与系统维护；亲自干活交给点名的 Agent")
         sub.setStyleSheet("font-size:11px; color:#5F5E5A;")
         title_box.addWidget(title)
         title_box.addWidget(sub)
@@ -182,7 +182,7 @@ class CardPanel(QWidget):
         lay.addLayout(grid, 1)
 
         # 底部提示
-        tip = QLabel("点卡片直接说需求 · 黄色卡片会先说明影响、等你确认才动手")
+        tip = QLabel("点卡片只预填需求，仍需你发送 · 黄色维护动作先说明影响、等确认")
         tip.setStyleSheet("font-size:10px; color:#888780;")
         lay.addWidget(tip)
 

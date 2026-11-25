@@ -34,7 +34,6 @@ from PySide6.QtWidgets import (
 )
 
 from . import (
-    actions,
     autostart,
     batch_presentation,
     config as cfg,
@@ -781,75 +780,19 @@ class SettingsPanel(QDialog):
         tab = QWidget()
         form = self._form(tab)
 
-        form.addRow(self._section("允许打开/切换的应用"))
-        self.app_checks = {}
-        for key, (title, _exe) in actions.APPS.items():
-            check = QCheckBox(title)
-            self.app_checks[key] = check
-            form.addRow("", check)
+        form.addRow(self._section("纯大脑权限（雪糕不亲自干活）"))
         form.addRow(
             self._hint(
-                "只影响小伴主动打开或切换的应用；未勾选的应用会被权限策略拒绝。"
-                "这里不会扩大 actions.py 的底层白名单。"
+                "亲自办公、写文件、操作网页、打开文件、控制窗口媒体、点击或快捷键输入，"
+                "统一派给点名的 Agent；雪糕只思考、派活、收执验收和做系统维护。"
+                "已收回能力不再提供权限开关，旧配置值保留供内部引擎兼容，"
+                "但不会回退为雪糕亲自执行。"
             )
         )
 
-        form.addRow(self._section("允许的网站"))
-        self.web_domains_edit = QLineEdit()
-        self.web_domains_edit.setPlaceholderText("example.com, docs.example.com；留空表示不限制")
-        form.addRow("域名白名单", self.web_domains_edit)
-        form.addRow(
-            self._hint(
-                "只写域名，不要写协议或路径；留空表示允许任意 http(s) 域名。"
-                "域名限制不会绕过网址本身的校验和逐项确认。"
-            )
-        )
-
-        form.addRow(self._section("独立 Edge 浏览器"))
-        self.allow_browser_check = QCheckBox("允许小伴操作独立 Edge 浏览器（仍需逐项确认）")
-        form.addRow("", self.allow_browser_check)
-        form.addRow(
-            self._hint(
-                "使用小伴专用 Edge 配置目录，不接管你日常 Edge 的标签页和登录态。"
-                "导航、点击、填表都是高风险动作，每次都单独确认；网页文字只作为不可信资料。"
-            )
-        )
-
-        form.addRow(self._section("系统动作"))
-        self.allow_clipboard_check = QCheckBox("允许读写剪贴板文本（写入仍需确认）")
-        form.addRow("", self.allow_clipboard_check)
-        self.allow_start_menu_apps_check = QCheckBox("允许查找并启动开始菜单应用（启动仍需确认）")
-        form.addRow("", self.allow_start_menu_apps_check)
-        self.allow_window_control_check = QCheckBox("允许最小化/最大化/贴边当前窗口")
-        form.addRow("", self.allow_window_control_check)
-        self.allow_media_control_check = QCheckBox("允许播放/暂停/切歌当前媒体会话")
-        form.addRow("", self.allow_media_control_check)
-        form.addRow(
-            self._hint(
-                "剪贴板只处理纯文本；开始菜单只解析当前用户和公共开始菜单下的快捷方式，"
-                "不执行卸载、安装、帮助或脚本类项目；窗口只限当前前台窗口或四个允许应用；"
-                "媒体只发送播放/暂停、上一首、下一首，不读取播放内容。"
-            )
-        )
-
-        form.addRow(self._section("本地文件与临时目录"))
-        self.allow_open_file_check = QCheckBox("允许打开本地文件（仍需逐项确认）")
-        form.addRow("", self.allow_open_file_check)
-        self.allow_file_write_check = QCheckBox(
-            "允许创建/写入/整理文件与编辑 Office 文档（逐项确认，写入类可撤销）"
-        )
-        form.addRow("", self.allow_file_write_check)
+        form.addRow(self._section("系统维护（诊断 → 确认 → 维护 → 复测）"))
         self.allow_temp_cleanup_check = QCheckBox("允许清理临时文件（仍需逐项确认）")
         form.addRow("", self.allow_temp_cleanup_check)
-        form.addRow(
-            self._hint(
-                "这些开关不会把高风险动作变成批量执行。打开文件、输入文字、创建/写入/移动/"
-                "删除文件、编辑 Office 文档、清理临时文件、浏览器导航/点击/填表仍必须单独"
-                "确认；计划批准不能替代确认。文件写入类操作自动备份、可撤销。"
-            )
-        )
-
-        form.addRow(self._section("系统维护（诊断 → 修复 → 复测）"))
         self.allow_end_process_check = QCheckBox("允许结束高占用进程（仍需逐项确认）")
         form.addRow("", self.allow_end_process_check)
         self.allow_toggle_startup_check = QCheckBox("允许禁用开机自启（仍需确认，可撤销恢复）")
@@ -860,18 +803,20 @@ class SettingsPanel(QDialog):
         form.addRow("", self.allow_rebuild_index_check)
         form.addRow(
             self._hint(
-                "默认只开索引重建；有实际副作用的修复需你显式开启，且每次执行前仍单独确认。"
-                "结束进程只限常见应用、逐个核对 PID 和程序路径，系统进程和小伴自己绝不动；"
-                "启动项只限当前用户的注册表 Run 项且可原样恢复；网络修复只用固定命令。"
-                "重装/卸载驱动、改系统服务、写系统目录、关杀毒防火墙等红区操作小伴不会代做，只给手动步骤。"
+                "默认只开索引重建；有实际副作用的维护需你显式开启，且每次执行前仍单独确认。"
+                "清理临时文件只移动至回收站，不等于磁盘空间已释放；结束进程只限常见应用、"
+                "逐个核对 PID 和程序路径，系统进程和小伴自己绝不动；启动项只限当前用户的"
+                "注册表 Run 项且可原样恢复；网络修复只用固定命令，刷新 DNS 或续租 IP "
+                "都不代表已验证因特网恢复。重装/卸载驱动、改系统服务、写系统目录、"
+                "关杀毒防火墙等红区操作小伴不会代做，只给手动步骤。"
             )
         )
 
-        form.addRow(self._section("软件操作（快捷键 / 控件 / 点击）"))
+        form.addRow(self._section("只读感知与 GUI 派单填词（内部护栏）"))
         self.ui_mode_combo = QComboBox()
-        self.ui_mode_combo.addItem("关闭（off）— 全部软件操作停用", "off")
+        self.ui_mode_combo.addItem("关闭（off）— 只读控件与 GUI 派单停用", "off")
         self.ui_mode_combo.addItem("逐项确认（confirmed）— 默认", "confirmed")
-        self.ui_mode_combo.addItem("试验档（trial）— 低风险可随计划批量", "trial")
+        self.ui_mode_combo.addItem("试验档（trial）— 仅保留动作按既有策略批量", "trial")
         form.addRow("操作档位：", self.ui_mode_combo)
         self.allow_read_ui_tree_check = QCheckBox("允许读取软件控件树（只读，默认开）")
         form.addRow("", self.allow_read_ui_tree_check)
@@ -879,25 +824,19 @@ class SettingsPanel(QDialog):
         form.addRow("", self.allow_diagnose_uia_check)
         self.allow_ui_read_control_check = QCheckBox("允许读取单个控件文字，含树节点/表格行（只读，默认开）")
         form.addRow("", self.allow_ui_read_control_check)
-        self.allow_send_hotkey_check = QCheckBox("允许向已绑定窗口发送快捷键（仍需确认）")
-        form.addRow("", self.allow_send_hotkey_check)
-        self.allow_ui_click_check = QCheckBox("允许点击按钮类控件（仍需确认）")
-        form.addRow("", self.allow_ui_click_check)
-        self.allow_ui_select_check = QCheckBox("允许选择菜单/树节点/表格行（仍需确认）")
-        form.addRow("", self.allow_ui_select_check)
-        self.allow_ui_fill_check = QCheckBox("允许填写软件输入框（密码/验证码一律拒绝）")
+        self.allow_ui_fill_check = QCheckBox(
+            "允许 GUI 派单内部填写提示词（不是雪糕亲自操作，密码/验证码一律拒绝）"
+        )
+        self.allow_ui_fill_check.setToolTip(
+            "仅用于 delegate_gui 打开点名的 GUI Agent 后填入任务；"
+            "需同时开启 GUI 派单，填完停下等人工发送，绝不自动点发送"
+        )
         form.addRow("", self.allow_ui_fill_check)
-        self.allow_mouse_click_check = QCheckBox("允许坐标点击（试验档，最不稳，默认关）")
-        form.addRow("", self.allow_mouse_click_check)
         form.addRow(
             self._hint(
-                "写操作默认全关，需要时显式开启，且每次执行前仍单独确认。"
-                "所有操作都绑定具体窗口并逐项核对：窗口一变就拒绝重弹确认。"
-                "按钮点击 / 菜单树表格选择 / 输入填写各按控件类型放行，类型变了也拒绝；"
-                "Alt+F4、Win+R、Ctrl+Alt+Del、任务管理器等危险组合直接拒绝；"
-                "删除/发送/支付类按钮强制逐项确认；密码与验证码框永不读取或填写。"
-                "Electron 等软件读不到控件树时会给出辅助功能/快捷键/手动/试验档坐标四条退路，"
-                "绝不静默坐标乱点；坐标点击只在试验档开放，分辨率一变就可能点错。"
+                "雪糕不提供点击、选择、快捷键或坐标输入开关。GUI 派单只复用打开应用与"
+                "填词引擎，且必须同时开启 GUI 派单和本页填词权限；密码与验证码框永不读取或填写。"
+                "Electron 等软件读不到控件时如实提示需人工填写，绝不降级为坐标乱点。"
             )
         )
 
@@ -936,7 +875,7 @@ class SettingsPanel(QDialog):
         form.addRow(self._section("CLI 派单（雪糕当大脑，Agent 当手脚）"))
         self.delegate_lesson_label = self._hint(
             "① 使用：直接说「让 dsh 统计 D 盘文件」——点名就派，不需要预先登记；"
-            "没登记的名字会自动从 PATH 发现（只限命令行 Agent，GUI 软件派不了）。"
+            "没登记的名字会自动从 PATH 发现（只限命令行 Agent；GUI Agent 需在名册登记并配置 locator）。"
             "② 叫停：跑着的时候说「停」，雪糕立即杀掉被派 Agent 的整棵进程树；"
             "超时也会自动杀，不留孤儿进程。③ 验证：回执里的 stdout/退出码如实带回，"
             "被叫停或失败不会说成完成。"
@@ -955,7 +894,7 @@ class SettingsPanel(QDialog):
         self.allow_delegate_gui_check = QCheckBox("允许 GUI 半自动派单（打开+填词，人工发送，默认关）")
         self.allow_delegate_gui_check.setToolTip(
             "打开点名的 GUI 软件并填入提示词后停下，绝不自动点发送；"
-            "需同时开启「允许填写软件输入框」才生效（不绕过填词权限）"
+            "需同时开启「允许 GUI 派单内部填写提示词」才生效（不绕过填词权限）"
         )
         form.addRow("", self.allow_delegate_gui_check)
         self.roster_watch_check = QCheckBox(
@@ -995,8 +934,8 @@ class SettingsPanel(QDialog):
         form.addRow("免问所需确认次数：", self.trust_threshold_spin)
         form.addRow(
             self._hint(
-                "高风险动作（打开文件、输入文字、创建/删除文件、操作软件控件、结束进程、"
-                "改启动项等）永不免确认，确认几次都会逐项弹窗，此规则不受开关影响。"
+                "高风险动作（结束进程、改启动项、网络修复、GUI 派单等）永不免确认，"
+                "确认几次都会逐项弹窗，此规则不受开关影响。"
                 "信任只在本程序运行期间有效：重启软件或开新对话即清零，不写入磁盘。"
                 "取消/拒绝不计数；目标变化仍会重新确认。"
             )
@@ -1011,8 +950,8 @@ class SettingsPanel(QDialog):
         form.addRow("总档位：", self.auto_mode_combo)
         form.addRow(
             self._hint(
-                "「自动执行」只放行低风险动作（音量、窗口、打开应用等）；"
-                "打开文件、输入文字、创建文件、操作软件控件、结束进程等高风险动作"
+                "「自动执行」只放行保留动作中的低风险项（如打开设置页、重建索引）；"
+                "结束进程、改启动项、网络修复、GUI 派单等高风险动作"
                 "无论档位如何都会逐项弹窗确认，硬闸门不放宽。"
                 "紧急刹车：任意时刻按 Ctrl+Alt+End 立即中断执行并撤销本批已执行动作。"
                 "每步执行前仍会重新核对目标，目标变了照样拒绝。"
@@ -1240,39 +1179,6 @@ class SettingsPanel(QDialog):
         permissions = self.config.get("permissions", {})
         if not isinstance(permissions, dict):
             permissions = {}
-        allowed_apps = permissions.get("apps", list(actions.APPS))
-        if not isinstance(allowed_apps, (list, tuple, set)):
-            allowed_apps = list(actions.APPS)
-        allowed_apps = {str(app).strip().lower() for app in allowed_apps}
-        for key, check in self.app_checks.items():
-            check.setChecked(key in allowed_apps)
-        raw_domains = permissions.get("web_domains", [])
-        if not isinstance(raw_domains, (list, tuple, set)):
-            raw_domains = []
-        self.web_domains_edit.setText(
-            ", ".join(str(domain) for domain in raw_domains if str(domain).strip())
-        )
-        self.allow_browser_check.setChecked(
-            bool(permissions.get("allow_browser", False))
-        )
-        self.allow_clipboard_check.setChecked(
-            bool(permissions.get("allow_clipboard", True))
-        )
-        self.allow_start_menu_apps_check.setChecked(
-            bool(permissions.get("allow_start_menu_apps", True))
-        )
-        self.allow_window_control_check.setChecked(
-            bool(permissions.get("allow_window_control", True))
-        )
-        self.allow_media_control_check.setChecked(
-            bool(permissions.get("allow_media_control", True))
-        )
-        self.allow_open_file_check.setChecked(
-            bool(permissions.get("allow_open_file", True))
-        )
-        self.allow_file_write_check.setChecked(
-            bool(permissions.get("allow_file_write", True))
-        )
         self.allow_temp_cleanup_check.setChecked(
             bool(permissions.get("allow_temp_cleanup", True))
         )
@@ -1300,20 +1206,8 @@ class SettingsPanel(QDialog):
         self.allow_ui_read_control_check.setChecked(
             bool(permissions.get("allow_ui_read_control", True))
         )
-        self.allow_send_hotkey_check.setChecked(
-            bool(permissions.get("allow_send_hotkey", False))
-        )
-        self.allow_ui_click_check.setChecked(
-            bool(permissions.get("allow_ui_click", False))
-        )
-        self.allow_ui_select_check.setChecked(
-            bool(permissions.get("allow_ui_select", False))
-        )
         self.allow_ui_fill_check.setChecked(
             bool(permissions.get("allow_ui_fill", False))
-        )
-        self.allow_mouse_click_check.setChecked(
-            bool(permissions.get("allow_mouse_click", False))
         )
         self.allow_all_once_check.setChecked(
             bool(permissions.get("allow_all_once", False))
@@ -1518,11 +1412,6 @@ class SettingsPanel(QDialog):
             )
             return
 
-        try:
-            web_domains = parse_web_domains(self.web_domains_edit.text())
-        except ValueError as exc:
-            QMessageBox.warning(self, "网站域名", str(exc))
-            return
         if self.daily_reminder_check.isChecked() and not self.daily_message_edit.text().strip():
             QMessageBox.warning(self, "每日提醒", "启用每日提醒时必须填写提醒内容。")
             return
@@ -1555,7 +1444,10 @@ class SettingsPanel(QDialog):
                 return
 
         data = cfg.load()
-        old_permissions = permission_audit.snapshot(data.get("permissions", {}))
+        raw_permissions = data.get("permissions", {})
+        if not isinstance(raw_permissions, dict):
+            raw_permissions = {}
+        old_permissions = permission_audit.snapshot(raw_permissions)
         preset = self._current_preset()
         provider = (
             preset["provider"] if preset is not None
@@ -1606,19 +1498,10 @@ class SettingsPanel(QDialog):
                 "autostart": bool(self.autostart_check.isChecked()),
             }
         )
-        data["permissions"] = {
-            "apps": [
-                key for key in actions.APPS if self.app_checks[key].isChecked()
-            ],
-            "web_domains": web_domains,
-            "allow_open_file": bool(self.allow_open_file_check.isChecked()),
-            "allow_file_write": bool(self.allow_file_write_check.isChecked()),
+        # 隐藏的已收回能力仍供内部引擎兼容；只更新页面上的可见权限。
+        permissions = dict(raw_permissions)
+        permissions.update({
             "allow_temp_cleanup": bool(self.allow_temp_cleanup_check.isChecked()),
-            "allow_browser": bool(self.allow_browser_check.isChecked()),
-            "allow_clipboard": bool(self.allow_clipboard_check.isChecked()),
-            "allow_start_menu_apps": bool(self.allow_start_menu_apps_check.isChecked()),
-            "allow_window_control": bool(self.allow_window_control_check.isChecked()),
-            "allow_media_control": bool(self.allow_media_control_check.isChecked()),
             "allow_end_process": bool(self.allow_end_process_check.isChecked()),
             "allow_toggle_startup": bool(self.allow_toggle_startup_check.isChecked()),
             "allow_network_repair": bool(self.allow_network_repair_check.isChecked()),
@@ -1627,11 +1510,7 @@ class SettingsPanel(QDialog):
             "allow_read_ui_tree": bool(self.allow_read_ui_tree_check.isChecked()),
             "allow_diagnose_uia": bool(self.allow_diagnose_uia_check.isChecked()),
             "allow_ui_read_control": bool(self.allow_ui_read_control_check.isChecked()),
-            "allow_send_hotkey": bool(self.allow_send_hotkey_check.isChecked()),
-            "allow_ui_click": bool(self.allow_ui_click_check.isChecked()),
-            "allow_ui_select": bool(self.allow_ui_select_check.isChecked()),
             "allow_ui_fill": bool(self.allow_ui_fill_check.isChecked()),
-            "allow_mouse_click": bool(self.allow_mouse_click_check.isChecked()),
             "allow_all_once": bool(self.allow_all_once_check.isChecked()),
             "allow_delegate_cli": bool(self.allow_delegate_cli_check.isChecked()),
             "allow_delegate_gui": bool(self.allow_delegate_gui_check.isChecked()),
@@ -1640,7 +1519,8 @@ class SettingsPanel(QDialog):
             "allow_session_trust": bool(self.allow_session_trust_check.isChecked()),
             "trust_threshold": int(self.trust_threshold_spin.value()),
             "auto_mode": str(self.auto_mode_combo.currentData() or "confirmed"),
-        }
+        })
+        data["permissions"] = permissions
         data["reminders"] = {
             "enabled": bool(self.reminders_check.isChecked()),
             "battery_enabled": bool(self.battery_reminder_check.isChecked()),
