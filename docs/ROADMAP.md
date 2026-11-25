@@ -92,7 +92,8 @@ Grok Bot / 小臭玩AI / dsh / claude / codex / Kimi / 千问 / 智谱 / ima / N
 | v0.18.0 | L3 坐标几何护栏 | 屏幕几何基线 + 坐标红区 + 稳定性实测；决策维持试验档 |
 | v0.19.0 | all_once 教学与 T3 批量可视化 | 设置页三段教学 + 任务面板执行方式列/配色/逐步明细 |
 | v0.20.0 | 后台任务队列 | 独立调度器 + SQLite 持久化 + 定时任务管理页；到点只提醒，续跑需显式开启 |
-| v0.23.2 | G1 优先派单通用化 | 未点名一般任务也优先派单（先问派给谁，绝不自己挑 Agent），自用工具降兜底，只读感知仍直接做（当前版本） |
+| v0.23.3 | G2 嘴炮硬兜底 | 零工具调用却承诺/谎称已发起 → 催办一次，再空转硬改如实「我没有发起任何操作」，不强制 tool_choice（当前版本） |
+| v0.23.2 | G1 优先派单通用化 | 未点名一般任务也优先派单（先问派给谁，绝不自己挑 Agent），自用工具降兜底，只读感知仍直接做 |
 | v0.23.1 | 护栏与承诺一致（P2） | 预算闸全覆盖 + 模型轮数接线 + all_once 透传 + 信任按目标记账 + 叫停免确认 + 自动发现护栏 + 动作协作取消 |
 | v0.23.0 | 派单闭环如实性 | 回执带回真 stdout/状态 + 中文乱码兜底 + 超时/叫停/失败标志不冒充 + worker 竞态 |
 | v0.22.1 | 防嘴炮铁律 | 「已发起请求」必须真调了工具；open_website 与 browser_navigate 分工 |
@@ -331,7 +332,7 @@ cd D:\AI-Desktop-Pet
 & "C:\Users\xyb\AppData\Local\Programs\Python\Python312\python.exe" -m unittest discover -s tests -v
 ```
 
-当前：962 项单元测试 + 8 套端到端/真入口冒烟（tools/e2e_smoke_v012.py 含 Runtime 断言；
+当前：971 项单元测试 + 8 套端到端/真入口冒烟（tools/e2e_smoke_v012.py 含 Runtime 断言；
 tools/e2e_smoke_v015.py 含全双工播报→打断→插话；tools/eval_gap_check.py 含五项评测缺口真入口；
 tools/e2e_uia_tiers.py 含 L2 逐类真机实测 7/7；tools/e2e_l3_coord.py 含 L3 几何护栏真机实测 10/10；
 tools/e2e_all_once_ui.py 含 all_once/T3/快照漂移真链路 4/4；

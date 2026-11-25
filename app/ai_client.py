@@ -507,6 +507,67 @@ def _content_text(value):
     return ""
 
 
+# ---- G2 嘴炮硬兜底（v0.23.3）-------------------------------------------
+# 病灶：模型本轮一个工具都没调，却嘴上说「我来检查…」「已为你发起请求，请在
+# 确认框确认」。嘴炮铁律（v0.22.1）只是提示词软约束，模型照样能空转。这里给
+# 一个代码级判据：仅在「本轮零工具调用」的收尾分支用它识别空转口吻，先催办
+# 一次（要么真调工具、要么明说没发起），再一轮仍空转就把收尾文本强制改为如实
+# 「我没有发起任何操作」，绝不把嘴炮当完成。不强制 tool_choice（避免逼模型对
+# 普通提问乱调副作用工具）；硬在「拦住谎报」，安全闸门一条都不放宽。
+#
+# 判据三条同时满足才算空转（参考 agent-only-talk-doctor 技能，双向回归防误伤）：
+#   ① 短文本（真成果通常更长，>400 字直接放行）；
+#   ② 已给实质成果（代码块/链接/路径/「已保存/已完成」等）→ 不算空转；
+#   ③ 承诺∧动作，或谎称「已发起请求/请在确认框确认」（没调工具就不存在待确认请求）。
+# 承诺词只用第一人称短语或「继续/开始+检视动词」，忌裸「下一步/接下来」——
+# 正常周报里的「下一步建议加强巡视」会被误判（技能实测踩过的坑）。
+_HOLLOW_RESULT_MARKERS = (
+    "```", "http://", "https://", "~/", ":\\",
+    "已保存", "已生成", "已写入", "已落盘", "已完成", "已打开", "已创建",
+    "已删除", "已复制", "已移动", "已发送", "已执行", "结果如下", "如下所示",
+    "产物路径", "备份路径",
+)
+_HOLLOW_PROMISE_WORDS = (
+    "我来", "我先", "我这就", "我马上", "我现在就", "现在开始", "下一步我",
+    "接下来我", "先检查", "去搜索", "去查", "去写", "去执行", "逐步", "逐一",
+    "继续自检", "继续检查", "继续排查", "继续诊断", "继续查看", "继续扫描",
+    "开始自检", "开始检查", "开始排查", "让我来", "我这就去",
+)
+_HOLLOW_ACTION_WORDS = (
+    "检查", "排查", "搜索", "查", "写", "执行", "打开", "创建", "派", "调用",
+    "扫描", "统计", "自检", "诊断", "整理", "清理", "读取", "运行", "启动",
+    "查看", "核对", "处理", "发起",
+)
+# 谎称已发起请求（v0.22.1 那轮真实嘴炮：没调工具却说「请在确认框确认」）。
+_HOLLOW_CLAIM_WORDS = (
+    "已发起", "已请求", "已为你发起", "发起了请求", "已提出请求",
+    "请在确认框", "确认框中确认", "确认框确认", "请在弹出的确认框",
+    "等待你在确认框", "请在确认弹窗", "确认弹窗中确认",
+)
+_HOLLOW_FALLBACK_TEXT = (
+    "我没有发起任何操作——上一轮只是口头承诺，并没有真正调用工具，"
+    "不存在任何待确认的请求。请告诉我你要我具体做什么，"
+    "或点名派给哪个已启用的 Agent，我再真实发起。"
+)
+
+
+def _looks_like_hollow_promise(text):
+    """识别「零工具调用却承诺/谎称已发起」的空转口吻（纯函数，供收尾分支用）。
+
+    只在模型本轮没有任何 tool_calls 时调用；正常长回答/带成果交付一律放行。
+    """
+    t = (text or "").strip()
+    if not t or len(t) > 400:
+        return False
+    low = t.lower()
+    if any(m in low for m in _HOLLOW_RESULT_MARKERS):
+        return False
+    if any(c in t for c in _HOLLOW_CLAIM_WORDS):
+        return True
+    return (any(p in t for p in _HOLLOW_PROMISE_WORDS)
+            and any(a in t for a in _HOLLOW_ACTION_WORDS))
+
+
 class RequestCancelled(Exception):
     """Raised when the user cancels an in-flight streaming request."""
 
@@ -852,6 +913,8 @@ class ChatWorker(QThread):
         self._plan_nudge_used = False
         # v0.14.0：阶段 2 观察闭环每轮只跑一次，防"再观察→宣告完成"死循环。
         self._observation_resolve_used = False
+        # G2（v0.23.3）：嘴炮硬兜底每轮只催办一次，防"承诺→催办→再承诺"死循环。
+        self._hollow_nudge_used = False
         self._usage_total = usage_utils.empty_usage()
         self._api_calls = 0
         self._last_model = ""
@@ -1373,6 +1436,32 @@ class ChatWorker(QThread):
                             and _step < self.max_steps - 1):
                         if self._resolve_observations(messages, content):
                             continue
+                    # G2（v0.23.3）嘴炮硬兜底：本轮零工具调用却是承诺/谎称已发起
+                    # 的空转口吻 → 先催办一次（要么真调工具、要么明说没发起）；
+                    # 再一轮仍空转 → 收尾文本强制改为如实「我没有发起任何操作」，
+                    # 绝不把嘴炮当完成。不强制 tool_choice，安全闸门一条不放宽。
+                    hollow_blocked = False
+                    if _looks_like_hollow_promise(content):
+                        if not self._hollow_nudge_used and _step < self.max_steps - 1:
+                            self._hollow_nudge_used = True
+                            messages.append({
+                                "role": "assistant",
+                                "content": content or None,
+                            })
+                            messages.append({
+                                "role": "user",
+                                "content": (
+                                    "[系统] 你这一轮没有调用任何工具，却说了承诺去做"
+                                    "或「已发起请求/请在确认框确认」的话。没调工具就不存在"
+                                    "任何待确认的请求。请立即补调对应工具真实发起操作；"
+                                    "如果你确实没有发起任何操作，请明确如实说明"
+                                    "「我没有发起任何操作」，不要再口头承诺。"
+                                ),
+                            })
+                            continue
+                        # 已催办过仍空转：硬拦嘴炮，如实收尾（任务不报 completed）。
+                        hollow_blocked = True
+                        content = _HOLLOW_FALLBACK_TEXT
                     self._emit_usage()
                     # 收尾时把"已批准但没执行的计划步骤数"留给上层判定任务状态。
                     self.last_remaining_plan_steps = len(self._approved_plan_steps)
@@ -1386,7 +1475,8 @@ class ChatWorker(QThread):
                     if self.agent_runtime is not None:
                         self.agent_runtime.finish(
                             "incomplete" if self.last_remaining_plan_steps
-                            or self.last_workflow_has_failure else "completed",
+                            or self.last_workflow_has_failure or hollow_blocked
+                            else "completed",
                             f"剩余步骤 {self.last_remaining_plan_steps}，"
                             f"失败={self.last_workflow_has_failure}",
                         )
