@@ -136,6 +136,7 @@ def normalize_action_result(
     plan_step: Optional[int] = None,
     started_at: float = 0.0,
     finished_at: Optional[float] = None,
+    execution_status: str = "executed",
 ) -> ActionResult:
     """把三类历史结果无损归一化为 ActionResult。
 
@@ -144,6 +145,11 @@ def normalize_action_result(
     - False → failed（验证失败，执行状态仍 executed——副作用可能已发生，禁止重放）
     - None  → unverifiable（没有验证能力，明确区别于"成功"）
     不传（默认 None）时同样视为 unverifiable，不再把"不知道"当 completed。
+
+    ``execution_status``（P3-12）：是否**真的执行了**动作，默认 "executed"。
+    执行前即失败（用户拒绝、执行边界 PermissionDenied、叫停拦下）的动作应传
+    "failed"——它根本没产生副作用，recover() 据此走 pending（可重新执行）而非
+    reobserve。已执行但验证失败仍保持 "executed"（副作用可能已发生，禁止重放）。
 
     ``fill_verified``（ui_actions 读回结论）在 observation 里单独保留：
     False 时 verification 降级为 failed——读回不一致就是验证失败，不能再算通过。
@@ -209,7 +215,7 @@ def normalize_action_result(
     return ActionResult(
         name=name,
         text=text,
-        execution_status="executed",
+        execution_status=execution_status,
         verification=status,
         verification_note=str(verification_note or ""),
         observation=observation,

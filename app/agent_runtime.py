@@ -352,6 +352,11 @@ class AgentRuntime:
                     action = "skip"
                 elif observed == "not_met":
                     action = "replan"
+                elif result is not None and result.execution_status == "failed":
+                    # P3-12：执行前即失败（用户拒绝/边界拒绝/叫停，未产生副作用）
+                    # → pending，可重新执行；绝不把已执行副作用（executed）标
+                    # pending 造成重放。
+                    action = "pending"
                 elif result is not None or source in claimed_events:
                     action = "reobserve"  # 认领过/执行过但结论不确定：禁止盲目重放
                 else:

@@ -1,5 +1,37 @@
 # 更新日志
 
+## v0.23.4 — 2026-11-25 — P3 鲁棒性/一致性/文档（审计第 5 组，5 处）
+
+承 G2 嘴炮硬兜底，本轮清理审计 P3 组（鲁棒性/一致性/文档），让执行态如实、
+流式解析稳健、派单默认值与名册字段一致，并核实清理静态杂项命中。
+
+- **P3-12 执行态如实（`app/action_result.py` / `app/ai_client.py` / `app/agent_runtime.py`）**：
+  `normalize_action_result` 此前恒 `execution_status="executed"`，执行前即失败
+  （用户拒绝/边界 PermissionDenied/叫停）的动作也被记「已执行」，`recover()` 误走
+  reobserve。新增 `execution_status` 入参（默认 executed，非法值抛错）；ai_client
+  收尾记账按 `approved` 传入——用户拒绝（根本没执行）→ failed；已批准但执行/验证
+  失败仍 executed（副作用可能已发生，禁止重放）。`recover()` 消费执行态：failed →
+  pending（可重新执行），executed+验证失败仍 reobserve，verified 仍 skip。
+- **P3-13 流式 tool_calls 鲁棒性（`app/ai_client.py` `_consume_sse`）**：非标准网关
+  续片缺 index 时此前每片新开槽位（arguments 拆散、id 空）→ 改为归入最后槽位；
+  收尾校验 finish_reason，截断（length，或无 finish_reason 又没 [DONE]）时丢弃
+  半成品 call（名字空/参数非合法 JSON）。标准 OpenAI 流行为完全不变。
+- **P3-14 派单默认值一致（`app/config.py` / `app/capabilities.py`）**：注释「默认关闭」
+  与值 True、dataclass 默认 False 与 policy_from_config get True 三处漂移 → 统一为
+  「默认开（v0.21.1，点名就派）」，dataclass 默认改 True 与 get 一致（双闸门不变）。
+- **P3-15 名册通道字段 + forbidden 变活（`app/agent_registry.py` / `app/delegate_cli.py`）**：
+  名册补 `channel`（默认 cli）/`capabilities` 字段（ROADMAP 第 8 项要求）；forbidden
+  此前只存不读（死字段）→ plan 阶段注入确认文案（警示），让用户放行前看到禁区。
+  不做关键词自动拒绝（自由文本易误伤，且违背「点名就派」），最终放行由用户确认。
+- **P3-17 静态杂项核实清理**：`screen_ocr.py` 无占位符 f-string 去 f 前缀；
+  `environment.py`/`main.py` 两处赋值未用（F841）清理；8 处未用导入（F401）逐个
+  grep 核实真未用且无注册副作用后删除（main.py 的 app.actions 经核实由 capabilities
+  独立导入、无注册副作用，冗余可删）。E402 启动期 sys.path 注入后导入属预期结构，保留。
+- 22 条新判据（`tests/test_p3_robustness.py`）；变异 M16–M21 改坏必红 + 字节级还原；
+  全量 **993/993**（skipped=3）；AST app 零增长（72/17）、root 18（P2-16 既有基线，
+  无新增）、UNDEFINED_NAME/DUP_DEF/SHELL_TRUE 0、f-string 混用 0；BOM 全部保持。
+- 待授权：战略 G3 回执账本与真验收 / G4+ 后续；审计分级清单 P0–P3 已全部交付。
+
 ## v0.23.3 — 2026-11-25 — G2 嘴炮硬兜底：零工具调用却承诺/谎称已发起，代码级拦住谎报
 
 战略级硬兜底（大哥拍板方向 A：硬拦嘴炮 + 催办补调）。嘴炮铁律（v0.22.1）只是

@@ -237,7 +237,6 @@ def active_window_text(limit=12000):
                 time.sleep(0.12)
         if window is None:
             raise RuntimeError("前台应用暂时拒绝 Windows UI Automation 读取，请保持目标窗口在前台后重试") from last_error
-        info = window.element_info
         title = (window.window_text() or "").strip()[:300]
         if not title:
             raise RuntimeError("当前活动窗口没有可读取的标题")

@@ -7,7 +7,7 @@
 
 数据来自 environment.card_snapshot()，一次采齐，不卡界面。
 """
-from PySide6.QtCore import Qt, QThread, Signal, QPoint
+from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QFrame, QPushButton
 )

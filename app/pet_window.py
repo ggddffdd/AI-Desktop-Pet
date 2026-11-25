@@ -7,7 +7,6 @@
 - 拖文件到身上 → 交给 AI 分析
 - Ctrl+Alt+Q 全局唤起对话
 """
-import os
 import ctypes
 from ctypes import wintypes
 
@@ -15,7 +14,7 @@ from PySide6.QtCore import Qt, QTimer, Signal, QSettings
 from PySide6.QtGui import QCursor, QPainter
 from PySide6.QtWidgets import QWidget, QMenu, QApplication
 
-from . import hotkey, environment
+from . import hotkey
 from .pet_sprite import draw, supports_animation
 from .pet_sprite import reload_artwork as _reload_artwork
 from . import skins

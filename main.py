@@ -66,7 +66,6 @@ from app.project_panel import ProjectPanel
 from app.fullscreen import FullscreenWatcher
 from app.single_instance import SingleInstance, build_payload
 from app import autostart
-from app import actions
 from app import capabilities
 from app.action_result import normalize_action_result
 from app import workflow
@@ -1109,7 +1108,6 @@ def main():
             # Keep a local copy so the batch branch cannot make ``label`` a
             # function-local variable for the non-batch paths below.
             action_label = label
-            action_id = 0
             plan_step = max(0, int(details.get("plan_step") or 0))
             # P2-9：会话信任按「动作名 + 目标键」记账，换目标不共享免确认。
             trust_value_key = capabilities.value_key(details.get("value"))

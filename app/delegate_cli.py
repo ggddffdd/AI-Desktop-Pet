@@ -251,12 +251,19 @@ class DelegateClient:
         work_dir = _check_work_dir(record.get("work_dir"))
         argv = build_argv(record, task)
         label = f"派单给 {record['name']}（{record['category']}）执行任务"
+        # P3-15：forbidden 此前只存不读（死字段）。这里把禁区注入确认文案，
+        # 让用户在放行前看到该 Agent 的禁区（警示）。不做关键词自动拒绝——
+        # 自由文本禁区匹配易误伤，且违背「点名就派」；最终放行由用户确认决定。
+        forbidden = str(record.get("forbidden", "") or "").strip()
+        if forbidden:
+            label += f"｜该 Agent 禁区：{forbidden}"
         return label, {
             "agent_id": record["id"],
             "agent_name": record["name"],
             "argv": argv,
             "work_dir": work_dir,
             "task": task,
+            "forbidden": forbidden,
         }
 
     def execute(self, value):

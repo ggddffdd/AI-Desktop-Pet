@@ -1,6 +1,6 @@
 """系统托盘：右键菜单常驻，桌宠隐藏后仍可从托盘找回。"""
-from PySide6.QtGui import QIcon, QPainter, QColor, QFont
-from PySide6.QtCore import QSize, Qt
+from PySide6.QtGui import QIcon, QPainter, QColor
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QSystemTrayIcon, QMenu
 
 

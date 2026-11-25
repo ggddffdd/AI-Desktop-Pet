@@ -16,7 +16,6 @@ from PySide6.QtGui import (
     QImageReader,
     QMovie,
     QPainter,
-    QPainterPath,
     QPen,
     QPixmap,
 )

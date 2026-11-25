@@ -83,6 +83,11 @@ def validate_agent(agent):
     enabled = bool(agent.get("enabled", True))
     category = str(agent.get("category", "") or "通用")[:40]
     forbidden = str(agent.get("forbidden", "") or "")[:300]
+    # P3-15：通道字段（ROADMAP 第 8 项要求名册必带通道）。本名册只收 CLI 型，
+    # 默认 "cli"；GUI 半自动派单是后置项，届时以 "gui" 区分。capabilities 为
+    # 自由文本能力描述（供大脑判断派给谁时参考，不做智能选人）。
+    channel = str(agent.get("channel", "") or "cli").strip().lower()[:20] or "cli"
+    capabilities = str(agent.get("capabilities", "") or "")[:300]
     return {
         "id": agent_id,
         "name": name,
@@ -91,6 +96,8 @@ def validate_agent(agent):
         "work_dir": work_dir,
         "category": category,
         "forbidden": forbidden,
+        "channel": channel,
+        "capabilities": capabilities,
         "enabled": enabled,
     }
 
@@ -164,6 +171,8 @@ def default_registry():
             "args_template": "--profile headless " + TASK_PLACEHOLDER,
             "category": "命令行 · 通用",
             "forbidden": "",
+            "channel": "cli",
+            "capabilities": "通用命令行任务（headless 派单）",
             "enabled": True,
         },
     ]

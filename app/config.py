@@ -114,8 +114,8 @@ DEFAULTS = {
         "allow_mouse_click": False,  # 坐标点击最不稳，默认关
         # 工作流编排（短板③）：一次批准整条流水线默认关（试验档）；执行前每步仍 revalidate。
         "allow_all_once": False,
-        # v0.21.0 CLI 派单：把任务送给外部 CLI Agent（dsh 等）。默认关闭，
-        # 需在设置页显式开启；未登记/停用的 Agent 一律拒绝。
+        # v0.21.1 CLI 派单：把任务送给外部 CLI Agent（dsh 等）。默认开（点名就派）；
+        # 全局 client 未注入时即使开关打开也拒绝（双闸门）；未登记/停用的 Agent 一律拒绝。
         "allow_delegate_cli": True,
         "workflow_max_side_effects": 6,
         "workflow_max_seconds": 300,

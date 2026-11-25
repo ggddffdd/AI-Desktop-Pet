@@ -54,7 +54,7 @@ def normalize_ocr_text(text):
     )
     text = re.sub(rf"[ \t]+(?=[{_CJK_PUNCT}])", "", text)
     text = re.sub(rf"(?<=[{_CJK_PUNCT}])[ \t]+(?=[{_CJK}])", "", text)
-    text = re.sub(rf"(?<=[（【《“‘])[ \t]+", "", text)
+    text = re.sub(r"(?<=[（【《“‘])[ \t]+", "", text)
     return text
 
 

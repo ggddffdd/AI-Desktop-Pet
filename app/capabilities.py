@@ -654,9 +654,9 @@ class PermissionPolicy:
     ui_mode: str = "confirmed"
     # 工作流编排：一次批准整条流水线（含高风险）默认关；执行前每步仍 revalidate。
     allow_all_once: bool = False
-    # v0.21.0 CLI 派单：把任务送给外部 CLI Agent。默认关闭，需显式开启；
-    # 全局 client 未注入时即使开关打开也拒绝（双闸门）。
-    allow_delegate_cli: bool = False
+    # v0.21.1 CLI 派单：把任务送给外部 CLI Agent。默认开（点名就派，与
+    # config/policy_from_config 一致）；全局 client 未注入时即使开关打开也拒绝（双闸门）。
+    allow_delegate_cli: bool = True
     # 自动执行总档位（L3 本体）：confirmed=逐项确认（默认）/ auto=非高危免问。
     # auto 永不绕过高危硬闸门：is_high_risk 的动作在 main.py 仍逐项弹窗。
     auto_mode: str = "confirmed"

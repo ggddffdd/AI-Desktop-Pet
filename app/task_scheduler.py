@@ -8,7 +8,6 @@
 - 同一槽位幂等：进程重启、多次 tick、错过补跑都不会重复触发同一个时间点。
 - 纯逻辑、无 Qt；时钟与存储都可注入，方便真库与假时钟判据。
 """
-import json
 import time
 
 SCHEDULE_KINDS = ("once", "daily", "interval")
