@@ -1246,7 +1246,10 @@ class ChatPanel(QWidget):
             )
 
     def _on_worker_finished(self):
-        self.worker = None
+        # 只清空发信号的那个 worker：旧线程迟到的 finished 不能把语音队列
+        # 刚开的新 worker 置 None，否则新任务执行结果被丢弃、卡死（P1-5）。
+        if self.sender() is self.worker:
+            self.worker = None
 
     # ---------- rolling summary ----------
     def _maybe_summarize(self):

@@ -12,6 +12,7 @@
 - 任务文本整体作为单个 argv（shell=False），不经 shell 解析。
 纯标准库、无 Qt；注入 runner 可替换做测试。
 """
+import locale
 import os
 import shutil
 import subprocess
@@ -65,6 +66,25 @@ def build_argv(record, task):
     if after.strip():
         argv.extend(after.strip().split())
     return argv
+
+
+def _decode_output(data):
+    """子进程输出解码：先按 UTF-8，解不了再回落系统本地编码（Windows 常为 cp936）。
+
+    派单承诺「把 stdout/stderr 原样带回来」。Windows 上 Python 等子进程默认按
+    系统 ANSI（GBK）输出中文，若一律按 UTF-8 replace 解码会得到满屏替换符、
+    回执断链。先严格 UTF-8（覆盖大多数现代 CLI），失败再按本地编码兜底。
+    """
+    if not data:
+        return ""
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        fallback = locale.getpreferredencoding(False) or "utf-8"
+        try:
+            return data.decode(fallback, "replace")
+        except LookupError:
+            return data.decode("utf-8", "replace")
 
 
 def _truncate(text):
@@ -159,20 +179,25 @@ class DelegateClient:
                         break
         finally:
             with self._lock:
+                # 叫停标志可能在 communicate 正常返回后才被置位（杀树竞态），
+                # pop 前复查，确保被叫停单如实标 cancelled，不误报退出码失败。
+                if self._cancel_flags.get(agent_id):
+                    cancelled = True
                 self._running.pop(agent_id, None)
                 self._cancel_flags.pop(agent_id, None)
         return (
             proc.returncode,
-            out.decode("utf-8", "replace"),
-            err.decode("utf-8", "replace"),
-            started, now(), cancelled,
+            _decode_output(out),
+            _decode_output(err),
+            started, now(), cancelled, timed_out,
         )
 
     def _run(self, argv, work_dir, timeout, now, agent_id):
         if self._runner is None:
             return self._run_real(argv, work_dir, timeout, now, agent_id)
         code, out, err, started, ended = self._runner(argv, work_dir, timeout, now)
-        return code, out, err, started, ended, False
+        # 注入 runner 无进程跟踪：cancelled 恒 False；code=None 约定为超时。
+        return code, out, err, started, ended, False, (code is None)
 
     # ---- 名册解析（含 PATH 自动发现）----
 
@@ -228,12 +253,11 @@ class DelegateClient:
         work_dir = _check_work_dir(record.get("work_dir"))
         if work_dir != value.get("work_dir"):
             raise DelegateError("派单工作目录已变化，已取消执行")
-        exit_code, out, err, started, ended, cancelled = self._run(
+        exit_code, out, err, started, ended, cancelled, timed_out = self._run(
             argv, work_dir, self.timeout, self.clock, record["id"]
         )
         stdout, out_trunc = _truncate(out)
         stderr, err_trunc = _truncate(err)
-        timed_out = (exit_code is None) and not cancelled
         if cancelled:
             message = f"派单给 {record['name']} 已被叫停，进程已终止"
         elif timed_out:

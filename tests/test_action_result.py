@@ -88,6 +88,44 @@ class NormalizeTests(unittest.TestCase):
             "ui_fill", {"summary": "已填写", "fill_verified": None}, verified=True)
         self.assertIn("目视核对", ar.verification_note)
 
+    def test_delegate_receipt_carries_stdout_and_status(self):
+        """P0-1：派单回执的真实 stdout/退出码必须进文本与 observation，不能只剩一句话。"""
+        receipt = {
+            "message": "派单给 dsh 完成（退出码 0）",
+            "agent_id": "dsh", "agent_name": "dsh", "exit_code": 0,
+            "timed_out": False, "cancelled": False, "ok": True,
+            "stdout": "统计结果：42 个文件", "stderr": "",
+            "stdout_truncated": False, "stderr_truncated": False,
+        }
+        ar = normalize_action_result("delegate_cli", receipt, verified=True)
+        self.assertIn("统计结果：42 个文件", ar.text)
+        self.assertIn("stdout:", ar.text)
+        self.assertEqual(ar.observation["exit_code"], 0)
+        self.assertEqual(ar.observation["agent_id"], "dsh")
+        self.assertFalse(ar.observation["timed_out"])
+        self.assertTrue(ar.ok)
+
+    def test_delegate_failure_receipt_carries_stderr_and_exit_code(self):
+        receipt = {
+            "message": "派单给 dsh 完成（退出码 1）",
+            "agent_id": "dsh", "exit_code": 1,
+            "timed_out": False, "cancelled": False, "ok": False,
+            "stdout": "", "stderr": "出错了：磁盘满",
+        }
+        ar = normalize_action_result("delegate_cli", receipt, verified=False)
+        self.assertIn("出错了：磁盘满", ar.text)
+        self.assertEqual(ar.observation["exit_code"], 1)
+        self.assertFalse(ar.ok)
+
+    def test_file_message_dict_not_treated_as_delegate(self):
+        """文件写入字典（message+backup）不含 exit_code/stdout，归一化行为不变。"""
+        ar = normalize_action_result(
+            "overwrite_text_file", {"message": "已覆盖 x.txt", "backup": "b.bak"},
+            verified=True)
+        self.assertEqual(ar.text, "已覆盖 x.txt")
+        self.assertEqual(ar.observation, {})
+        self.assertEqual(ar.undo_receipt, "b.bak")
+
 
 class ContractIntegrityTests(unittest.TestCase):
 

@@ -179,6 +179,21 @@ def normalize_action_result(
                     verification_note = verification_note or warning
         elif "message" in raw:
             text = str(raw.get("message") or "")
+            # 派单回执（delegate_cli）：真实 stdout/stderr 与状态字段必须带回，
+            # 否则模型/账本只看到一句话，核心承诺「把结果原样带回来」断链（P0-1）。
+            if "exit_code" in raw or "stdout" in raw:
+                observation = {
+                    k: raw[k] for k in (
+                        "agent_id", "agent_name", "exit_code", "timed_out",
+                        "cancelled", "ok", "stdout_truncated", "stderr_truncated",
+                    ) if k in raw
+                }
+                parts = [text]
+                if raw.get("stdout"):
+                    parts.append("stdout:\n" + str(raw["stdout"]))
+                if raw.get("stderr"):
+                    parts.append("stderr:\n" + str(raw["stderr"]))
+                text = "\n\n".join(parts)
         else:
             text = json.dumps(raw, ensure_ascii=False, default=repr)
     else:

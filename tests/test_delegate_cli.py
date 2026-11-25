@@ -359,6 +359,54 @@ class DelegateStopTests(unittest.TestCase):
         finally:
             dc.configure(None)
 
+    def test_real_process_timeout_reported_as_timeout(self):
+        """P1-2：真进程超时必须标 timed_out（此前真实路径漏返回该标志，被注入 runner 掩盖）。"""
+        client = dc.DelegateClient(self.reg, timeout=1)
+        _label, value = client.plan("sleeper", "长任务")
+        result = client.execute(value)
+        self.assertTrue(result["timed_out"], "真进程超时必须如实标 timed_out")
+        self.assertFalse(result["cancelled"])
+        self.assertFalse(result["ok"])
+        ok, msg = client.verify(value, result)
+        self.assertFalse(ok)
+        self.assertIn("超时", msg)
+        self.assertEqual(client.running(), [])
+
+
+class RealOutputEncodingTests(unittest.TestCase):
+    """真子进程中文回执：Windows 子进程按 GBK 输出，回执必须原样带回不乱码（P0-1）。"""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="enc-")
+        self.reg = ar.AgentRegistry(os.path.join(self.tmp, "agents.json"))
+        self.script = os.path.join(self.tmp, "echo_agent.py")
+        with open(self.script, "w", encoding="utf-8") as fh:
+            fh.write(
+                "import sys\n"
+                "print('AGENT-GOT:' + sys.argv[-1], flush=True)\n"
+                "print('统计完成：42 个文件', flush=True)\n"
+            )
+        self.reg.register({
+            "id": "echo", "name": "echo", "command": sys.executable,
+            "args_template": self.script + " {{task}}",
+            "category": "测试", "enabled": True,
+        })
+
+    def test_chinese_stdout_returned_verbatim(self):
+        client = dc.DelegateClient(self.reg, timeout=30)
+        _label, value = client.plan("echo", "统计 D 盘文件")
+        result = client.execute(value)
+        self.assertTrue(result["ok"], result)
+        self.assertIn("AGENT-GOT:统计 D 盘文件", result["stdout"])
+        self.assertIn("统计完成：42 个文件", result["stdout"])
+        self.assertNotIn("\ufffd", result["stdout"], "回执不得出现替换符乱码")
+
+    def test_decode_output_utf8_and_gbk_both_roundtrip(self):
+        text = "统计完成：42 个文件"
+        self.assertEqual(dc._decode_output(text.encode("utf-8")), text)
+        self.assertEqual(dc._decode_output(text.encode("gbk")), text)
+        self.assertEqual(dc._decode_output(b""), "")
+
 
 if __name__ == "__main__":
     unittest.main()

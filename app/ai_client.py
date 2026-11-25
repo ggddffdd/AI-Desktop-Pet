@@ -1366,7 +1366,7 @@ class ChatWorker(QThread):
                     self.last_remaining_plan_steps = len(self._approved_plan_steps)
                     # v0.12.0：工作流有失败步骤（或被 abort）时如实上报，
                     # 任务面板不再把有失败的流水线标成"已完成"。
-                    if self._workflow_runtime is not None and not self._plan_nudge_used:
+                    if self._workflow_runtime is not None:
                         self.last_workflow_has_failure = (
                             self._workflow_runtime.has_failure()
                             or self._workflow_runtime.is_aborted()

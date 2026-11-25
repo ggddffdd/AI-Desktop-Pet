@@ -1,5 +1,40 @@
 # 更新日志
 
+## v0.23.0 — 2026-11-25 — 派单闭环如实性：回执带回真结果 + 超时/叫停/失败不冒充
+
+全量审计（以「电脑 AI 大脑」定位：桌宠只思考、点名派单、收执验收）后，修复
+第 1-2 组共 5 处断链/遮蔽，核心承诺「把结果原样带回来、失败如实报」落到实处。
+
+- **P0-1 回执断链（`app/action_result.py`）**：派单回执（delegate_cli）的真实
+  stdout/stderr 与 exit_code/timed_out/cancelled 等状态字段，此前在归一化层被
+  压成一句话丢弃——提示词要求模型转述它根本收不到的数据。现 message 分支识别
+  派单回执（含 exit_code/stdout），stdout/stderr 进结果文本、状态字段进
+  observation，模型与账本拿到真结果。文件写入字典（message+backup）行为不变。
+- **P0-1 中文回执乱码（`app/delegate_cli.py`）**：Windows 子进程默认按系统 ANSI
+  （GBK）输出中文，原一律 `decode("utf-8","replace")` 得到满屏替换符、回执断链。
+  新增 `_decode_output`：先严格 UTF-8（覆盖现代 CLI），失败回落本地编码兜底，
+  中文结果原样带回。真子进程中文回执判据 + UTF-8/GBK 双往返判据。
+- **P1-2 真进程超时标志（`app/delegate_cli.py`）**：真实执行路径此前漏返
+  timed_out，被注入 runner 掩盖。`_run_real` 返回 7 元组带 timed_out，execute
+  不再用「退出码 None 且非叫停」重算（叫停竞态下会误判）。补真 sleeper 进程
+  超时判据：timed_out=True、cancelled=False、verify 含「超时」。
+- **P1-3 叫停竞态加固（`app/delegate_cli.py`）**：叫停标志可能在 communicate
+  正常返回后才置位（杀树竞态），finally 中 pop 前复查，被叫停单如实标
+  cancelled，不误报退出码失败。
+- **P1-4 失败标志去遮蔽（`app/ai_client.py`）**：工作流失败标志计算此前被
+  `not self._plan_nudge_used` 遮蔽——催办用过一次后失败不再上报。去掉该条件，
+  催办与失败判定解耦。补「催办触发后失败标志仍为 True」判据。
+- **P1-5 worker 竞态（`app/chat_panel.py`）**：`_on_worker_finished` 加
+  `sender() is self.worker` 校验——旧线程迟到的 finished 不再把语音队列刚开的
+  新 worker 置 None，避免新任务结果被丢弃/卡死。
+- 验证：全量 **944/944**（skipped=3，+7 新判据）；变异 **4/4 ALL PASS**（回执
+  断链/超时标志/失败遮蔽/中文乱码，改坏必红+字节级还原复绿）；派单真链路 E2E
+  **9/9**（真子进程派单/真叫停杀树/真 PATH 发现/真超时/中文回执）；AST 扫描与
+  基线零增长（UNDEFINED_NAME/DUP_DEF/SHELL_TRUE 全 0）。
+- 下一组（待授权）：P2 护栏（限额/预算前置、模型调用记账、确认细节、信任记账、
+  delegate_stop 免确认、自动发现解释器护栏、ActionWorker 协作取消）；战略级
+  G1/G2 提示词改动需大哥定方向。
+
 ## v0.22.1 — 2026-11-25 — 防嘴炮铁律：「已发起请求」必须真调了工具
 
 大哥实录：「打开DeepSeek网页版」→ 小伴嘴上说「已为你发起打开…的请求，请在

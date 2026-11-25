@@ -325,6 +325,49 @@ class WorkflowFailureJudgementTests(unittest.TestCase):
         self.assertTrue(rt.is_aborted())
         self.assertEqual(rt.actionable_steps(), [], "abort 后不得再有可执行步骤")
 
+    @patch("app.ai_client.call_api")
+    def test_failure_flag_survives_nudge(self, mock_api):
+        """P1-4：催办用过一次后，工作流失败标志仍须如实上报，不被 _plan_nudge_used 遮蔽。"""
+        mock_api.side_effect = [
+            {"role": "assistant", "content": "", "tool_calls": [tool_call(
+                "propose_plan",
+                {"title": "两步计划", "steps": [
+                    {"tool": "open_app", "arguments": {"app": "notepad"},
+                     "on_fail": "continue"},
+                    {"tool": "open_app", "arguments": {"app": "calculator"}},
+                ]},
+            )]},
+            {"role": "assistant", "content": "", "tool_calls": [
+                tool_call("open_app", {"app": "notepad"}, "c1")]},
+            {"role": "assistant", "content": "完成了"},
+            {"role": "assistant", "content": "", "tool_calls": [
+                tool_call("open_app", {"app": "calculator"}, "c2")]},
+            {"role": "assistant", "content": "完成了"},
+        ]
+        worker = ai_client.ChatWorker(
+            {"ai": {"stream": False},
+             "agent": {"max_steps": 8, "max_actions_per_step": 2}},
+            [{"role": "user", "content": "测试"}],
+        )
+        worker.plan_requested.connect(
+            lambda rid, plan: worker.resolve_plan(rid, True, "批准"))
+
+        def on_action(rid, name, arguments):
+            if arguments.get("app") == "calculator":
+                worker.resolve_action(rid, False, "执行失败", status="failed")
+            else:
+                worker.resolve_action(rid, True, "已执行", status="completed")
+
+        worker.action_requested.connect(on_action)
+        ok, errors = [], []
+        worker.finished_ok.connect(ok.append)
+        worker.finished_err.connect(errors.append)
+        worker.run()
+        self.assertEqual(ok, ["完成了"], errors)
+        self.assertTrue(worker._plan_nudge_used, "本场景必须触发过催办")
+        self.assertTrue(worker.last_workflow_has_failure,
+                        "催办用过之后失败标志仍须为 True（P1-4 去遮蔽）")
+
 
 if __name__ == "__main__":
     unittest.main()
