@@ -65,5 +65,27 @@ class PromptTests(unittest.TestCase):
         self.assertEqual(merged["agent"]["max_steps"], 4)
 
 
+class AntiHollowPromiseTests(unittest.TestCase):
+    """v0.22.1 防嘴炮铁律：DeepSeek 网页版那轮模型没调工具却嘴上说
+    「已发起请求，请在确认框确认」，用户干等一个永远不弹的窗口。"""
+
+    def test_prompt_contains_hollow_promise_ban(self):
+        self.assertIn("嘴炮铁律", ai_client.SYSTEM_PROMPT)
+        self.assertIn("绝不在没有调用对应工具的情况下", ai_client.SYSTEM_PROMPT)
+        self.assertIn("不存在任何待确认的请求", ai_client.SYSTEM_PROMPT)
+
+    def test_prompt_contains_tool_call_recovery_rule(self):
+        # 用户报告"没弹窗"时：怀疑上一轮没调工具，立即补调，不重复口头承诺。
+        self.assertIn("优先怀疑你上一轮根本没调工具", ai_client.SYSTEM_PROMPT)
+        self.assertIn("立即补调", ai_client.SYSTEM_PROMPT)
+
+    def test_open_website_is_default_for_open_site_requests(self):
+        # 「打开XX网页版」必须走 open_website（默认浏览器），browser_navigate
+        # 只用于受管 Edge 调试窗口里读/操作页面的场景。
+        self.assertIn("必须调用 open_website 发起真实请求", ai_client.SYSTEM_PROMPT)
+        self.assertIn("不是「打开网站」的默认选择", ai_client.SYSTEM_PROMPT)
+        self.assertIn("DeepSeek网页版", ai_client.SYSTEM_PROMPT)
+
+
 if __name__ == "__main__":
     unittest.main()
