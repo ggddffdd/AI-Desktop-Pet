@@ -115,8 +115,12 @@ def collect_cli_candidates(known=frozenset()):
     return sorted(found.values(), key=lambda c: c["name"].lower())
 
 
-def collect_gui_candidates(known=frozenset()):
-    """开始菜单/桌面快捷方式里命中关键词的应用（复用 app_discovery 枚举）。"""
+def collect_gui_candidates(known=frozenset(), include_launcher=False):
+    """开始菜单/桌面快捷方式里命中关键词的应用（复用 app_discovery 枚举）。
+
+    include_launcher 仅供内部「仅打开」执行前绑定精确快捷方式；普通扫描
+    结果不向模型或设置页暴露本机路径。
+    """
     from . import app_discovery
     found = {}
     try:
@@ -136,6 +140,8 @@ def collect_gui_candidates(known=frozenset()):
             "app_name": stem,
             "source": "开始菜单/桌面快捷方式",
         }
+        if include_launcher:
+            found[key]["launcher"] = path
         if len(found) >= MAX_CANDIDATES:
             break
     return sorted(found.values(), key=lambda c: c["name"].lower())

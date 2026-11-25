@@ -167,6 +167,13 @@ class GuiCollectorTests(unittest.TestCase):
         for c in hits:
             self.assertEqual(c["channel"], "gui")
             self.assertEqual(c["app_name"], c["name"])
+            self.assertNotIn("launcher", c)
+
+    def test_launcher_path_is_opt_in_for_internal_exact_open(self):
+        with mock.patch("app.app_discovery._candidate_dirs", return_value=["/x"]), \
+             mock.patch("app.app_discovery._iter_lnk_files", return_value=iter(["/x/Claude.lnk"])):
+            hits = sc.collect_gui_candidates(include_launcher=True)
+        self.assertEqual(hits[0]["launcher"], "/x/Claude.lnk")
 
 
 class StaleTests(unittest.TestCase):

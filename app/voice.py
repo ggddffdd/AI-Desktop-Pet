@@ -45,6 +45,121 @@ MAX_AUDIO_BYTES = 8 * 1024 * 1024 - 4096
 KWS_DIR = Path(cfg.resource(os.path.join("models", "sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01")))
 KWS_SAMPLE_RATE = 16000
 
+# ASR 只对「本机确实存在、且仅一个同音字不同」的应用名纠错；绝不按同音字
+# 泛改整句话。当前先覆盖实测误识别的「文/玩」，其它字继续保留原识别结果。
+_ASR_HOMOPHONE_REPLACEMENTS = {"文": "玩", "玩": "文"}
+_ASR_ACTION_INTENT = re.compile(r"打开|启动|运行|进入|唤出|切换|聚焦|派给|派单|委托|交给|让|叫")
+_ASR_NAME_CACHE_TTL = 60.0
+_asr_name_cache = []
+_asr_name_cache_at = 0.0
+
+
+def _asr_name_variants(name):
+    """生成仅一个同音字不同的候选写法；短名与多字差异一律不猜。"""
+    compact = "".join(str(name or "").split())
+    if len(compact) < 4 or not any(ch.isascii() and ch.isalnum() for ch in compact):
+        return ()
+    variants = set()
+    for index, char in enumerate(compact):
+        replacement = _ASR_HOMOPHONE_REPLACEMENTS.get(char.lower())
+        if replacement:
+            variants.add(compact[:index] + replacement + compact[index + 1:])
+    return tuple(variants)
+
+
+def correct_asr_app_names(text, candidates=None):
+    """按本机 GUI 应用名做保守 ASR 纠错，返回原文或精确替换后的文本。
+
+    只接受长度不少于 4、含字母/数字、且与真实候选仅差一个「文/玩」的名字；
+    仅在有打开/启动/派单等明确意图时纠错，不猜测路径、不访问目标 Agent 配置、
+    不修改其它同音字。候选默认来自只读的开始菜单/桌面快捷方式扫描，并缓存
+    60 秒避免每句语音都全盘枚举。
+    """
+    if not isinstance(text, str) or not text:
+        return text
+    if not any(char in text for char in _ASR_HOMOPHONE_REPLACEMENTS):
+        return text
+    # 重命名/引用是在讨论名称本身，不是让助手打开它；纠错会破坏用户原意。
+    if re.search(r"改成|改为|改名为|替换成|重命名为|重命名成|更名为", text):
+        return text
+    # 普通文章/提问里提到相似名称时保持 ASR 原文，只修明确控制或派单意图。
+    if not _ASR_ACTION_INTENT.search(text):
+        return text
+    quoted_spans = [
+        match.span()
+        for match in re.finditer(
+            r'“[^”]*”|‘[^’]*’|「[^」]*」|『[^』]*』|"[^"]*"|\'[^\']*\'',
+            text,
+        )
+    ]
+    names = _local_gui_app_names() if candidates is None else candidates
+    replacements = []
+    exact_spans = []
+    seen = set()
+    compact_names = []
+    for raw_name in names or []:
+        name = "".join(str(raw_name or "").split())
+        if not name or name.lower() in seen:
+            continue
+        seen.add(name.lower())
+        compact_names.append(name)
+        exact_pattern = r"\s*".join(re.escape(char) for char in name)
+        exact_spans.extend(match.span() for match in re.finditer(exact_pattern, text, flags=re.I))
+    for name in compact_names:
+        for variant in _asr_name_variants(name):
+            pattern = r"\s*".join(re.escape(char) for char in variant)
+            for match in re.finditer(pattern, text, flags=re.I):
+                start, end = match.span()
+                # ASCII 名称边界：不能把 XAI 修成 XAITool 的一段。
+                if (variant[0].isascii() and variant[0].isalnum() and start > 0
+                        and text[start - 1].isascii() and text[start - 1].isalnum()):
+                    continue
+                if (variant[-1].isascii() and variant[-1].isalnum() and end < len(text)
+                        and text[end].isascii() and text[end].isalnum()):
+                    continue
+                if any(start < right and end > left for left, right in quoted_spans):
+                    continue
+                # 已精确命中任一真实名称时保持原样；两个同音候选并存也不能互改。
+                if any(start < right and end > left for left, right in exact_spans):
+                    continue
+                replacements.append((start, end, name))
+    if not replacements:
+        return text
+    # 长候选优先；同一起点只取最长，重叠区域保持原样，避免两次替换互相踩踏。
+    replacements.sort(key=lambda item: (item[0], -(item[1] - item[0])))
+    chosen = []
+    occupied = []
+    for start, end, name in replacements:
+        if any(start < right and end > left for left, right in occupied):
+            continue
+        chosen.append((start, end, name))
+        occupied.append((start, end))
+    if not chosen:
+        return text
+    out = []
+    cursor = 0
+    for start, end, name in sorted(chosen):
+        out.extend((text[cursor:start], name))
+        cursor = end
+    out.append(text[cursor:])
+    return "".join(out)
+
+
+def _local_gui_app_names():
+    """只读枚举本机 Agent/GUI 快捷方式名；失败时保留 ASR 原文。"""
+    global _asr_name_cache, _asr_name_cache_at
+    now = time.monotonic()
+    if _asr_name_cache and now - _asr_name_cache_at < _ASR_NAME_CACHE_TTL:
+        return list(_asr_name_cache)
+    try:
+        from . import agent_scanner
+        names = [item.get("name", "") for item in agent_scanner.collect_gui_candidates()]
+    except Exception:
+        names = []
+    _asr_name_cache = names
+    _asr_name_cache_at = now
+    return list(names)
+
 
 class KwsWorker(QThread):
     """本地唤醒词模型：后台加载 + 后台逐帧推理，不占用 UI 线程。
@@ -1039,6 +1154,7 @@ class VoiceBar(QWidget):
         )
         if wake_prefix:
             text = text[wake_prefix.end():].strip()
+        text = correct_asr_app_names(text)
         if not text:
             if self._awaiting_wake_command:
                 self.note.setText("已唤醒 · 请说需求（8 秒内）")

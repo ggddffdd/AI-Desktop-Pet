@@ -814,7 +814,7 @@ class SettingsPanel(QDialog):
 
         form.addRow(self._section("只读感知与 GUI 派单填词（内部护栏）"))
         self.ui_mode_combo = QComboBox()
-        self.ui_mode_combo.addItem("关闭（off）— 只读控件与 GUI 派单停用", "off")
+        self.ui_mode_combo.addItem("关闭（off）— 只读控件与 GUI 派单填词停用", "off")
         self.ui_mode_combo.addItem("逐项确认（confirmed）— 默认", "confirmed")
         self.ui_mode_combo.addItem("试验档（trial）— 仅保留动作按既有策略批量", "trial")
         form.addRow("操作档位：", self.ui_mode_combo)
@@ -828,14 +828,15 @@ class SettingsPanel(QDialog):
             "允许 GUI 派单内部填写提示词（不是雪糕亲自操作，密码/验证码一律拒绝）"
         )
         self.allow_ui_fill_check.setToolTip(
-            "仅用于 delegate_gui 打开点名的 GUI Agent 后填入任务；"
-            "需同时开启 GUI 派单，填完停下等人工发送，绝不自动点发送"
+            "仅用于 delegate_gui 的打开并填词模式；需同时开启 GUI 派单，"
+            "填完停下等人工发送，绝不自动点发送。仅打开模式不填词，不需要此权限"
         )
         form.addRow("", self.allow_ui_fill_check)
         form.addRow(
             self._hint(
-                "雪糕不提供点击、选择、快捷键或坐标输入开关。GUI 派单只复用打开应用与"
-                "填词引擎，且必须同时开启 GUI 派单和本页填词权限；密码与验证码框永不读取或填写。"
+                "雪糕不提供点击、选择、快捷键或坐标输入开关。GUI 派单的“打开并填词”模式"
+                "必须同时开启 GUI 派单和本页填词权限；“仅打开”模式只打开点名的应用，"
+                "不填词、不发送，也不需要填词权限。两种模式都逐项确认；密码与验证码框永不读取或填写。"
                 "Electron 等软件读不到控件时如实提示需人工填写，绝不降级为坐标乱点。"
             )
         )
@@ -891,10 +892,10 @@ class SettingsPanel(QDialog):
             "关闭后雪糕不再派单，也不能叫停（没有派出去的进程可停）"
         )
         form.addRow("", self.allow_delegate_cli_check)
-        self.allow_delegate_gui_check = QCheckBox("允许 GUI 半自动派单（打开+填词，人工发送，默认关）")
+        self.allow_delegate_gui_check = QCheckBox("允许 GUI 派单（仅打开 / 打开+填词，人工发送，默认关）")
         self.allow_delegate_gui_check.setToolTip(
-            "打开点名的 GUI 软件并填入提示词后停下，绝不自动点发送；"
-            "需同时开启「允许 GUI 派单内部填写提示词」才生效（不绕过填词权限）"
+            "仅打开：打开点名的 GUI 软件并核对窗口，不填词、不发送；"
+            "打开+填词：填入提示词后停下，绝不自动点发送，需同时开启填词权限"
         )
         form.addRow("", self.allow_delegate_gui_check)
         self.roster_watch_check = QCheckBox(

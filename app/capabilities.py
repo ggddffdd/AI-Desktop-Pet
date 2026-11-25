@@ -490,22 +490,24 @@ _ACTION_TOOL_SPECS = [
     ),
     _tool(
         "delegate_gui",
-        "Semi-automatic GUI delegation BY NAME to a registered GUI agent/app "
-        "(channel=gui). Opens the app and fills the task prompt into its input box, "
-        "then STOPS and waits for the human to click send — it NEVER clicks send "
-        "automatically. The user must name the GUI agent explicitly; NEVER pick one "
-        "yourself. After the human sends, read the reply with ui_read_control on the "
-        "agent's response locator (OCR/observe_screen fallback if UIA is incomplete); "
-        "if still unreadable, honestly report 'needs manual confirmation', never fake a "
-        "result. If the input box cannot be filled (Electron/Chromium UIA incomplete), "
-        "report 'cannot fill, needs manual' honestly — never silently fall back to "
-        "coordinate clicks. Requires both the GUI-delegate and ui_fill permissions. "
-        "Never include passwords or API keys in the task.",
+        "GUI delegation BY NAME to a local GUI agent/app (channel=gui). The user must "
+        "name the target explicitly; NEVER pick one yourself. mode='prompt' opens a "
+        "registered, non-pending GUI agent, fills task into its input box, then STOPS "
+        "for the human to click send — it NEVER clicks send automatically. This mode "
+        "requires GUI-delegate, ui_fill and software-operation permissions. mode='open' "
+        "ONLY opens the named app and verifies its window; it does not fill, send, or "
+        "need an input locator. Open mode also accepts an exact fresh scanned GUI "
+        "candidate that is not registered, without writing the roster. After a human "
+        "send in prompt mode, read the reply with ui_read_control on the response "
+        "locator (OCR/observe_screen fallback if UIA is incomplete); if unreadable, "
+        "report 'needs manual confirmation', never fake a result. Never fall back to "
+        "coordinate clicks. Never include passwords or API keys in task.",
         {
             "agent": {"type": "string", "minLength": 1, "maxLength": 64},
-            "task": {"type": "string", "minLength": 1, "maxLength": 20000},
+            "mode": {"type": "string", "enum": ["prompt", "open"]},
+            "task": {"type": "string", "maxLength": 20000},
         },
-        ["agent", "task"],
+        ["agent"],
     ),
     _tool(
         "agent_register",
@@ -717,8 +719,12 @@ class PermissionPolicy:
         ):
             raise PermissionDenied("该网站域名不在当前权限范围内")
 
-    def check_toggle(self, name):
-        """Reject disabled action families before parsing any arguments."""
+    def check_toggle(self, name, arguments=None):
+        """Reject disabled action families before parsing any arguments.
+
+        delegate_gui 的 open 模式不填输入框，因此只要求 GUI 派单总开关；传入
+        None 保持旧的严格 prompt 语义，避免既有调用方意外绕过填词权限。
+        """
         if name in _BROWSER_ACTIONS and not self.allow_browser:
             raise PermissionDenied("当前权限不允许操作浏览器")
         if name == "clipboard_write" and not self.allow_clipboard:
@@ -748,13 +754,14 @@ class PermissionPolicy:
             raise PermissionDenied("当前权限不允许重建文件索引")
         if name in ("delegate_cli", "delegate_stop", "agent_register") and not self.allow_delegate_cli:
             raise PermissionDenied("当前权限不允许派单给外部 Agent")
-        # G4：GUI 派单真的填输入框，必须同时持有 GUI 派单开关 + 填词开关，
-        # 且软件操作未整体关闭——绝不借 delegate_gui 绕过 allow_ui_fill 权限。
+        # G4：prompt 模式真的填输入框，必须同时持有 GUI 派单开关 + 填词开关，
+        # 且软件操作未整体关闭；open 模式只打开应用，不借用/绕过填词权限。
         if name == "delegate_gui":
             if not self.allow_delegate_gui:
-                raise PermissionDenied("当前权限不允许 GUI 半自动派单")
-            if self.ui_mode == "off" or not self.allow_ui_fill:
-                raise PermissionDenied("GUI 派单需要同时开启填词权限（allow_ui_fill）且软件操作未关闭")
+                raise PermissionDenied("当前权限不允许 GUI 派单")
+            open_only = arguments is not None and delegate_gui.is_open_only(arguments)
+            if not open_only and (self.ui_mode == "off" or not self.allow_ui_fill):
+                raise PermissionDenied("GUI 派单填词需要同时开启填词权限（allow_ui_fill）且软件操作未关闭")
         # 软件操作：ui_mode=off 一律拒绝；其余按各动作开关。
         if name in _UI_ACTIONS and self.ui_mode == "off":
             raise PermissionDenied("软件操作当前已整体关闭")
@@ -809,9 +816,10 @@ class PermissionPolicy:
             raise PermissionDenied("当前权限不允许派单给外部 Agent")
         elif name == "delegate_gui":
             if not self.allow_delegate_gui:
-                raise PermissionDenied("当前权限不允许 GUI 半自动派单")
-            if self.ui_mode == "off" or not self.allow_ui_fill:
-                raise PermissionDenied("GUI 派单需要同时开启填词权限（allow_ui_fill）且软件操作未关闭")
+                raise PermissionDenied("当前权限不允许 GUI 派单")
+            if not delegate_gui.is_open_only(value) and (
+                    self.ui_mode == "off" or not self.allow_ui_fill):
+                raise PermissionDenied("GUI 派单填词需要同时开启填词权限（allow_ui_fill）且软件操作未关闭")
 
 
 def policy_from_config(config):
@@ -898,7 +906,7 @@ class CapabilityRegistry:
     def validate(self, name, arguments, policy=None):
         capability = self.get(name)
         if policy is not None:
-            policy.check_toggle(name)
+            policy.check_toggle(name, arguments)
         label, value = capability.validate(name, arguments)
         if policy is not None:
             policy.check(name, value)
@@ -907,7 +915,7 @@ class CapabilityRegistry:
     def revalidate(self, name, value, policy=None):
         capability = self.get(name)
         if policy is not None:
-            policy.check_toggle(name)
+            policy.check_toggle(name, value)
         label, current = capability.revalidate(name, value)
         if policy is not None:
             policy.check(name, current)

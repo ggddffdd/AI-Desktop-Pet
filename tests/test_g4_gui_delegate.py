@@ -375,9 +375,15 @@ class PromptHookTests(unittest.TestCase):
         from app import ai_client
         src = inspect.getsource(ai_client.ChatWorker)
         self.assertIn('elif name == "delegate_gui":', src)
-        self.assertIn("尚未发送", src)
-        self.assertIn("needs_manual_send=true", src)
-        self.assertIn("绝不冒充已拿到结果", src)
+        self.assertIn("gui_acceptance_note(arguments)", src)
+        prompt_note = ai_client.gui_acceptance_note({"mode": "prompt"})
+        self.assertIn("尚未发送", prompt_note)
+        self.assertIn("needs_manual_send=true", prompt_note)
+        self.assertIn("绝不冒充已拿到结果", prompt_note)
+        open_note = ai_client.gui_acceptance_note({"mode": "open"})
+        self.assertIn("没有填词", open_note)
+        self.assertIn("needs_manual_send=false", open_note)
+        self.assertNotIn("needs_manual_send=true", open_note)
 
 
 if __name__ == "__main__":

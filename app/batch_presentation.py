@@ -190,13 +190,17 @@ def delegate_ledger_receipt(raw):
             "agent_id": str(raw.get("agent_id", "") or "")[:100],
             "agent_name": str(raw.get("agent_name", "") or "")[:100],
             "channel": "gui",
+            "mode": str(raw.get("mode", "prompt") or "prompt"),
+            "registered": bool(raw.get("registered", True)),
             "exit_code": None,
             "stdout_summary": note,
             "dispatcher": "用户点名",
             "ok": bool(raw.get("ok")),
             "opened": bool(raw.get("opened")),
+            "window_found": bool(raw.get("window_found", raw.get("opened", False))),
             "filled": bool(raw.get("filled")),
             "needs_manual_send": bool(raw.get("needs_manual_send", True)),
+            "needs_manual_fill": bool(raw.get("needs_manual_fill", not raw.get("filled", False))),
             "timed_out": False,
             "cancelled": False,
         }
@@ -241,18 +245,27 @@ def receipt_display(receipt):
     if not isinstance(receipt, dict) or not receipt:
         return ""
     who = str(receipt.get("agent_name") or receipt.get("agent_id") or "?")
-    # G4：GUI 半自动派单——展示打开/填词状态与「需人工发送」，不显示退出码。
+    # G4：GUI 派单——区分「仅打开」与「打开+填词」，不显示退出码。
     if str(receipt.get("channel", "")) == "gui":
-        if receipt.get("filled"):
-            state = "已填入提示词"
-        elif receipt.get("opened"):
-            state = "已打开·填不了需人工"
+        open_only = receipt.get("mode", "prompt") == "open"
+        if open_only:
+            if receipt.get("ok") and receipt.get("opened"):
+                return f"↳ 已打开 {who}（仅打开，未填词、未发送）"
+            if receipt.get("opened"):
+                return f"↳ 已启动 {who}（仅打开，窗口待确认，未填词、未发送）"
+            line = f"↳ {who} 未打开（仅打开，未填词、未发送）·需人工"
         else:
-            state = "未打开·需人工"
-        send = "·待人工发送" if receipt.get("needs_manual_send", True) else ""
+            if receipt.get("filled"):
+                state = "已填入提示词"
+            elif receipt.get("opened"):
+                state = "已打开·填不了需人工"
+            else:
+                state = "未打开·需人工"
+        send = "·待人工发送" if not open_only and receipt.get("needs_manual_send", True) else ""
         line = f"↳ 派给 {who}（GUI）· {state}{send}"
         note = str(receipt.get("stdout_summary", "") or "").strip()
-        if note and not receipt.get("filled"):
+        if note and ((open_only and not receipt.get("ok")) or
+                     (not open_only and not receipt.get("filled"))):
             if len(note) > 80:
                 note = note[:80] + "…"
             line += f" · {note}"
