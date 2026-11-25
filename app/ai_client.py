@@ -17,6 +17,8 @@ import uuid
 from PySide6.QtCore import QThread, Signal
 
 from . import capabilities, net, usage as usage_utils, workflow
+from .agent_runtime import AgentRuntime
+from .action_result import normalize_action_result
 
 _READONLY_TOOLS = [
     {
@@ -799,6 +801,10 @@ class ChatWorker(QThread):
         self._approved_plan_steps = []
         self._approved_plan_title = ""
         self._workflow_runtime = None
+        # v0.13.0：独立 AgentRuntime（任务状态机 + 事件日志 + 预算 + 幂等对账）。
+        # 与 _workflow_runtime 并存但共享同一个底层 WorkflowRuntime：现有调度
+        # 语义不变，Runtime 负责记录任务级事实、预算、精确续跑提示。
+        self.agent_runtime = None
         # 本轮结束时仍未被执行的已批准计划步骤数（0 表示计划走完）。
         self.last_remaining_plan_steps = 0
         # v0.12.0：收尾时工作流是否有失败/被中止步骤（供任务完成判定）。
@@ -977,6 +983,7 @@ class ChatWorker(QThread):
         self._approved_plan_steps = []
         self._approved_plan_title = ""
         self._workflow_runtime = None
+        self.agent_runtime = None
         request_id = uuid.uuid4().hex
         result_queue = queue.Queue(maxsize=1)
         with self._pending_lock:
@@ -1016,10 +1023,22 @@ class ChatWorker(QThread):
                 wf_max_seconds = max(30, min(1800, int(wf_perm.get("workflow_max_seconds", 300) or 300)))
             except (TypeError, ValueError):
                 wf_max_seconds = 300
-            self._workflow_runtime = workflow.WorkflowPlan(
+            wf_plan = workflow.WorkflowPlan(
                 plan["steps"], plan["approval_scope"], len(plan["steps"])
-            ).runtime(max_side_effects=wf_max_effects, max_seconds=wf_max_seconds)
-            self._workflow_runtime.start()
+            )
+            # v0.13.0：AgentRuntime 拥有任务级状态机与事件日志；
+            # _workflow_runtime 继续指向其底层 WorkflowRuntime（既有判据/调用不变）。
+            agent_cfg = self.config.get("agent", {}) if isinstance(self.config, dict) else {}
+            try:
+                runtime_model_budget = max(1, int(agent_cfg.get("max_steps", 12) or 12))
+            except (TypeError, ValueError):
+                runtime_model_budget = 12
+            self.agent_runtime = AgentRuntime(
+                uuid.uuid4().hex, wf_plan,
+                max_actions=wf_max_effects, max_seconds=wf_max_seconds,
+                max_model_calls=runtime_model_budget,
+            )
+            self._workflow_runtime = self.agent_runtime.workflow
             if plan["approval_scope"] == "all_once":
                 note = (
                     "整条流水线已一次批准。执行前每一步仍会重新核对目标，"
@@ -1223,6 +1242,26 @@ class ChatWorker(QThread):
                         pending = self._workflow_runtime.actionable_steps()
                     if pending and _step < self.max_steps - 1:
                         self._plan_nudge_used = True
+                        # v0.13.0：催办从「还有 N 步」升级为运行时给出的精确规格
+                        #（工具名+参数+来源序号），模型不必自己猜下一步——调度
+                        # 由 AgentRuntime.actionable() 决定，模型负责执行与解释。
+                        if self.agent_runtime is not None:
+                            specs = self.agent_runtime.actionable()
+                            self.agent_runtime.note_replan("模型提前宣告完成，运行时催办")
+                            next_spec = json.dumps(
+                                {
+                                    "tool": specs[0]["tool"],
+                                    "arguments": specs[0]["arguments"],
+                                    "source_index": specs[0]["source_index"],
+                                },
+                                ensure_ascii=False,
+                            ) if specs else "{}"
+                            detail = (
+                                f"运行时指定的下一步（请原样调用该工具/参数）：{next_spec}。"
+                                f"剩余 {len(specs)} 步。"
+                            )
+                        else:
+                            detail = f"还有 {len(pending)} 步可执行且尚未执行。"
                         messages.append({
                             "role": "assistant",
                             "content": content or None,
@@ -1231,8 +1270,8 @@ class ChatWorker(QThread):
                             "role": "user",
                             "content": (
                                 f"[系统] 你宣告任务完成，但已批准的计划《{self._approved_plan_title}》"
-                                f"还有 {len(pending)} 步可执行且尚未执行。"
-                                "请继续按计划调用对应工具完成剩余步骤；"
+                                + detail
+                                + "请继续按计划调用对应工具完成剩余步骤；"
                                 "如确有原因无法继续，请说明具体原因。"
                             ),
                         })
@@ -1249,6 +1288,13 @@ class ChatWorker(QThread):
                         self.last_workflow_has_failure = (
                             self._workflow_runtime.has_failure()
                             or self._workflow_runtime.is_aborted()
+                        )
+                    if self.agent_runtime is not None:
+                        self.agent_runtime.finish(
+                            "incomplete" if self.last_remaining_plan_steps
+                            or self.last_workflow_has_failure else "completed",
+                            f"剩余步骤 {self.last_remaining_plan_steps}，"
+                            f"失败={self.last_workflow_has_failure}",
                         )
                     self.finished_ok.emit(content or "（模型没有返回内容）")
                     return
@@ -1410,10 +1456,17 @@ class ChatWorker(QThread):
                             try:
                                 if rt is not None:
                                     rt.check_limits()
+                                if self.agent_runtime is not None:
+                                    self.agent_runtime.check_budget()
                             except workflow.WorkflowError as exc:
                                 self._emit_usage()
                                 self.finished_err.emit(str(exc))
                                 return
+                            if self.agent_runtime is not None and source:
+                                try:
+                                    self.agent_runtime.claim(source)
+                                except workflow.WorkflowError:
+                                    pass  # 底层闸门已拦，保持既有调度语义
                             self._approved_plan_steps.pop(index)
                             all_once = (
                                 self._workflow_runtime is not None
@@ -1446,7 +1499,23 @@ class ChatWorker(QThread):
                         if matched_step is not None and self._workflow_runtime is not None:
                             source = matched_step.get("source_index", 0)
                             if source:
-                                self._workflow_runtime.record(source, ok, action_status)
+                                # v0.13.0：统一契约记账——Runtime.complete 内部会调
+                                # 底层 rt.record，既有依赖/abort/上限语义完全不变。
+                                if self.agent_runtime is not None:
+                                    action_result = normalize_action_result(
+                                        name, result_text if ok else "",
+                                        verified=(True if ok
+                                                  else None if action_status == "unknown"
+                                                  else False),
+                                        verification_note="" if ok else result_text,
+                                    )
+                                    # 观察证据补进契约（不落 base64 到文本）；
+                                    # undo 凭据由 main 层 RollbackBatch 持有，不重复传。
+                                    if action_image and str(action_image).startswith("data:image/"):
+                                        action_result.observation["image"] = str(action_image)
+                                    self.agent_runtime.complete(source, action_result)
+                                else:
+                                    self._workflow_runtime.record(source, ok, action_status)
                         payload = {
                             "ok": ok,
                             "result": result_text if approved and action_status == "completed" else None,
@@ -1460,13 +1529,22 @@ class ChatWorker(QThread):
                                 "如果 status 不是 completed，请让用户先核对当前状态。"
                             ),
                         }
-                        if not ok:
+                        # v0.13.0：结果越不确定越需要画面核对——failed/unknown
+                        # 也保留截图证据。只有用户明确拒绝（approved=False，
+                        # 动作根本没执行）时才丢弃，避免无关画面干扰判断。
+                        if not approved:
                             action_image = None
                         tool_content = json.dumps(payload, ensure_ascii=False)
                         if action_image and str(action_image).startswith("data:image/"):
                             # 操作后截图作为观察证据：作为图片内容送视觉模型，
                             # 而不是塞进普通文本。走与只读工具相同的通道。
-                            payload["visual_note"] = "已附加操作后的目标窗口截图，请先核对画面再决定下一步。"
+                            if ok:
+                                payload["visual_note"] = "已附加操作后的目标窗口截图，请先核对画面再决定下一步。"
+                            else:
+                                payload["visual_note"] = (
+                                    "操作未成功或结果不确定；已附加当前画面，"
+                                    "请先核对画面判断真实状态，不得盲目重放。"
+                                )
                             tool_content = json.dumps(payload, ensure_ascii=False)
                             tool_content = [
                                 {"type": "text", "text": tool_content},

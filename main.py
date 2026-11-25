@@ -7,6 +7,7 @@ import sys
 import os
 import json
 import threading
+import time
 import traceback
 
 _BASE = (
@@ -66,6 +67,7 @@ from app.single_instance import SingleInstance, build_payload
 from app import autostart
 from app import actions
 from app import capabilities
+from app.action_result import normalize_action_result
 from app import workflow
 from app import trust
 from app import explorer_menu
@@ -670,57 +672,36 @@ def main():
         return last_undo
 
     def execute_verified(name, value):
-        """Execute once and return (text, status, image_url).
+        """Execute once and return (text, status, image_url, undo_backup).
 
-        A failed postcondition check is ``unknown`` rather than a request to
-        retry: the side effect may already have happened, so the runtime must
-        not replay it automatically.
-
-        软件操作类动作（ui_actions）返回结构化 dict：{"summary", "window",
-        "evidence", ...}。这里把摘要抽出来作为结果文本，操作后截图从
-        evidence 中取出单独返回，绝不把 base64 塞进文本、日志或撤销记录。
-
-        v0.12.0 起同时抽出 undo 凭据（文件/Office 写入族返回的 "backup"）
-        并回填到返回值里，供工作流回滚 / 紧急刹车按 value["result"]["backup"]
-        恢复原文件——此前 RollbackBatch 只存原始 value，批量回滚对写入类
-        动作实际失效（凭据断链）。
+        v0.13.0：内部统一用 app.action_result.ActionResult 契约归一化三类
+        历史结果（UI dict / 文件 dict / 字符串），对外仍保持 4 元组兼容。
+        副作用可能已发生时 status 为 unknown（绝不自动重放）；验证失败与
+        「没有验证能力」分别记为 failed / unverifiable，都不算 completed。
         """
         nonlocal last_undo
-        result = capabilities.execute(name, value)
-        image_url = None
-        undo_backup = None
-        if isinstance(result, dict):
-            # 写入类动作的 undo 凭据（备份路径）：只留在内存，不进 result 文本。
-            undo_backup = result.get("backup") or None
-            if "summary" in result:
-                summary = str(result.get("summary") or "")
-                evidence = result.get("evidence")
-                if isinstance(evidence, dict):
-                    image_url = evidence.get("image") or None
-                # v0.12.0：fill_verified 不再丢弃——读回验证失败时把结论
-                # 带进结果文本，让模型和用户都能看到"写入成功但内容不对"。
-                fill_verified = result.get("fill_verified")
-                if fill_verified is False:
-                    summary = "⚠ 读回验证不一致，写入内容可能未生效。" + summary
-                elif fill_verified is None and "fill_verified" in result:
-                    summary = summary + "（读回验证无法自动完成，请目视核对）"
-                result = summary
-            elif "message" in result:
-                result = str(result.get("message") or "")
+        started_at = time.time()
+        raw_result = capabilities.execute(name, value)
+        try:
+            verified, note = capabilities.verify(name, value)
+        except Exception as exc:
+            verified, note = False, f"验证异常：{exc}"
+        action_result = normalize_action_result(
+            name, raw_result,
+            verified=verified, verification_note=note,
+            started_at=started_at, finished_at=time.time(),
+        )
+        result = action_result.text
+        if action_result.verification_note:
+            result = f"{result} {action_result.verification_note}".strip()
+        undo_backup = action_result.undo_receipt
         if capabilities.has_undo(name):
             undo_value = dict(value) if isinstance(value, dict) else value
             if undo_backup and isinstance(undo_value, dict):
                 undo_value["result"] = {"backup": undo_backup}
             last_undo = (name, undo_value, result)
             _save_last_undo(last_undo)
-        try:
-            verified, note = capabilities.verify(name, value)
-        except Exception as exc:
-            verified, note = False, f"验证异常：{exc}"
-        if note:
-            result = f"{result} {note}"
-        return (result, ("completed" if verified is not False else "unknown"),
-                image_url, undo_backup)
+        return action_result.to_legacy()
 
     def _undo_prompt(name, value):
         """按能力名生成撤销确认文案；返回 (标题, 正文)，不支持则返回 None。"""

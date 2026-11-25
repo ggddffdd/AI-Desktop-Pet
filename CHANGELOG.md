@@ -1,5 +1,46 @@
 # 更新日志
 
+## v0.13.0 — 2026-11-25 — 架构审查落地：统一结果契约 + AgentRuntime 自主调度
+
+按外部架构审查（docs/ARCH-REVIEW-2026-11-25.md）的三项剩余建议全量落地。
+全双工语音 / 提权执行代理按结论放远期，未动。
+
+### ① unknown 截图保留
+- `ai_client.py` 的 `if not ok: action_image = None` 改为 `if not approved`：
+  失败/unknown 结果最需要画面核对，截图与视觉模型切换照常保留，提示改为
+  「请先核对画面判断真实状态，不得盲目重放」；用户明确拒绝（动作未执行）才丢图。
+- 判据：unknown / failed 保留多模态截图、cancelled 丢弃（tests/test_vision_evidence_loop.py）。
+
+### ② 统一 ActionResult 契约（app/action_result.py，新增）
+- 三类历史结果（UI dict / 文件 dict / 字符串）无损归一化为单一真相源：
+  `execution_status` / `verification`（verified/failed/unverifiable/unknown）/
+  `observation`（含截图引用）/ `undo_receipt` / `idempotency_key` / 时间戳。
+- `main.execute_verified` 改用契约构造，对外仍保持 4 元组兼容（655 条既有判据不受影响）；
+  修正审查指出的 `verified=None → completed` 混淆——None 现为 unverifiable → 对外 unknown。
+- `fill_verified=False` 在契约里降级为 failed 并保留警告文本；截图 base64 绝不进文本/日志。
+- 判据：11 条（tests/test_action_result.py）+ 既有源码判据升级为行为判据。
+
+### ③ AgentRuntime 抽取（app/agent_runtime.py，新增）
+- 独立于 Qt 的任务状态机：持有 WorkflowRuntime（复用拓扑/依赖/失败策略/预算），
+  提供 `actionable()/claim()/complete()/recover()/check_budget()`。
+- 追加式事件日志 EventJournal（plan/claim/verified/result/aborted/replan/
+  interrupted/task_end），幂等键 + 验证结论 + 观察证据（不落 base64），可 JSONL 导出。
+- 恢复对账 `recover()`：verified→skip、unknown/认领未完成→reobserve（绝不盲目
+  重放有副作用的动作）、未认领→pending。
+- 三道预算闸：副作用数 / 模型轮数 / 墙钟秒数。
+- ChatWorker 真实接线（非平行实现）：计划批准后建立 Runtime，底层 WorkflowRuntime
+  共享；每步执行前 claim、执行后用统一契约 complete；收尾催办从「还有 N 步」
+  升级为运行时给出的精确规格（工具名+参数+来源序号）——调度由运行时决定，
+  模型负责执行与解释，不再是唯一步骤指针。
+
+### 验证
+- 14 条 Runtime 判据 + 11 条契约判据 + 既有判据升级；全量 **681/681 绿**（3 skip）。
+- 7 轮变异验证全红：① 截图丢弃回退（2 红）；② None→completed 回退（5 红）、
+  fill_verified 不降级（2 红）；③ recover 不区分验证结论（1 红）、不创建 Runtime（2 红）。
+- 端到端真链路冒烟 3/3（tools/e2e_smoke_v012.py）：真 ActionWorker + 真 capabilities
+  + 真文件写入 + 备份凭据 + 催办 + 回滚 + Runtime 事件日志/恢复对账。
+- 开发版真启动存活验证（PID 存活、无 crash.log）。
+
 ## v0.12.0 — 2026-11-25 — 长任务扩展：断链修复 + 凭据回滚 + 上限提升 + 收尾催办
 
 ### P0 修复

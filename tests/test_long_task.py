@@ -108,16 +108,22 @@ class ExecuteVerifiedCredentialTests(unittest.TestCase):
 
 
 class FillVerifiedNotDroppedTests(unittest.TestCase):
-    """fill_verified=False 必须进结果文本（此前被静默丢弃）。"""
+    """fill_verified=False 必须进结果文本（此前被静默丢弃）。
+
+    v0.13.0：归一化逻辑从 main.py 源码挪进 app.action_result 统一契约，
+    判据从「源码含字符串」升级为「行为真实验证」——防劣化更强。
+    """
 
     def test_fill_verified_false_warns_in_summary(self):
-        main_mod = os.path.join(
-            os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "main.py"
+        from app.action_result import normalize_action_result
+        result = normalize_action_result(
+            "ui_fill",
+            {"summary": "已填写控件", "fill_verified": False},
+            verified=True,
         )
-        with open(main_mod, encoding="utf-8") as fh:
-            src = fh.read()
-        self.assertIn("fill_verified", src)
-        self.assertIn("读回验证不一致", src)
+        self.assertIn("读回验证不一致", result.text)
+        self.assertEqual(result.verification, "failed")
+        self.assertEqual(result.to_legacy()[1], "unknown")
 
 
 class LimitRaiseTests(unittest.TestCase):
@@ -229,6 +235,15 @@ class PlanNudgeTests(unittest.TestCase):
             if m.get("role") == "user" and str(m.get("content", "")).startswith("[系统]")
         ]
         self.assertEqual(len(nudges), 1, "催办必须恰好一次")
+        # v0.13.0：AgentRuntime 接线生效——精确步骤规格 + 事件日志
+        self.assertIn("运行时指定的下一步", str(nudges[0]["content"]))
+        self.assertIn("open_website", str(nudges[0]["content"]))
+        runtime = worker.agent_runtime
+        self.assertIsNotNone(runtime, "计划批准后必须建立 AgentRuntime")
+        kinds = [e["kind"] for e in runtime.journal.events()]
+        self.assertIn("plan", kinds)
+        self.assertIn("replan", kinds)
+        self.assertIn("task_end", kinds)
 
     @patch("app.ai_client.call_api")
     def test_no_nudge_when_plan_fully_executed(self, mock_api):

@@ -238,6 +238,22 @@ class E2ESmoke(unittest.TestCase):
         self.assertEqual(worker.max_steps, 8)
         self.assertEqual(worker._vision_model_override(), "agnes-vision-test")
 
+        # v0.13.0：AgentRuntime 真链接线——事件日志、统一契约、恢复对账。
+        runtime = worker.agent_runtime
+        self.assertIsNotNone(runtime, "真执行链路必须建立 AgentRuntime")
+        kinds = [e["kind"] for e in runtime.journal.events()]
+        for expected in ("plan", "claim", "verified", "replan", "task_end"):
+            self.assertIn(expected, kinds, f"事件日志缺 {expected}: {kinds}")
+        recovery = runtime.recover()
+        self.assertTrue(
+            all(s["action"] in ("skip", "reobserve", "pending")
+                for s in recovery["steps"])
+        )
+        self.assertTrue(
+            all(s["idempotency_key"] for s in recovery["steps"]),
+            "恢复建议必须带幂等键"
+        )
+
     # ------------------------------------------------------------------
     def test_workflow_failure_marks_has_failure(self):
         """D：步骤被拒 → last_workflow_has_failure=True（不执行任何动作）。"""

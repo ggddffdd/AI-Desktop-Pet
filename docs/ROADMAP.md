@@ -34,6 +34,16 @@
 
 端到端实测（tools/e2e_smoke_v012.py，3/3 绿）：真 ChatWorker → 真计划批准 → 真 ActionWorker（revalidate/execute/verify）→ 真实文件写入 → .bak 备份凭据落地 → 催办补完 → completed；被拒步骤 → last_workflow_has_failure=True 且文件不被改动。
 
+## v0.13.0 — 架构审查落地（当前版本）
+
+外部审查 docs/ARCH-REVIEW-2026-11-25.md 剩余三项全部完成（全双工语音/提权代理按结论放远期）：
+
+1. **unknown 截图保留**：失败/不确定结果保留截图 + 视觉模型切换；只有用户拒绝（动作未执行）才丢图。
+2. **统一 ActionResult 契约**（app/action_result.py）：三类历史结果归一化为单一真相源（execution / verification / observation / undo_receipt / idempotency_key / 时间戳）；`verified=None` 不再冒充成功。
+3. **AgentRuntime 抽取**（app/agent_runtime.py）：独立于 Qt 的任务状态机 + 追加式事件日志 + 幂等恢复对账 + 三道预算闸；ChatWorker 真接线，催办携带运行时给定的精确步骤规格，调度不再由模型独扛。
+
+验证：681/681 全量绿 + 7 轮变异全红 + 真链路冒烟含 Runtime 事件日志/恢复对账 + 真启动验证。
+
 ## Phase 1 — 把"一件事"做成闭环（已完成主体）
 
 已完成：AgentRuntime 工具循环与确认握手；任务运行时（进度条/只读有限重试/副作用不重放）；断点续跑（步骤状态/续跑选择/已完成动作不重放）；计划预览与批量确认；设置窗口六页；单实例 + 命令行 IPC；流式输出；会话记忆（SQLite）；滚动摘要与长期记忆；费用统计与预算告警；操作审计 + 查看器；任务记录；执行后验证；全屏自动隐藏；Explorer 右键；桌宠 GIF 五状态 + 皮肤系统（v0.10）；Token/费用；网络策略；M1 能力注册表；M2 权限中心 v1；Edge CDP 浏览器 v1；系统动作面 v1；打包与首启 v1。
@@ -69,7 +79,7 @@ cd D:\AI-Desktop-Pet
 & "C:\Users\xyb\AppData\Local\Programs\Python\Python312\python.exe" -m unittest discover -s tests -v
 ```
 
-当前：655 项单元测试 + 3 项端到端真链路冒烟（tools/e2e_smoke_v012.py）。涉及第三方库 API 的改动（sherpa-onnx/pywinauto 等）必须带真库测试，不能只靠 mock；接线类改动必须真启动验证。
+当前：681 项单元测试 + 3 项端到端真链路冒烟（tools/e2e_smoke_v012.py，含 v0.13.0 Runtime 断言）。涉及第三方库 API 的改动（sherpa-onnx/pywinauto 等）必须带真库测试，不能只靠 mock；接线类改动必须真启动验证。
 
 ## 变异测试纪律（v0.12.0 起固化）
 

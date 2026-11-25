@@ -1,0 +1,206 @@
+"""统一动作结果契约（v0.13.0，架构审查阶段 0 第 2 条）。
+
+背景：历史上动作返回三类形态——
+1. 软件操作（ui_actions）：``{"summary", "window", "evidence", "fill_verified"}``；
+2. 文件/办公写入（file_ops/office_ops）：``{"message", "backup"}``；
+3. 其他能力：普通字符串。
+
+main.execute_verified 过去只抽文本、丢掉验证结论与观察证据，再把
+``verified is None``（没有验证能力）与 ``True``（验证通过）都算 completed，
+把"不知道"当"成功"。v0.12.0 修了 undo 凭据断链和 fill_verified 丢弃，
+但三类结果并存的根因没变。
+
+本模块提供单一真相源 ``ActionResult``：
+- ``execution_status``：executed / failed（是否实际执行）；
+- ``verification``：verified / unverifiable / failed / unknown（独立于执行状态）；
+- ``observation``：窗口指纹、控件读回结论、截图引用（base64 绝不进文本）；
+- ``undo_receipt``：备份路径等恢复凭据（独立于结果文本）；
+- ``idempotency_key``：动作名 + 规范化参数指纹（供事件日志/续跑对账）；
+- ``started_at`` / ``finished_at``：时间戳。
+
+兼容策略：既有 ActionWorker / Signal / 4 元组返回形态保持不动，
+``normalize_action_result`` 只做无损归一化；本模块不依赖 Qt、不依赖 main，
+可被 AgentRuntime 直接消费。
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import time
+from dataclasses import dataclass, field
+from typing import Any, Dict, Optional
+
+
+VALID_EXECUTION = frozenset({"executed", "failed"})
+VALID_VERIFICATION = frozenset({"verified", "unverifiable", "failed", "unknown"})
+
+
+@dataclass
+class ActionResult:
+    """一次动作执行的结构化结果。所有字段都是普通 Python 值，可 JSON 序列化。"""
+
+    name: str
+    text: str
+    execution_status: str = "executed"
+    verification: str = "unknown"
+    verification_note: str = ""
+    observation: Dict[str, Any] = field(default_factory=dict)
+    undo_receipt: Optional[str] = None
+    idempotency_key: str = ""
+    plan_step: Optional[int] = None
+    started_at: float = 0.0
+    finished_at: float = 0.0
+
+    def __post_init__(self):
+        if self.execution_status not in VALID_EXECUTION:
+            raise ValueError(f"非法 execution_status: {self.execution_status}")
+        if self.verification not in VALID_VERIFICATION:
+            raise ValueError(f"非法 verification: {self.verification}")
+        self.text = str(self.text or "")
+        self.name = str(self.name or "")
+        self.observation = dict(self.observation or {})
+
+    @property
+    def ok(self) -> bool:
+        """真正成功 = 已执行且验证通过——unknown/unverifiable 不算成功。"""
+        return self.execution_status == "executed" and self.verification == "verified"
+
+    @property
+    def image_url(self) -> Optional[str]:
+        image = self.observation.get("image")
+        return str(image) if isinstance(image, str) and image.startswith("data:image/") else None
+
+    @property
+    def duration_ms(self) -> float:
+        if not self.started_at or not self.finished_at:
+            return 0.0
+        return max(0.0, (self.finished_at - self.started_at) * 1000.0)
+
+    def to_legacy(self):
+        """转回 main.py 历史 4 元组 (text, status, image_url, undo_backup)。
+
+        status 映射保持历史语义（completed / unknown / failed），
+        这样 ActionWorker Signal、chat.resolve_action 与全部既有测试不受影响。
+        """
+        if self.execution_status == "failed":
+            status = "failed"
+        elif self.verification == "verified":
+            status = "completed"
+        else:
+            # v0.12.0 语义：验证失败/未知都报 unknown——副作用可能已发生，
+            # 绝不让主链路把它当 completed 自动重放。
+            status = "unknown"
+        return (self.text, status, self.image_url, self.undo_receipt)
+
+    def to_event(self) -> Dict[str, Any]:
+        """事件日志条目（AgentRuntime 阶段 1 消费；不落 base64 到日志文本）。"""
+        observation = dict(self.observation)
+        image = observation.pop("image", None)
+        return {
+            "name": self.name,
+            "text": self.text,
+            "execution_status": self.execution_status,
+            "verification": self.verification,
+            "verification_note": self.verification_note,
+            "observation": observation,
+            "has_image": bool(image),
+            "undo_receipt": self.undo_receipt,
+            "idempotency_key": self.idempotency_key,
+            "plan_step": self.plan_step,
+            "started_at": self.started_at,
+            "finished_at": self.finished_at,
+        }
+
+
+def idempotency_key(name: str, value: Any) -> str:
+    """动作名 + 规范化参数的稳定指纹。供事件日志对账与精确续跑。
+
+    对 dict 递归排序，路径类参数原样保留（大小写敏感由调用方保证）；
+    非 JSON 可序列化值转 repr，绝不因异常中断执行链路。
+    """
+    try:
+        normalized = json.dumps(value, sort_keys=True, ensure_ascii=False, default=repr)
+    except Exception:
+        normalized = repr(value)
+    raw = f"{name}|{normalized}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def normalize_action_result(
+    name: str,
+    raw: Any,
+    *,
+    verified: Optional[bool] = None,
+    verification_note: str = "",
+    idempotency_key_value: str = "",
+    plan_step: Optional[int] = None,
+    started_at: float = 0.0,
+    finished_at: Optional[float] = None,
+) -> ActionResult:
+    """把三类历史结果无损归一化为 ActionResult。
+
+    ``verified``：
+    - True  → verified（执行成功且验证通过）
+    - False → failed（验证失败，执行状态仍 executed——副作用可能已发生，禁止重放）
+    - None  → unverifiable（没有验证能力，明确区别于"成功"）
+    不传（默认 None）时同样视为 unverifiable，不再把"不知道"当 completed。
+
+    ``fill_verified``（ui_actions 读回结论）在 observation 里单独保留：
+    False 时 verification 降级为 failed——读回不一致就是验证失败，不能再算通过。
+    """
+    text = ""
+    observation: Dict[str, Any] = {}
+    undo_receipt = None
+
+    if isinstance(raw, dict):
+        undo_receipt = raw.get("backup") or None
+        if "summary" in raw:
+            text = str(raw.get("summary") or "")
+            evidence = raw.get("evidence")
+            if isinstance(evidence, dict):
+                observation = dict(evidence)
+                image = evidence.get("image")
+                if isinstance(image, str) and image.startswith("data:image/"):
+                    observation["image"] = image
+            window = raw.get("window")
+            if window:
+                observation["window"] = window
+            if "fill_verified" in raw:
+                fill = raw.get("fill_verified")
+                observation["fill_verified"] = fill
+                if fill is False:
+                    verified = False
+                    warning = "读回验证不一致，写入内容可能未生效。"
+                    text = warning + text  # v0.12.0 行为：警告必须进结果文本
+                    verification_note = warning + verification_note
+                elif fill is None:
+                    warning = "读回验证无法自动完成，请目视核对。"
+                    text = text + "（" + warning + "）"
+                    verification_note = verification_note or warning
+        elif "message" in raw:
+            text = str(raw.get("message") or "")
+        else:
+            text = json.dumps(raw, ensure_ascii=False, default=repr)
+    else:
+        text = str(raw or "")
+
+    if verified is True:
+        status = "verified"
+    elif verified is False:
+        status = "failed"
+    else:
+        status = "unverifiable"
+
+    return ActionResult(
+        name=name,
+        text=text,
+        execution_status="executed",
+        verification=status,
+        verification_note=str(verification_note or ""),
+        observation=observation,
+        undo_receipt=str(undo_receipt) if undo_receipt else None,
+        idempotency_key=idempotency_key_value or idempotency_key(name, raw),
+        plan_step=plan_step,
+        started_at=float(started_at or 0.0),
+        finished_at=float(finished_at if finished_at is not None else time.time()),
+    )

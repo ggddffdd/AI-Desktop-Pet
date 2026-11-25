@@ -6,7 +6,8 @@
 2. ActionWorker.ok 第五参数携带 image_url。
 3. ChatWorker 收到带图的动作结果后：payload 附 visual_note、tool 消息是
    [text, image_url] 多模态内容、切换 deepseek-flash 视觉模型。
-4. 失败/取消的动作不带图、不切视觉模型。
+4. 失败/unknown 的动作保留截图并切视觉模型（越不确定越需要画面核对）；
+   用户明确取消（approved=False，动作根本没执行）时不带图、不切视觉模型。
 """
 import base64
 import json
@@ -157,17 +158,27 @@ class ChatWorkerVisionPayloadTests(unittest.TestCase):
         payload = json.loads(content)
         self.assertNotIn("visual_note", payload)
 
-    def test_failed_action_drops_image_and_model_switch(self):
+    def test_unknown_action_keeps_image_for_reobservation(self):
+        """改坏必红：unknown 结果最需要画面核对，截图不得丢弃。"""
         calls, ok, errors = self._run_with_image(
             approved=True, status="unknown", image=_PNG_DATA_URL)
-        # status=unknown → ok=False → 不得带图
         second_messages = calls[1][0]
         tool_messages = [m for m in second_messages if m.get("role") == "tool"]
         content = tool_messages[0]["content"]
-        self.assertIsInstance(content, str, "失败动作不得携带截图")
-        payload = json.loads(content)
-        self.assertFalse(payload["ok"])
-        self.assertEqual(calls[1][1], None)
+        self.assertIsInstance(content, list, "unknown 动作必须保留多模态截图证据")
+        payload = json.loads(content[0]["text"])
+        self.assertFalse(payload["ok"], "unknown 仍是不成功")
+        self.assertIn("visual_note", payload)
+        self.assertEqual(content[1]["type"], "image_url")
+        self.assertEqual(content[1]["image_url"]["url"], _PNG_DATA_URL)
+        self.assertEqual(calls[1][1], "deepseek-flash", "带图必须切视觉模型")
+
+    def test_failed_action_keeps_image_for_reobservation(self):
+        calls, ok, errors = self._run_with_image(
+            approved=True, status="failed", image=_PNG_DATA_URL)
+        content = [m for m in calls[1][0] if m.get("role") == "tool"][0]["content"]
+        self.assertIsInstance(content, list, "failed 动作也必须保留截图")
+        self.assertEqual(json.loads(content[0]["text"])["status"], "failed")
 
     def test_cancelled_action_drops_image(self):
         calls, ok, errors = self._run_with_image(

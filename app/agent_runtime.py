@@ -1,0 +1,266 @@
+"""AgentRuntime：独立于 Qt 的任务状态机（v0.13.0，架构审查阶段 1）。
+
+为什么需要：此前连续执行是"模型发工具调用 → UI 确认 → 执行一步 → 回灌 →
+模型再发下一步"，模型是唯一步骤指针；模型少发一步/发错参数/提前宣告完成，
+任务就停住。workflow.WorkflowRuntime 已经有拓扑排序/依赖/失败策略/上限，
+但只是纯决策状态，没人驱动它。
+
+AgentRuntime 把"调度"从模型工具循环里抽出来：
+- 持有 WorkflowRuntime（复用纯逻辑，不重写调度算法）与已批准计划；
+- ``next_actionable()`` 返回当前可执行的下一步（带规范化参数、幂等键、风险）；
+- ``claim(step)`` / ``complete(result)`` 用统一 ActionResult 契约记录；
+- 追加式事件日志（TaskEvent）：plan / claim / executed / verified / aborted /
+  replan / interrupted —— 可落 SQLite 或 JSONL，供精确续跑对账；
+- 预算：动作数、模型轮数、墙钟时间三道闸；
+- 恢复：``recover()`` 按幂等键对账，已执行且验证通过的步骤跳过，
+  unknown 的步骤重新观察（绝不盲目重放有副作用的动作）。
+
+边界：
+- 不碰 Qt、不碰网络、不直接执行动作——动作仍由 UI 层 ActionWorker +
+  capabilities 执行（安全闸门一点不放宽），Runtime 只做状态推进与观察记录。
+- 高风险步骤不因 all_once 免确认（沿用既有 workflow 与 UI 层策略）。
+- 不支持全双工语音 / 提权代理（远期阶段 3/4）。
+"""
+from __future__ import annotations
+
+import json
+import threading
+import time
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Optional
+
+from . import workflow
+from .action_result import ActionResult, idempotency_key
+
+
+@dataclass
+class TaskEvent:
+    """追加式任务事件（一条 = 一个不可变事实）。"""
+
+    seq: int
+    task_id: str
+    kind: str
+    payload: Dict[str, Any] = field(default_factory=dict)
+    at: float = 0.0
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "seq": self.seq,
+            "task_id": self.task_id,
+            "kind": self.kind,
+            "payload": dict(self.payload),
+            "at": self.at,
+        }
+
+
+class EventJournal:
+    """内存追加式事件日志（可序列化落盘；默认 500 条上限防无限增长）。"""
+
+    def __init__(self, task_id: str, max_events: int = 500):
+        self.task_id = str(task_id or "")
+        self.max_events = max(10, int(max_events or 500))
+        self._events: List[TaskEvent] = []
+        self._seq = 0
+        self._lock = threading.Lock()
+
+    def append(self, kind: str, **payload) -> TaskEvent:
+        with self._lock:
+            self._seq += 1
+            event = TaskEvent(
+                seq=self._seq,
+                task_id=self.task_id,
+                kind=str(kind or ""),
+                payload=dict(payload),
+                at=time.time(),
+            )
+            self._events.append(event)
+            if len(self._events) > self.max_events:
+                self._events.pop(0)
+            return event
+
+    def events(self) -> List[Dict[str, Any]]:
+        with self._lock:
+            return [e.to_dict() for e in self._events]
+
+    def of_kind(self, kind: str) -> List[Dict[str, Any]]:
+        return [e for e in self.events() if e.get("kind") == kind]
+
+    def to_jsonl(self) -> str:
+        return "\n".join(json.dumps(e, ensure_ascii=False) for e in self.events())
+
+
+class AgentRuntime:
+    """一次任务的运行时状态机（无 Qt / 无副作用执行）。"""
+
+    def __init__(
+        self,
+        task_id: str,
+        plan: workflow.WorkflowPlan,
+        *,
+        max_actions: Optional[int] = None,
+        max_model_calls: Optional[int] = None,
+        max_seconds: Optional[float] = None,
+        journal: Optional[EventJournal] = None,
+    ):
+        self.task_id = str(task_id or "")
+        if not isinstance(plan, workflow.WorkflowPlan):
+            raise TypeError("plan 必须是 WorkflowPlan")
+        self.plan = plan
+        self.workflow = plan.runtime(
+            max_side_effects=max(1, int(max_actions or workflow.DEFAULT_MAX_SIDE_EFFECTS)),
+            max_seconds=max(30.0, float(max_seconds or workflow.DEFAULT_MAX_SECONDS)),
+        )
+        self.workflow.start()
+        self.max_model_calls = max(1, int(max_model_calls or 32))
+        self.model_calls = 0
+        self.journal = journal or EventJournal(self.task_id)
+        self._claimed: Dict[int, str] = {}       # source_index -> idempotency_key
+        self._results: Dict[int, ActionResult] = {}
+        self._lock = threading.RLock()
+        self.journal.append(
+            "plan", title=str(getattr(plan, "title", "") or ""),
+            steps=len(plan.steps), approval_scope=plan.approval_scope,
+        )
+
+    # ---- 查询 ---------------------------------------------------------
+    def actionable(self) -> List[Dict[str, Any]]:
+        """当前可执行步骤（带规范化参数与幂等键），拓扑顺序。"""
+        with self._lock:
+            return [
+                self._spec(step) for step in self.workflow.actionable_steps()
+            ]
+
+    def next_actionable(self) -> Optional[Dict[str, Any]]:
+        steps = self.actionable()
+        return steps[0] if steps else None
+
+    def _spec(self, step: Dict[str, Any]) -> Dict[str, Any]:
+        value = step.get("value")
+        source = int(step.get("source_index", 0))
+        return {
+            "source_index": source,
+            "tool": step.get("tool", ""),
+            "arguments": value if isinstance(value, dict) else {"value": value},
+            "label": step.get("label", ""),
+            "risk": step.get("risk", "normal"),
+            "reason": step.get("reason", ""),
+            "depends_on": list(step.get("depends_on", ())),
+            "on_fail": step.get("on_fail", "abort"),
+            "value_key": step.get("value_key", ""),
+            "idempotency_key": self._claimed.get(source)
+            or idempotency_key(step.get("tool", ""), value),
+        }
+
+    # ---- 状态推进 -----------------------------------------------------
+    def claim(self, source_index: int) -> Dict[str, Any]:
+        """认领一步（执行前调用）：记 started 事件、锁定幂等键。"""
+        with self._lock:
+            step = next(
+                (s for s in self.plan.steps
+                 if int(s.get("source_index", 0)) == int(source_index)),
+                None,
+            )
+            if step is None:
+                raise ValueError(f"计划中没有步骤 {source_index}")
+            if self.workflow.is_blocked(int(source_index)) or self.workflow.is_aborted():
+                raise workflow.WorkflowError("该步骤依赖未满足或工作流已中止")
+            spec = self._spec(step)
+            self._claimed[int(source_index)] = spec["idempotency_key"]
+            self.journal.append(
+                "claim", source_index=int(source_index), tool=spec["tool"],
+                label=spec["label"], idempotency_key=spec["idempotency_key"],
+            )
+            return spec
+
+    def complete(self, source_index: int, result: ActionResult):
+        """一步完成（执行后调用）：用统一契约记账，推进底层 WorkflowRuntime。"""
+        with self._lock:
+            self.workflow.record(int(source_index), result.ok, to_legacy_status(result))
+            self._results[int(source_index)] = result
+            self.journal.append(
+                "verified" if result.verification == "verified" else "result",
+                source_index=int(source_index),
+                tool=result.name,
+                idempotency_key=self._claimed.get(int(source_index), ""),
+                execution_status=result.execution_status,
+                verification=result.verification,
+                verification_note=result.verification_note,
+                has_image=bool(result.image_url),
+                duration_ms=round(result.duration_ms, 1),
+            )
+            if self.workflow.is_aborted():
+                self.journal.append("aborted", reason="on_fail=abort 步骤失败")
+
+    def note_model_call(self):
+        with self._lock:
+            self.model_calls += 1
+
+    def check_budget(self):
+        """三道预算闸：动作数（底层 workflow）、模型轮数、墙钟秒数。"""
+        with self._lock:
+            self.workflow.check_limits()
+            if self.model_calls >= self.max_model_calls:
+                raise workflow.WorkflowError(
+                    f"任务模型调用达到上限（{self.max_model_calls} 轮），已停止"
+                )
+
+    def note_interrupt(self, reason: str = "用户打断"):
+        self.journal.append("interrupted", reason=str(reason or ""))
+
+    def note_replan(self, reason: str = ""):
+        self.journal.append("replan", reason=str(reason or ""))
+
+    def finish(self, status: str = "completed", reason: str = ""):
+        self.journal.append(
+            "task_end", status=str(status or ""), reason=str(reason or ""),
+            completed=self.workflow.completed_count(),
+            failed=self.workflow.has_failure(),
+        )
+
+    # ---- 恢复对账 -----------------------------------------------------
+    def recover(self) -> Dict[str, Any]:
+        """按事件日志对账，返回每一步的恢复建议（不自动执行）。
+
+        verified 且已记录 → skip；unknown/unverifiable → reobserve
+        （重新观察真实状态，绝不盲目重放有副作用的动作）；未认领 → pending。
+        """
+        with self._lock:
+            claimed_events = {
+                int(e["payload"]["source_index"]): e["payload"]["idempotency_key"]
+                for e in self.journal.of_kind("claim")
+            }
+            advice = []
+            for step in self.plan.steps:
+                source = int(step.get("source_index", 0))
+                result = self._results.get(source)
+                if result is not None:
+                    action = "skip" if result.verification == "verified" else "reobserve"
+                elif source in claimed_events:
+                    action = "reobserve"  # 认领过但没完成：可能已产生副作用
+                else:
+                    action = "pending"
+                advice.append({
+                    "source_index": source,
+                    "tool": step.get("tool", ""),
+                    "idempotency_key": claimed_events.get(source)
+                    or idempotency_key(step.get("tool", ""), step.get("value")),
+                    "action": action,
+                })
+            return {"task_id": self.task_id, "steps": advice}
+
+    @property
+    def is_complete(self) -> bool:
+        return self.workflow.is_complete()
+
+    @property
+    def has_failure(self) -> bool:
+        return self.workflow.has_failure() or self.workflow.is_aborted()
+
+    @property
+    def remaining(self) -> int:
+        return len(self.workflow.actionable_steps())
+
+
+def to_legacy_status(result: ActionResult) -> str:
+    """ActionResult → WorkflowRuntime.record 使用的 ok 判定（内部辅助）。"""
+    return "completed" if result.ok else "unknown"
