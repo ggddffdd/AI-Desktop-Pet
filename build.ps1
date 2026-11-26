@@ -1,6 +1,6 @@
 ﻿param(
     [string]$Python = "",
-    [string]$Version = "0.35.0"
+    [string]$Version = "0.35.1"
 )
 
 $ErrorActionPreference = "Stop"
@@ -96,6 +96,24 @@ if (Test-Path -LiteralPath $srcConfig) {
 }
 if (-not (Test-Path -LiteralPath (Join-Path $dist "AI-Desktop-Pet.exe"))) {
     throw "Build output is missing AI-Desktop-Pet.exe"
+}
+
+# v0.35.1：快捷方式自愈。历史踩坑——桌面「小伴桌宠.lnk」曾指向带时间戳的
+# 旧归档目录（old-20261124-014758），每次打包只归档旧目录、写同名新目录，
+# 快捷方式却从不更新，用户一直在跑修复前的老 EXE（唤醒词报错、形象被重置、
+# 新能力全没生效）。这里每次打包后把 .lnk 校正回固定新目录。失败只警告，
+# 不阻断打包（快捷方式缺失时用户仍可从 dist 目录手动启动）。
+$shortcutFix = Join-Path $root "tools\fix_shortcut.py"
+if (Test-Path -LiteralPath $shortcutFix) {
+    try {
+        $fixOut = & $Python $shortcutFix 2>&1
+        Write-Host ($fixOut | Out-String).Trim()
+        if ($LASTEXITCODE -ne 0) {
+            Write-Warning "快捷方式校正失败，请手动检查桌面「小伴桌宠.lnk」"
+        }
+    } catch {
+        Write-Warning "快捷方式校正异常：$($_.Exception.Message)"
+    }
 }
 
 $zip = Join-Path $root "dist\AI-Desktop-Pet-$Version-win64.zip"
