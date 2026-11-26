@@ -1,5 +1,25 @@
 # 更新日志
 
+## v0.34.0 — 2026-11-26 — 接入 BrowserSkill：用你已登录的浏览器干活
+
+大哥问「把 BrowserSkill 接入会不会更好一些」。实地核查：本机已装 `bsk` 0.5.0
++ Edge 扩展，而雪糕原有 `browser_*` 走自研 CDP 连的是**专用空 Edge 配置**，
+没有登录态——「打开网页」和「能在网页上干活」是两回事。先按官方流程真机验证
+daemon/PID/扩展/VOM 读回全绿，再动手接入（大哥拍板「先验证再动手」）。
+
+- **新模块 `app/browser_skill.py`**：argv 调用 bsk CLI（shell=False）、daemon
+  复用/保活（非 detached，随雪糕进程生命周期——实测 detached 会被 Windows Job
+  Object 拦、外部任务托管的 daemon 会随任务被回收）、会话 start/stop（Agent
+  Window 隔离，不碰用户标签）、只读 VOM 快照、写动作绑 session、错误如实报。
+  踩坑：`--json` 必须前置（`bsk --json status`，后置会静默返回纯文本）。
+- **六个工具**：`bsk_session_start`/`bsk_session_stop`（低风险）、`bsk_read`（只读）、
+  `bsk_navigate`/`bsk_click`/`bsk_fill`（高风险逐项确认）；独立开关
+  `allow_browser_skill` 默认开，设置页可关。旧 `browser_*` CDP 通道完整保留兜底。
+- **安全**：只收 @eN 引用/简单 CSS 选择器、URL 限 http(s)、拒密码/验证码/支付文本、
+  确认框显示填写预览、页面内容标注不可信、多浏览器不自动挑、写完必须回读核实。
+- **验收**：真机 bsk doctor 9/9 + 真会话导航 example.com 读回 VOM + 干净收尾；
+  E2E `tools/e2e_browser_skill.py` 15/15；1304/1304 全量；变异 7/7（累计 94 轮）。
+
 ## v0.33.0 — 2026-11-26 — 系统级 AI：解封 27 项能力，派单降级为可选
 
 大哥定调：「我要的是系统级 AI、AI 电脑，应该能控制电脑上的一切」，并确认

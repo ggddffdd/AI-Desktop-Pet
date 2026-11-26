@@ -97,6 +97,8 @@ DEFAULTS = {
         "allow_file_write": True,
         "allow_temp_cleanup": True,
         "allow_browser": False,
+        # BrowserSkill：用你已登录的真实浏览器干活（隔离 Agent Window），默认开。
+        "allow_browser_skill": True,
         "allow_clipboard": True,
         "allow_start_menu_apps": True,
         "allow_window_control": True,

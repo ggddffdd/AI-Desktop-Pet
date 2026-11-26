@@ -790,13 +790,23 @@ class SettingsPanel(QDialog):
         tab = QWidget()
         form = self._form(tab)
 
-        form.addRow(self._section("纯大脑权限（雪糕不亲自干活）"))
+        form.addRow(self._section("系统级 AI 权限（雪糕亲手干活 + 派单可选）"))
         form.addRow(
             self._hint(
-                "亲自办公、写文件、操作网页、打开文件、控制窗口媒体、点击或快捷键输入，"
-                "统一派给点名的 Agent；雪糕只思考、派活、收执验收和做系统维护。"
-                "已收回能力不再提供权限开关，旧配置值保留供内部引擎兼容，"
-                "但不会回退为雪糕亲自执行。"
+                "雪糕可直接操作电脑：开任意软件、写文件、办公、点击填表、按快捷键、操作网页。"
+                "需要专门 Agent 的活（如视频生成）再点名派单。删除文件、结束进程、付款类"
+                "高危动作永远逐项弹窗，自动档也不豁免。"
+            )
+        )
+
+        form.addRow(self._section("已登录浏览器（BrowserSkill）"))
+        self.allow_browser_skill_check = QCheckBox("允许操作已登录的浏览器（需装 BrowserSkill 扩展并启用连接）")
+        form.addRow("", self.allow_browser_skill_check)
+        form.addRow(
+            self._hint(
+                "开启后雪糕用你真实浏览器的登录态干活，走隔离的 Agent Window，不碰你自己的标签页；"
+                "需要登录的网站（邮箱/后台/云控制台）优先用这条通道。"
+                "密码、验证码、支付信息小伴不会填写，遇到这些步骤请你本人完成。"
             )
         )
 
@@ -1197,6 +1207,9 @@ class SettingsPanel(QDialog):
         permissions = self.config.get("permissions", {})
         if not isinstance(permissions, dict):
             permissions = {}
+        self.allow_browser_skill_check.setChecked(
+            bool(permissions.get("allow_browser_skill", True))
+        )
         self.allow_temp_cleanup_check.setChecked(
             bool(permissions.get("allow_temp_cleanup", True))
         )
@@ -1522,6 +1535,7 @@ class SettingsPanel(QDialog):
         # 隐藏的已收回能力仍供内部引擎兼容；只更新页面上的可见权限。
         permissions = dict(raw_permissions)
         permissions.update({
+            "allow_browser_skill": bool(self.allow_browser_skill_check.isChecked()),
             "allow_temp_cleanup": bool(self.allow_temp_cleanup_check.isChecked()),
             "allow_end_process": bool(self.allow_end_process_check.isChecked()),
             "allow_toggle_startup": bool(self.allow_toggle_startup_check.isChecked()),

@@ -161,9 +161,9 @@ class BrainOnlySettingsUiTests(unittest.TestCase):
         text = "\n".join(
             item.text() for item in self.panel.findChildren(QLabel)
         )
-        self.assertIn("亲自办公、写文件、操作网页", text)
-        self.assertIn("派给点名的 Agent", text)
-        self.assertIn("不会回退为雪糕亲自执行", text)
+        self.assertIn("系统级 AI 权限", text)
+        self.assertIn("雪糕可直接操作电脑", text)
+        self.assertIn("高危动作永远逐项弹窗", text)
 
     def test_retired_permission_values_survive_save_unchanged(self):
         legacy = {

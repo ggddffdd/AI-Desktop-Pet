@@ -18,7 +18,7 @@ MUTATIONS = [
         "new": '_BRAIN_DISABLED_ACTIONS = frozenset({"open_app", "ui_click", "mouse_click", "create_text_file", "open_website"})  # MUTATION',
         "tests": [
             "tests.test_brain_only_cut.BrainSubsetTests.test_disabled_set_is_empty",
-            "tests.test_brain_only_cut.BrainToolSurfaceTests.test_tools_count_is_59",
+            "tests.test_brain_only_cut.BrainToolSurfaceTests.test_tools_count_is_65",
         ],
     },
     {

@@ -39,6 +39,8 @@ ALWAYS_ON = frozenset({
     "clean_temp_files", "end_process", "toggle_startup", "rebuild_index",
     "network_repair", "open_settings",
     "read_ui_tree", "diagnose_uia", "ui_read_control",
+    # v0.34.0 BrowserSkill：新增 5 个写动作（只读 bsk_read 在 READONLY）。
+    "bsk_session_start", "bsk_session_stop", "bsk_navigate", "bsk_click", "bsk_fill",
 })
 # 19 个只读感知/记忆/计划/名册工具。
 READONLY = frozenset({
@@ -47,6 +49,7 @@ READONLY = frozenset({
     "browser_read", "search_files", "read_document", "propose_plan",
     "remember_fact", "remember_project", "list_projects", "clipboard_read",
     "list_start_menu_apps", "scan_temp_cleanup", "agent_scan", "list_agents",
+    "bsk_read",  # v0.34.0：只读 BrowserSkill 页面快照
 })
 
 
@@ -62,7 +65,7 @@ class BrainSubsetTests(unittest.TestCase):
 
     def test_brain_action_names_is_full_registry(self):
         self.assertEqual(capabilities.brain_action_names(), capabilities.action_names())
-        self.assertEqual(len(capabilities.brain_action_names()), 40)
+        self.assertEqual(len(capabilities.brain_action_names()), 45)
 
     def test_brain_action_names_equals_registry_minus_empty(self):
         self.assertEqual(
@@ -71,8 +74,8 @@ class BrainSubsetTests(unittest.TestCase):
         )
 
     def test_unlocked_plus_always_on_partition_registry(self):
-        # 27 解封 + 13 常驻 = 注册表 40，无交集、无遗漏。
-        self.assertEqual(len(capabilities.action_names()), 40)
+        # 27 解封 + 18 常驻（含 v0.34.0 的 5 个 bsk 写动作）= 注册表 45，无交集、无遗漏。
+        self.assertEqual(len(capabilities.action_names()), 45)
         self.assertFalse(UNLOCKED & ALWAYS_ON)
         self.assertEqual(UNLOCKED | ALWAYS_ON, capabilities.action_names())
 
@@ -117,10 +120,10 @@ class BrainToolSurfaceTests(unittest.TestCase):
         self.assertTrue(ALWAYS_ON.issubset(names))
         self.assertTrue(READONLY.issubset(names))
 
-    def test_tools_count_is_59(self):
-        # 40 动作 + 19 只读 = 59（v0.33.0 全开）。
-        self.assertEqual(len(ai_client.TOOLS), 59)
-        self.assertEqual(len(_tool_names(ai_client.TOOLS)), 59)
+    def test_tools_count_is_65(self):
+        # 45 动作 + 20 只读 = 65（v0.34.0 加入 BrowserSkill 六工具）。
+        self.assertEqual(len(ai_client.TOOLS), 65)
+        self.assertEqual(len(_tool_names(ai_client.TOOLS)), 65)
 
     def test_propose_plan_enum_is_full_actions(self):
         spec = next(
