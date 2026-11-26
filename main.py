@@ -1170,7 +1170,11 @@ def main():
             worker = ActionWorker(
                 name, details, policy, execute_verified, batch=batch_approved
             )
-            action_id = chat.begin_action(name, action_label, plan_step=plan_step)
+            # v0.48.0（自检 B14）：把「工具名#参数指纹」一起落盘，续跑按「工具 + 参数」封禁。
+            action_id = chat.begin_action(
+                name, action_label, plan_step=plan_step,
+                args_key=str(details.get("args_key") or ""),
+            )
 
             def on_ok(label, result, status, was_batch, image_url="", undo_backup=""):
                 # 工作流批量执行的可撤销动作记入整条回滚栈（仅成功完成的）。

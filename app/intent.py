@@ -86,25 +86,53 @@ def normalize_intent(payload, threshold=DEFAULT_CONFIDENCE_THRESHOLD):
     }
 
 
-def needs_clarification(value):
-    """只在分类失败被明确标记时可降级放行；低置信度必须追问。"""
+def _confidence_of(value):
+    try:
+        confidence = float(value.get("confidence", 0.0) or 0.0)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return confidence if math.isfinite(confidence) else None
+
+
+def _threshold_of(value):
+    threshold = value.get("threshold", DEFAULT_CONFIDENCE_THRESHOLD)
+    try:
+        return float(threshold)
+    except (TypeError, ValueError, OverflowError):
+        return DEFAULT_CONFIDENCE_THRESHOLD
+
+
+def is_uncertain(value):
+    """分类器自己拿不准：结果不是字典、类型未知、置信度读不出或低于阈值。
+
+    v0.48.0（自检 B12）：以前这几种情况直接以追问收尾，主模型不出场；
+    分类器抛异常反而放行。现在统一成「拿不准就交主模型判断」。
+    ``degraded``（分类器异常）没有可信的分类结果，不算「不确定的分类」。
+    """
     if not isinstance(value, dict):
         return True
     if value.get("degraded"):
         return False
     if value.get("kind") == "unknown":
         return True
-    try:
-        confidence = float(value.get("confidence", 0.0) or 0.0)
-    except (TypeError, ValueError, OverflowError):
+    confidence = _confidence_of(value)
+    if confidence is None:
         return True
-    threshold = value.get("threshold", DEFAULT_CONFIDENCE_THRESHOLD)
-    try:
-        threshold = float(threshold)
-    except (TypeError, ValueError, OverflowError):
-        threshold = DEFAULT_CONFIDENCE_THRESHOLD
-    if confidence < threshold:
-        return True
+    return confidence < _threshold_of(value)
+
+
+def needs_clarification(value):
+    """只在分类器有把握、且明确指出关键缺口时才直接追问。
+
+    v0.48.0（自检 B12）：类型未知 / 低置信度 / 结果不是字典一律返回 False，
+    交给主模型决定是追问还是动手（见 is_uncertain / intent_context）。
+    """
+    if not isinstance(value, dict):
+        return False
+    if value.get("degraded"):
+        return False
+    if is_uncertain(value):
+        return False
     # 模型标了需澄清，只要给出缺项或自然语言追问之一就拦下来问清楚；
     # 说话快时模型常只写 question 漏填 slots，不能因此放行让它瞎猜着干。
     return bool(value.get("needs_clarification")) and bool(
@@ -146,6 +174,18 @@ def intent_context(value):
     constraints = value.get("constraints") or []
     if constraints:
         parts.append("constraints=" + "；".join(map(str, constraints)))
+    # v0.48.0（自检 B12）：分类器拿不准时如实告诉主模型，由它决定追问还是动手。
+    if is_uncertain(value):
+        confidence = _confidence_of(value)
+        reason = (
+            "类型未知" if value.get("kind") == "unknown"
+            else "置信度读不出" if confidence is None
+            else f"置信度 {round(confidence, 2)} 低于阈值 {round(_threshold_of(value), 2)}"
+        )
+        parts.append(
+            f"分类不确定（{reason}）：请你自己判断用户这一轮想做什么；"
+            "关键信息缺失就先自然追问一句，不要猜着执行。"
+        )
     parts.append(
         "请按这些槽位理解本轮需求；目标、权限、人工发送与逐项确认规则均不因此放宽。"
     )

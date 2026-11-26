@@ -430,8 +430,12 @@ class ChatPanel(QWidget):
         self.input.setFocus()
         self.session_reset.emit()
 
-    def begin_action(self, name, detail, plan_step=0):
-        """Record a pre-execution intent so a crash cannot hide a side effect."""
+    def begin_action(self, name, detail, plan_step=0, args_key=""):
+        """Record a pre-execution intent so a crash cannot hide a side effect.
+
+        ``args_key``（v0.48.0）：「工具名#参数指纹」，由 _on_action_requested 按模型
+        传来的原始参数算出、经 action_proposed 带到 main 层；续跑时按它封禁重放。
+        """
         if self.memory is None:
             return 0
         task_id = int(self.current_task_id or 0)
@@ -439,7 +443,7 @@ class ChatPanel(QWidget):
             return 0
         try:
             action_id = self.memory.begin_task_action(
-                task_id, name, detail, plan_step=plan_step
+                task_id, name, detail, plan_step=plan_step, args_key=args_key
             )
             self._notify_task_changed()
             return int(action_id or 0)
@@ -808,7 +812,8 @@ class ChatPanel(QWidget):
             return
         self._prefetched = (list(worker.paths), blocks, notes)
 
-    def _start_worker(self, messages, model_override=None, resume_blocked=None):
+    def _start_worker(self, messages, model_override=None, resume_blocked=None,
+                      resume_blocked_keys=None):
         """Start one agent turn; callers have already created the task row."""
         agent = self.config.get("agent", {})
         self._reset_stream()
@@ -830,7 +835,7 @@ class ChatPanel(QWidget):
         self.worker = ai_client.ChatWorker(
             self.config, messages, memory_store=self.memory,
             model_override=model_override, resume_blocked=resume_blocked,
-            observer=observer,
+            resume_blocked_keys=resume_blocked_keys, observer=observer,
         )
         self.worker.finished_ok.connect(self._on_ok)
         self.worker.finished_err.connect(self._on_err)
@@ -868,8 +873,11 @@ class ChatPanel(QWidget):
         if not task:
             self.append_status("没有找到这条任务。")
             return False
-        if str(task.get("status", "")) != "interrupted":
-            self.append_status("只有已中断的任务可以继续；已完成或已取消的任务请重新发起。")
+        # v0.48.0：除「已中断」外，「已停止 / 出错 / 计划未走完」也能续跑；续跑不放宽权限。
+        if str(task.get("status", "")) not in memory.RESUMABLE_STATUSES:
+            self.append_status(
+                "这条任务不能继续：它还在运行，或者已经完成。已完成的任务请重新发起。"
+            )
             return False
         goal = str(task.get("goal", "") or "").strip()
         if not goal:
@@ -891,13 +899,18 @@ class ChatPanel(QWidget):
         prompt = task_resume.build_resume_prompt(task, actions, plan)
         env_text = self._current_env_text()
         messages = ai_client.build_messages(self.config, prompt, [], env_text)
+        # v0.48.0（自检 B14）：带参数指纹的动作行按「工具 + 参数」封禁，
+        # 没有指纹的旧行仍按工具名封禁。
         blocked = task_resume.replay_blocked_action_names(actions)
+        blocked_keys = task_resume.replay_blocked_keys(actions)
         self.append_status(
-            f"↻ 继续任务 #{task_id}：{goal[:120]}；已完成动作不会自动重放，"
+            f"↻ 继续任务 #{task_id}：{goal[:120]}；已执行过的动作不会自动重放，"
             "新的电脑操作仍需确认。"
         )
         try:
-            self._start_worker(messages, resume_blocked=blocked)
+            self._start_worker(
+                messages, resume_blocked=blocked, resume_blocked_keys=blocked_keys
+            )
         except Exception as exc:
             self._finish_task("failed", f"续跑启动失败：{exc}")
             self.append_status(f"续跑启动失败：{exc}")
@@ -1172,6 +1185,8 @@ class ChatPanel(QWidget):
             # P2-8：all_once 必须透传到 main 层，否则 main 恒读 False，
             # 整条授权对高危步骤实际失效（与设置页教学不符）。
             "all_once": all_once,
+            # v0.48.0（自检 B14）：按模型原始参数算指纹，main 层执行前随动作行落盘。
+            "args_key": task_resume.action_key(name, arguments),
         })
 
     def resolve_action(self, request_id, approved, message, status=None, image_url=None,

@@ -93,6 +93,7 @@ CREATE TABLE IF NOT EXISTS task_actions (
     agent_id TEXT NOT NULL DEFAULT '',
     exit_code INTEGER,
     receipt TEXT NOT NULL DEFAULT '',
+    args_key TEXT NOT NULL DEFAULT '',
     created_at REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_task_actions_task ON task_actions(task_id, id);
@@ -134,6 +135,10 @@ CREATE INDEX IF NOT EXISTS idx_eval_runs_tier ON eval_runs(tier, id);
 """
 
 TASK_STATUSES = {"running", "completed", "incomplete", "failed", "cancelled", "interrupted"}
+
+# v0.48.0：可以点「继续任务」的状态。已完成的不能续跑（要再做请重新发起）。
+# 续跑不放宽任何权限：每个动作照常确认，已执行过的动作不重放。
+RESUMABLE_STATUSES = frozenset({"interrupted", "cancelled", "failed", "incomplete"})
 
 
 class MemoryStore:
@@ -198,6 +203,12 @@ class MemoryStore:
             if "receipt" not in action_columns:
                 self._conn.execute(
                     "ALTER TABLE task_actions ADD COLUMN receipt TEXT NOT NULL DEFAULT ''"
+                )
+            # v0.48.0（自检 B14）：动作行记「参数指纹」，续跑按「工具 + 参数」封禁。
+            # 旧行没有指纹（空串），续跑时仍按工具名拦。
+            if "args_key" not in action_columns:
+                self._conn.execute(
+                    "ALTER TABLE task_actions ADD COLUMN args_key TEXT NOT NULL DEFAULT ''"
                 )
             self._conn.commit()
 
@@ -689,7 +700,7 @@ class MemoryStore:
 
     def _insert_task_action(
         self, task_id, action, detail="", approved=False, result="", status="", plan_step=0,
-        receipt=None,
+        receipt=None, args_key="",
     ):
         task_id = int(task_id or 0)
         if task_id <= 0:
@@ -699,8 +710,8 @@ class MemoryStore:
         with self._lock:
             cursor = self._conn.execute(
                 "INSERT INTO task_actions(task_id, action, detail, approved, result, status, "
-                "plan_step, agent_id, exit_code, receipt, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "plan_step, agent_id, exit_code, receipt, args_key, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     task_id,
                     str(action or "")[:200],
@@ -712,6 +723,7 @@ class MemoryStore:
                     agent_id,
                     exit_code,
                     receipt_json,
+                    str(args_key or "")[:200],
                     now,
                 ),
             )
@@ -721,10 +733,15 @@ class MemoryStore:
             self._conn.commit()
             return int(cursor.lastrowid)
 
-    def begin_task_action(self, task_id, action, detail="", plan_step=0):
-        """Write an intent row before the side effect; it is the crash marker."""
+    def begin_task_action(self, task_id, action, detail="", plan_step=0, args_key=""):
+        """Write an intent row before the side effect; it is the crash marker.
+
+        ``args_key``（v0.48.0）是「工具名#参数指纹」，续跑时据此按「工具 + 参数」封禁；
+        不传则为空串，续跑时退回按工具名封禁。
+        """
         return self._insert_task_action(
-            task_id, action, detail, True, "开始执行，结果尚未记录", "started", plan_step=plan_step
+            task_id, action, detail, True, "开始执行，结果尚未记录", "started",
+            plan_step=plan_step, args_key=args_key,
         )
 
     def finish_task_action(
@@ -797,17 +814,22 @@ class MemoryStore:
         return dict(row) if row is not None else None
 
     def mark_task_resumed(self, task_id):
-        """Move one interrupted task back to running for an explicit resume."""
+        """Move one unfinished task back to running for an explicit resume.
+
+        v0.48.0：除「已中断」外，「已停止 / 出错 / 计划未走完」也能续跑（见
+        RESUMABLE_STATUSES）；「已完成」照旧不能续跑。
+        """
         task_id = int(task_id or 0)
         if task_id <= 0:
             return False
         now = time.time()
+        placeholders = ",".join("?" for _ in RESUMABLE_STATUSES)
         with self._lock:
             cursor = self._conn.execute(
                 "UPDATE tasks SET status='running', error='', "
                 "resume_count=resume_count+1, resume_choice='continue', updated_at=? "
-                "WHERE id=? AND status='interrupted'",
-                (now, task_id),
+                f"WHERE id=? AND status IN ({placeholders})",
+                (now, task_id, *sorted(RESUMABLE_STATUSES)),
             )
             self._conn.commit()
             return cursor.rowcount > 0
@@ -859,7 +881,7 @@ class MemoryStore:
         with self._lock:
             rows = self._conn.execute(
                 "SELECT id, action, detail, approved, result, status, plan_step, "
-                "agent_id, exit_code, receipt, created_at "
+                "agent_id, exit_code, receipt, args_key, created_at "
                 "FROM task_actions WHERE task_id=? ORDER BY id ASC LIMIT ?",
                 (task_id, limit),
             ).fetchall()

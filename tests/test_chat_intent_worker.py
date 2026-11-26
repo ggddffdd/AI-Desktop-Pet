@@ -1,4 +1,4 @@
-"""ChatWorker 结构化意图预判：低置信度只追问，正常请求不改变工具闸门。"""
+"""ChatWorker 结构化意图预判：拿不准交主模型，有把握的缺口才直接追问。"""
 import json
 import os
 import unittest
@@ -41,12 +41,37 @@ class ChatIntentWorkerTests(unittest.TestCase):
             self.app.processEvents()
         return result, seen, worker
 
-    def test_low_confidence_returns_clarification_without_tool_model_call(self):
+    def test_low_confidence_goes_to_main_model_with_uncertain_note(self):
+        # v0.48.0（自检 B12）：以前低置信度直接以追问收尾、主模型不出场；
+        # 现在带着「分类不确定」的提示交主模型，由它决定追问还是动手。
         result, seen, worker = self._run({
             "kind": "delegate", "target": "", "confidence": 0.3,
             "missing_slots": ["target"], "question": "",
         })
-        self.assertIn("目标", result["ok"])
+        self.assertEqual(result["ok"], "正常回答")
+        self.assertEqual(len(seen), 1)
+        context = "\n".join(str(item.get("content")) for item in seen[0])
+        self.assertIn("分类不确定", context)
+        self.assertIn("不要猜着执行", context)
+        worker.deleteLater()
+
+    def test_unknown_kind_goes_to_main_model(self):
+        result, seen, worker = self._run({
+            "kind": "unknown", "confidence": 0.9, "missing_slots": [], "question": "",
+        })
+        self.assertEqual(result["ok"], "正常回答")
+        self.assertEqual(len(seen), 1)
+        context = "\n".join(str(item.get("content")) for item in seen[0])
+        self.assertIn("类型未知", context)
+        worker.deleteLater()
+
+    def test_confident_gap_still_asks_directly(self):
+        # 分类器有把握且明确指出缺项：仍直接追问，不多花一次主模型调用（语音场景）。
+        result, seen, worker = self._run({
+            "kind": "clarify", "confidence": 0.9, "needs_clarification": True,
+            "missing_slots": ["content"], "question": "给媳妇儿发什么内容？",
+        })
+        self.assertEqual(result["ok"], "给媳妇儿发什么内容？")
         self.assertEqual(seen, [])
         worker.deleteLater()
 

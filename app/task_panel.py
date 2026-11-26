@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import batch_presentation
+from .memory import RESUMABLE_STATUSES
 
 STATUS_LABELS = {
     "running": "进行中",
@@ -239,7 +240,9 @@ class TaskPanel(QDialog):
         self.status.setStyleSheet("color: #777;")
         footer.addWidget(self.status, 1)
         self.continue_btn = QPushButton("继续任务")
-        self.continue_btn.setToolTip("仅对已中断任务可用；已完成动作不会自动重放。")
+        self.continue_btn.setToolTip(
+            "已中断、已停止、出错或计划未走完的任务可继续；已执行过的动作不会自动重放。"
+        )
         self.continue_btn.setEnabled(False)
         self.continue_btn.clicked.connect(self._continue)
         footer.addWidget(self.continue_btn)
@@ -563,7 +566,7 @@ class TaskPanel(QDialog):
         status = ""
         if 0 <= row < len(self._rows):
             status = str(self._rows[row].get("status", "") or "")
-        self.continue_btn.setEnabled(status == "interrupted")
+        self.continue_btn.setEnabled(status in RESUMABLE_STATUSES)
         self._update_batch_detail()
 
     def _update_batch_detail(self):
@@ -588,8 +591,8 @@ class TaskPanel(QDialog):
         if task_id <= 0:
             self.status.setText("这条任务没有可用的任务编号。")
             return
-        if str(item.get("status", "")) != "interrupted":
-            self.status.setText("只有“已中断”的任务可以继续。")
+        if str(item.get("status", "")) not in RESUMABLE_STATUSES:
+            self.status.setText("这条任务不能继续：还在运行，或者已经完成。")
             return
         self.continue_requested.emit(task_id)
         self.hide()
@@ -605,7 +608,7 @@ class TaskPanel(QDialog):
             return
         task_id = int(self._rows[row].get("id", 0) or 0)
         store = self._store()
-        if store is not None and task_id > 0 and str(self._rows[row].get("status", "")) == "interrupted":
+        if store is not None and task_id > 0 and str(self._rows[row].get("status", "")) in RESUMABLE_STATUSES:
             try:
                 store.record_resume_choice(task_id, "restart")
             except Exception:

@@ -32,12 +32,19 @@ class IntentNormalizationTests(unittest.TestCase):
         self.assertEqual(intent.normalize_intent({"kind": "delete_everything"})["kind"], "unknown")
         self.assertEqual(intent.normalize_intent([])["kind"], "unknown")
 
-    def test_low_confidence_asks_only_for_key_gap(self):
+    def test_low_confidence_is_handed_to_main_model(self):
+        # v0.48.0（自检 B12）：低置信度不再直接追问，交主模型判断。
         value = intent.normalize_intent({
             "kind": "delegate", "target": "", "confidence": 0.42,
             "missing_slots": ["target"], "question": "",
         })
-        self.assertTrue(intent.needs_clarification(value))
+        self.assertFalse(intent.needs_clarification(value))
+        self.assertTrue(intent.is_uncertain(value))
+        context = intent.intent_context(value)
+        self.assertIn("分类不确定", context)
+        self.assertIn("0.42", context)
+        self.assertIn("0.65", context)
+        # 追问文案生成器保留，供有把握的缺口直接追问。
         question = intent.clarification_question(value)
         self.assertIn("目标", question)
         self.assertLess(len(question), 120)

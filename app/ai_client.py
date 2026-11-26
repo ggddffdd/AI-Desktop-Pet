@@ -17,7 +17,7 @@ import uuid
 
 from PySide6.QtCore import QThread, Signal
 
-from . import agent_loop_guard, capabilities, delegate_gui, intent, maintenance_health, net, providers, usage as usage_utils, workflow
+from . import agent_loop_guard, capabilities, delegate_gui, intent, maintenance_health, net, providers, task_resume, usage as usage_utils, workflow
 from .agent_runtime import AgentRuntime
 from .action_result import normalize_action_result
 from .provider_adapter import ProviderAdapter
@@ -781,13 +781,17 @@ def _looks_like_hollow_promise(text):
     只在模型本轮没有任何 tool_calls 时调用；正常长回答/带成果交付一律放行。
     """
     t = (text or "").strip()
-    if not t or len(t) > 400:
+    if not t:
+        return False
+    # v0.48.0（自检 B11）：谎称「已发起 / 请在确认框确认」最先判。这一轮没调工具，
+    # 这句话一定是假的——带了路径、带了「已打开」、篇幅再长都不能放行。
+    if any(c in t for c in _HOLLOW_CLAIM_WORDS):
+        return True
+    if len(t) > 400:
         return False
     low = t.lower()
     if any(m in low for m in _HOLLOW_RESULT_MARKERS):
         return False
-    if any(c in t for c in _HOLLOW_CLAIM_WORDS):
-        return True
     return (any(p in t for p in _HOLLOW_PROMISE_WORDS)
             and any(a in t for a in _HOLLOW_ACTION_WORDS))
 
@@ -1208,6 +1212,7 @@ class ChatWorker(QThread):
     def __init__(
         self, config, messages, parent=None, memory_store=None,
         model_override=None, resume_blocked=None, observer=None,
+        resume_blocked_keys=None,
     ):
         super().__init__(parent)
         self.config = config
@@ -1217,6 +1222,11 @@ class ChatWorker(QThread):
         self.observer = observer  # 阶段 2：观察服务（默认 None，兼容既有调用）
         self.resume_blocked = {
             str(name).strip() for name in (resume_blocked or set()) if str(name).strip()
+        }
+        # v0.48.0（自检 B14）：「工具名#参数指纹」封禁键。resume_blocked 只剩没有
+        # 指纹的旧日志行，按工具名保守拦。
+        self.resume_blocked_keys = {
+            str(key).strip() for key in (resume_blocked_keys or set()) if str(key).strip()
         }
         self.cancel_token = CancelToken()
         agent = config.get("agent", {}) if isinstance(config, dict) else {}
@@ -2004,7 +2014,10 @@ class ChatWorker(QThread):
                     # 恒 False）。动作照常走 validate → policy → 确认闸门，高危仍逐项弹窗。
 
                     if name in capabilities.action_names():
-                        if name in self.resume_blocked:
+                        # v0.48.0（自检 B14）：先按「工具 + 参数」比对；没有参数指纹的
+                        # 旧行才按工具名拦。
+                        if (task_resume.action_key(name, arguments) in self.resume_blocked_keys
+                                or name in self.resume_blocked):
                             # A completed side effect from the interrupted run must
                             # not be replayed behind a resumed prompt.  If the user
                             # really wants it again, they can start a fresh task.
@@ -2018,8 +2031,9 @@ class ChatWorker(QThread):
                                 "content": json.dumps({
                                     "ok": False,
                                     "error": (
-                                        "该动作在中断前已成功执行；断点续跑不会自动重放。"
-                                        "如确需再次执行，请让用户新建请求。"
+                                        "这一步（同一工具、同一参数）在上次任务结束前已经执行过；"
+                                        "继续任务不会自动重放。换参数或做下一步可以继续；"
+                                        "如确需原样再做一次，请让用户新建请求。"
                                     ),
                                     "tool": name,
                                     "status": "blocked_replay",

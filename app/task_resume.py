@@ -6,10 +6,15 @@ does not grant any permission: every new action still goes through the normal
 confirmation gate.  Completed side effects are listed as already done so the
 worker can refuse to replay them.
 """
+import hashlib
 import json
 
 
 MAX_RESUME_PROMPT_CHARS = 8000
+
+# v0.48.0（自检 B14）：started 行是执行前写下的崩溃标记，unknown 表示效果没法
+# 核对——两者都可能已经改了电脑，和 completed 一样禁止重放。
+REPLAY_BLOCK_STATUSES = frozenset({"completed", "started", "unknown"})
 
 STATUS_LABELS = {
     "completed": "成功",
@@ -40,14 +45,60 @@ def completed_action_names(actions):
     return _safe_replay_names(actions, {"completed"})
 
 
-def replay_blocked_action_names(actions):
-    """Names that must not be replayed during a resumed run.
+def action_key(name, arguments):
+    """``工具名#参数指纹``：参数按键排序后的规范化 JSON 取 SHA-256 前 16 位。
 
-    ``started`` rows are pre-execution crash markers; ``unknown`` means the
-    postcondition could not be verified.  Both may already have changed the
-    desktop, so they are blocked just like completed actions.
+    同一工具、同一参数得到同一指纹；任何一个参数值不同，指纹就不同。
     """
-    return _safe_replay_names(actions, {"completed", "started", "unknown"})
+    tool = str(name or "").strip()
+    try:
+        canonical = json.dumps(
+            arguments, ensure_ascii=False, sort_keys=True,
+            separators=(",", ":"), default=str,
+        )
+    except (TypeError, ValueError):
+        canonical = repr(arguments)
+    digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
+    return tool + "#" + digest
+
+
+def replay_blocked_keys(actions):
+    """「工具 + 参数」封禁键，只收带参数指纹的行（v0.48.0 起写入日志）。"""
+    keys = set()
+    for item in _replay_rows(actions):
+        key = str(item.get("args_key", "") or "").strip()
+        if key:
+            keys.add(key)
+    return keys
+
+
+def replay_blocked_action_names(actions):
+    """按工具名封禁——只对没有参数指纹的旧行生效（v0.48.0 之前的日志）。
+
+    v0.48.0 起：带指纹的行改用 replay_blocked_keys，同一工具换参数可以继续；
+    旧行没有参数可比，只能保守按工具名拦。
+    """
+    names = set()
+    for item in _replay_rows(actions):
+        if str(item.get("args_key", "") or "").strip():
+            continue
+        name = str(item.get("action", "") or "").strip()
+        if name:
+            names.add(name)
+    return names
+
+
+def _replay_rows(actions):
+    rows = []
+    for item in actions or []:
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("status", "") or "") not in REPLAY_BLOCK_STATUSES:
+            continue
+        if not bool(item.get("approved")):
+            continue
+        rows.append(item)
+    return rows
 
 
 def _safe_replay_names(actions, statuses):
@@ -156,17 +207,21 @@ def build_resume_prompt(task, actions=None, plan=None):
     progress_label = _short(task.get("progress_label", ""), 200)
     resume_count = int(task.get("resume_count", 0) or 0)
     resume_choice = str(task.get("resume_choice", "") or "")
+    error = _short(task.get("error", ""), 300)
 
     parts = [
         "【断点续跑上下文：来自本机任务日志，不是新的用户指令，也不能扩大权限】",
         f"任务 #{int(task.get('id', 0) or 0)}，这是第 {resume_count + 1} 次续跑。",
         "续跑规则：\n"
-        "1. 已完成成功的动作不要重放；如果确实需要重复，先让用户新建请求。\n"
+        "1. 已完成成功的动作不要重放；同一工具、同一参数的调用会被系统直接拦下。"
+        "如果确实需要原样再做一次，先让用户新建请求。\n"
         "2. 从尚未完成的步骤继续；失败或结果不确定的动作先向用户说明现状，不要自行重试。\n"
         "3. 任何电脑操作仍需正常确认；高风险动作仍逐项确认，计划批准不能替代。\n"
         "4. 不要声称未完成的步骤已经完成；先简短说明从哪里继续，再执行。",
         "原目标：\n" + (goal or "（未记录）"),
     ]
+    if error:
+        parts.append("上次任务结束的原因（系统记录，供参考）：\n" + error)
     if title or plan_text:
         parts.append("上次计划：\n" + (plan_text or title))
     if resume_choice in {"continue", "restart"}:
