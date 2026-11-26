@@ -120,10 +120,10 @@ class BrainToolSurfaceTests(unittest.TestCase):
         self.assertTrue(ALWAYS_ON.issubset(names))
         self.assertTrue(READONLY.issubset(names))
 
-    def test_tools_count_is_65(self):
-        # 45 动作 + 20 只读 = 65（v0.34.0 加入 BrowserSkill 六工具）。
-        self.assertEqual(len(ai_client.TOOLS), 65)
-        self.assertEqual(len(_tool_names(ai_client.TOOLS)), 65)
+    def test_tools_count_is_66(self):
+        # 45 动作 + 21 只读 = 66（v0.35.0 加入 site_lookup 站点入口查询）。
+        self.assertEqual(len(ai_client.TOOLS), 66)
+        self.assertEqual(len(_tool_names(ai_client.TOOLS)), 66)
 
     def test_propose_plan_enum_is_full_actions(self):
         spec = next(

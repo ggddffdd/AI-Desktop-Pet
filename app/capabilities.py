@@ -17,7 +17,7 @@ import urllib.parse
 from dataclasses import dataclass
 from typing import Callable
 
-from . import actions, agent_register, browser, browser_skill, delegate_cli, delegate_gui, file_ops, maintenance, office_ops, system_actions, ui_actions
+from . import actions, agent_register, browser, browser_skill, delegate_cli, delegate_gui, file_ops, maintenance, office_ops, site_registry, system_actions, ui_actions
 
 
 def _tool(name, description, properties=None, required=None):
@@ -661,6 +661,18 @@ _BROWSER_ACTIONS = frozenset({"browser_navigate", "browser_click", "browser_fill
 _BROWSER_SKILL_ACTIONS = frozenset({
     "bsk_session_start", "bsk_session_stop", "bsk_navigate", "bsk_click", "bsk_fill",
 })
+
+
+def _url_aware_label(name, label, value):
+    """确认文案标注未核实网址，让模型猜域名在弹窗里露馅（不拦截、不白名单）。"""
+    if name not in ("open_website", "browser_navigate", "bsk_navigate"):
+        return label
+    url = value if name in ("open_website", "browser_navigate") else (
+        value.get("url") if isinstance(value, dict) else ""
+    )
+    if not url or site_registry.is_known_url(url):
+        return label
+    return f"{label}\n⚠ 该网址不在已核实站点表内（由模型提供，请核对）：{str(url)[:200]}"
 _SYSTEM_ACTIONS = frozenset({"clipboard_write", "start_menu_open", "window_control", "media_control"})
 _MAINTENANCE_ACTIONS = frozenset({
     "end_process", "toggle_startup", "rebuild_index", "network_repair",
@@ -987,7 +999,7 @@ class CapabilityRegistry:
         label, value = capability.validate(name, arguments)
         if policy is not None:
             policy.check(name, value)
-        return label, value
+        return _url_aware_label(name, label, value), value
 
     def revalidate(self, name, value, policy=None):
         capability = self.get(name)
@@ -1006,7 +1018,7 @@ class CapabilityRegistry:
                     label = f"{label}\n当前页面：{url[:300]}"
             except Exception:
                 pass
-        return label, current
+        return _url_aware_label(name, label, current), current
 
     def execute(self, name, value):
         return self.get(name).execute(name, value)
