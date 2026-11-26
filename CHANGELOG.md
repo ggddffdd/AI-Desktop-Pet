@@ -1,5 +1,33 @@
 # 更新日志
 
+## v0.32.0 — 2026-11-26 — 视觉路由 / 点名打开 / 回执编码三处真 bug
+
+大哥实录（「小臭文AI」反复追问七八轮、截图分析 404）暴露的三个真问题，全部
+基于当前 v0.31.0 基线修复。本版同时收编工作区里另一个会话已完成的「结构化
+意图识别」改动（`app/intent.py` 等，自身 1269 项基线全绿），两部分同提交。
+
+- **404 根因（`app/chat_panel.py`）**：用户主动发截屏时曾硬编码
+  `model_override="deepseek-flash"`，切到 Agnes 通道后把 DeepSeek 模型名发给
+  Agnes → HTTP 404 `model_not_found`。改为统一走 `ProviderAdapter` 按当前
+  供应商配置解析（显式 `ai.vision_model` 优先，无截图不覆盖）。实测 DeepSeek
+  通道 `deepseek-flash` 真接口 200；Agnes 通道用主模型，不再串门。
+- **点名打开故障链**：①打字输入的「小臭文AI」（ASR 同音误写）此前只有语音
+  路径会纠错，打字直接进模型导致 `agent_scan` 精确匹配失败、反复索要路径；
+  现在打字与语音共用保守纠错（仅文/玩一字、精确命中本机候选，显示保留原文）。
+  ②`agent_scan` 新增可选 `query=点名`，返回 `name_matches.exact/near`；near
+  仅同音近似、只提示候选让用户确认，绝不自动替换目标/入册，不改派 dsh。
+  真机实测「小臭文AI」→ near「小臭玩AI」，精确名与乱名判据均正确。
+- **Windows 回执乱码（`app/delegate_cli.py`）**：GBK 中文字节偶尔恰好构成合法
+  UTF-8 序列，严格解码不报错但得到乱码；且本环境 locale 是 UTF-8，原回退
+  仍是 UTF-8。加乱码特征识别 + 明确 gbk/cp936 回退，回执真正原样带回。
+- **意图识别（另一会话改动，原样保留）**：`app/intent.py` 结构化意图预判，
+  低置信度只追问、不改变工具闸门；聊天面板/设置页/语音链路全接线；新增
+  5 个测试文件（`test_chat_intent_worker` / `test_intent_recognition` /
+  `test_stop_propagation` / `test_voice_continuous` 等）。
+- **验收**：全量 **1281/1281**（3 skip；基线 1269 + 新增 12）；
+  变异 **5/5** 改坏必红还原必绿（`tools/mutation_check_v032.py`）；
+  真机扫描/真 DeepSeek 接口已实测。
+
 ## v0.31.0 — 2026-11-26 — 点名 Agent 打开修复：ASR 纠错＋仅打开模式
 
 修复“小臭玩AI”被听成“小臭文AI”后，大脑反复索要路径、改派 dsh 而不扫描点名的真实故障链。**不新增大脑直接干活工具，不自动选 Agent，不自动入册，不自动发送，逐项确认与 27 个已收回工具硬拒不变。**

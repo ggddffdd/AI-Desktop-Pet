@@ -74,6 +74,12 @@ DEFAULTS = {
         "selection_hotkey": "ctrl+alt+space",
         "enable_env_awareness": True,
         "enable_voice_input": False,
+        # 连续会话：回复后保持聆听，可直接接话；超时后回唤醒词待机。
+        "enable_continuous_voice": True,
+        "continuous_listen_seconds": 15,
+        # 结构化意图只帮助理解，不替代权限确认；低置信度只追问关键缺口。
+        "enable_intent_recognition": True,
+        "intent_confidence_threshold": 0.65,
         # DeepSeek TTS: stella=female, tide=male. Default to the male voice.
         "tts_voice": "tide",
         # 声纹确认：唤醒后只响应已录入的主人声音，挡掉旁人/电视干扰。

@@ -640,6 +640,16 @@ class SettingsPanel(QDialog):
         self.voice_check = QCheckBox("启用语音输入（麦克风 + 本机唤醒词）")
         form.addRow("", self.voice_check)
 
+        self.continuous_voice_check = QCheckBox("连续对话（回复后继续聆听，可直接接话）")
+        form.addRow("", self.continuous_voice_check)
+        self.continuous_listen_spin = QSpinBox()
+        self.continuous_listen_spin.setRange(3, 60)
+        self.continuous_listen_spin.setSuffix(" 秒")
+        form.addRow("回复后聆听时长", self.continuous_listen_spin)
+
+        self.intent_check = QCheckBox("结构化意图识别（低置信度只追问一个关键点）")
+        form.addRow("", self.intent_check)
+
         self.tts_voice_combo = QComboBox()
         self.tts_voice_combo.addItem("男声（低沉，tide）", "tide")
         self.tts_voice_combo.addItem("女声（stella）", "stella")
@@ -1132,6 +1142,13 @@ class SettingsPanel(QDialog):
 
         system = self.config.get("system", {})
         self.voice_check.setChecked(bool(system.get("enable_voice_input", False)))
+        self.continuous_voice_check.setChecked(bool(system.get("enable_continuous_voice", True)))
+        try:
+            listen_seconds = int(system.get("continuous_listen_seconds", 15) or 15)
+        except (TypeError, ValueError):
+            listen_seconds = 15
+        self.continuous_listen_spin.setValue(max(3, min(60, listen_seconds)))
+        self.intent_check.setChecked(bool(system.get("enable_intent_recognition", True)))
         voice_index = self.tts_voice_combo.findData(
             str(system.get("tts_voice", "tide")).strip().lower()
         )
@@ -1492,6 +1509,9 @@ class SettingsPanel(QDialog):
                 "hotkey": new_hotkey,
                 "enable_env_awareness": bool(self.env_check.isChecked()),
                 "enable_voice_input": bool(self.voice_check.isChecked()),
+                "enable_continuous_voice": bool(self.continuous_voice_check.isChecked()),
+                "continuous_listen_seconds": int(self.continuous_listen_spin.value()),
+                "enable_intent_recognition": bool(self.intent_check.isChecked()),
                 "tts_voice": self.tts_voice_combo.currentData() or "tide",
                 "voiceprint_enabled": bool(self.voiceprint_check.isChecked()),
                 "auto_hide_fullscreen": bool(self.auto_hide_fullscreen_check.isChecked()),

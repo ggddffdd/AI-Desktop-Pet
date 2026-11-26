@@ -170,6 +170,27 @@ def _confirmation_exempt(name):
     return str(name) == "delegate_stop"
 
 
+def stop_current_task(chat, active_action_workers, delegate=None):
+    """普通停止传播：取消模型、尚未执行的动作，并杀掉本应用派出的 CLI 进程树。"""
+    worker = getattr(chat, "worker", None)
+    if worker is not None:
+        try:
+            worker.cancel()
+        except Exception:
+            pass
+    for action_worker in list(active_action_workers or []):
+        try:
+            action_worker.cancel()
+        except Exception:
+            pass
+    if delegate is None:
+        return []
+    try:
+        return list(delegate.stop(None) or [])
+    except Exception:
+        return []
+
+
 def main():
     created_config = cfg.ensure_config()
     conf = cfg.load()
@@ -206,6 +227,7 @@ def main():
             chat.append_status("✅ 紧急刹车已解除，恢复正常执行。")
 
     chat.input.returnPressed.connect(_resume_after_interrupt)
+    chat.message_started.connect(_resume_after_interrupt)
     panel = CardPanel()
     tray = Tray()
     voice_bar = VoiceBar(conf)
@@ -579,6 +601,7 @@ def main():
     voice_bar.transcript_ready.connect(on_voice_transcript)
     chat.reply_received.connect(voice_bar.speak_reply)
     chat.reply_failed.connect(voice_bar.on_chat_failed)
+    chat.reply_finished.connect(voice_bar.on_chat_turn_finished)
     chat.progress_announce.connect(voice_bar.announce_progress)
     # 注意：语音紧急刹车的接线在 _interrupt_all 定义之后（L900 附近），
     # 这里提前引用会因 Python 局部变量绑定规则触发 UnboundLocalError。
@@ -931,6 +954,14 @@ def main():
 
     _active_action_workers = []  # 持有后台执行器引用，防止被 GC 提前回收
 
+    def _stop_current():
+        """语音/文字普通停止：不中断已开始的同步 execute，但阻止后续动作并叫停派单。"""
+        interrupt_stop.set()
+        stopped = stop_current_task(chat, _active_action_workers, delegate_cli.client())
+        chat.append_status("🛑 已停止当前请求；已完成动作保留，发送新请求即可继续。")
+        if stopped:
+            chat.append_status("已叫停派单进程：" + "、".join(map(str, stopped)))
+
     # 会话信任（P2）：同一动作确认满 N 次后本会话免问，高风险永不免问。
     # 纯进程内存态，新对话/重启都会清空。
     trust_store = trust.new_session_store(cfg.load())
@@ -953,6 +984,10 @@ def main():
                 w.cancel()
             except Exception:
                 pass
+        try:
+            delegate_cli.client().stop(None)
+        except Exception:
+            pass
         plan = workflow_undo_batch.rollback_plan()
         if plan:
             done, failed = 0, 0
@@ -1275,6 +1310,7 @@ def main():
     # 语音紧急刹车：任务运行中喊「紧急刹车/住手」等，走与热键相同的
     # 回滚链路（停止执行 + 逆序撤销本批已执行动作）。
     chat.emergency_interrupt.connect(_interrupt_all)
+    chat.stop_requested.connect(_stop_current)
 
     def toggle_autostart():
         if autostart.is_enabled():

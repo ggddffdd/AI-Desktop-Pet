@@ -77,6 +77,23 @@ def build_argv(record, task):
     return argv
 
 
+def _looks_mojibake(text):
+    """识别「GBK 字节被当 UTF-8 解出」的典型乱码：C1 控制区字符成片出现。
+
+    真正的 UTF-8 中文不会落在 U+0080–U+009F；GBK 汉字解码成 UTF-8 时，
+    大量字节会落进这段。单个符号不判、连续两个以上才判，避免误伤正文。
+    """
+    run = 0
+    for char in text:
+        if "\u0080" <= char <= "\u009f":
+            run += 1
+            if run >= 2:
+                return True
+        else:
+            run = 0
+    return False
+
+
 def _decode_output(data):
     """子进程输出解码：先按 UTF-8，解不了再回落系统本地编码（Windows 常为 cp936）。
 
@@ -87,13 +104,30 @@ def _decode_output(data):
     if not data:
         return ""
     try:
-        return data.decode("utf-8")
+        decoded = data.decode("utf-8")
+        # v0.32.0：GBK 中文有时恰好构成合法 UTF-8 序列（严格解码不报错但
+        # 得到乱码），必须做合理性校验再决定是否回落本地编码——否则回执
+        # 里出现「ͳƽɹ」这类不可读文本，与「原样带回」承诺不符。
+        if _looks_mojibake(decoded):
+            raise UnicodeDecodeError("utf-8", data, 0, len(data), "suspected GBK bytes")
+        return decoded
     except UnicodeDecodeError:
-        fallback = locale.getpreferredencoding(False) or "utf-8"
-        try:
-            return data.decode(fallback, "replace")
-        except LookupError:
-            return data.decode("utf-8", "replace")
+        # 不依赖 locale：Windows 中文子进程按 ANSI/GBK 输出，而本环境
+        # locale 可能是 utf-8（Python UTF-8 Mode），回落仍是 utf-8 会乱码。
+        candidates = []
+        for encoding in (locale.getpreferredencoding(False), "gbk", "cp936", "utf-8"):
+            if encoding and encoding.lower() not in {c.lower() for c in candidates}:
+                candidates.append(encoding)
+        for fallback in candidates:
+            if fallback.lower() in ("utf-8", "utf8"):
+                continue  # 严格 UTF-8 已失败，replace 只会制造乱码
+            try:
+                decoded = data.decode(fallback)
+                if not _looks_mojibake(decoded):
+                    return decoded
+            except (UnicodeDecodeError, LookupError):
+                continue
+        return data.decode("utf-8", "replace")
 
 
 def _truncate(text):

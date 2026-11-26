@@ -233,7 +233,11 @@ class ChatImageAttachmentTests(unittest.TestCase):
             self.assertEqual(captured["image_url"], data_url)
             self.assertIn("这张图里有什么", captured["user_text"])
             self.assertIsNotNone(chat.worker)
-            self.assertEqual(chat.worker.model_override, "deepseek-flash")
+            # v0.32.0：视觉模型按当前配置解析（ProviderAdapter），不再硬编码
+            # deepseek-flash——换供应商后仍发旧名字会 404。
+            from app.provider_adapter import ProviderAdapter
+            self.assertEqual(chat.worker.model_override,
+                             ProviderAdapter(chat.config).vision_model())
             self.assertIsNone(chat.pending_image)
         finally:
             chat.shutdown()

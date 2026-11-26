@@ -8,6 +8,7 @@ import math
 import os
 from pathlib import Path
 import re
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -52,6 +53,30 @@ _ASR_ACTION_INTENT = re.compile(r"打开|启动|运行|进入|唤出|切换|聚�
 _ASR_NAME_CACHE_TTL = 60.0
 _asr_name_cache = []
 _asr_name_cache_at = 0.0
+
+_CONTINUOUS_END_WORDS = (
+    "结束连续对话", "结束对话", "退出连续对话", "关闭连续对话",
+    "停止连续对话", "不用聊了", "先这样", "再见",
+)
+
+
+def _is_continuous_end(text):
+    cleaned = re.sub(r"[\s,，、:：。.!！?？~～]+", "", str(text or ""))
+    return cleaned in {re.sub(r"\s+", "", word) for word in _CONTINUOUS_END_WORDS}
+
+
+class _CancellableVoiceWorker(QThread):
+    """网络语音 worker 的协作取消：阻塞调用无法硬停，返回后绝不发迟到结果。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._stop_event = threading.Event()
+
+    def stop(self):
+        self._stop_event.set()
+
+    def _cancelled(self):
+        return self._stop_event.is_set()
 
 
 def _asr_name_variants(name):
@@ -266,7 +291,7 @@ class KwsWorker(QThread):
                 return
 
 
-class AsrWorker(QThread):
+class AsrWorker(_CancellableVoiceWorker):
     recognized = Signal(str)
     failed = Signal(str)
 
@@ -296,15 +321,19 @@ class AsrWorker(QThread):
             with net.urlopen(req, config=self.config, timeout=90) as response:
                 result = json.loads(response.read().decode("utf-8"))
             transcript = (result.get("text") or "").strip()
+            if self._cancelled():
+                return
             if transcript:
                 self.recognized.emit(transcript)
             else:
                 self.failed.emit("没有识别到语音，请再说一次。")
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", "ignore")[:220]
-            self.failed.emit(f"语音识别失败（HTTP {exc.code}）：{detail}")
+            if not self._cancelled():
+                self.failed.emit(f"语音识别失败（HTTP {exc.code}）：{detail}")
         except Exception as exc:
-            self.failed.emit(f"语音识别失败：{exc}")
+            if not self._cancelled():
+                self.failed.emit(f"语音识别失败：{exc}")
 
 
 def _pcm_to_float(pcm, source_rate, channels):
@@ -419,7 +448,7 @@ def tts_proxy(config=None):
     return proxy if proxy and "://" in proxy else None
 
 
-class TtsWorker(QThread):
+class TtsWorker(_CancellableVoiceWorker):
     audio_ready = Signal(bytes)
     failed = Signal(str)
 
@@ -445,15 +474,18 @@ class TtsWorker(QThread):
                 audio = response.read()
             if not audio.startswith(b"RIFF") or b"WAVE" not in audio[:16]:
                 raise ValueError("语音服务返回的音频格式无效")
-            self.audio_ready.emit(audio)
+            if not self._cancelled():
+                self.audio_ready.emit(audio)
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", "ignore")[:220]
-            self.failed.emit(f"语音播报失败（HTTP {exc.code}）：{detail}")
+            if not self._cancelled():
+                self.failed.emit(f"语音播报失败（HTTP {exc.code}）：{detail}")
         except Exception as exc:
-            self.failed.emit(f"语音播报失败：{exc}")
+            if not self._cancelled():
+                self.failed.emit(f"语音播报失败：{exc}")
 
 
-class EdgeTtsWorker(QThread):
+class EdgeTtsWorker(_CancellableVoiceWorker):
     """Free cloud TTS via edge-tts (no API key). Runs off the UI thread.
 
     edge_tts is imported lazily: it pulls in aiohttp and is slow to import, so a
@@ -474,7 +506,8 @@ class EdgeTtsWorker(QThread):
             import asyncio
             import edge_tts
         except ImportError as exc:
-            self.failed.emit(f"缺少 edge-tts 运行库：{exc}")
+            if not self._cancelled():
+                self.failed.emit(f"缺少 edge-tts 运行库：{exc}")
             return
         clean = sanitize_edge_text(self.text) or self.text
         path = os.path.join(
@@ -490,9 +523,11 @@ class EdgeTtsWorker(QThread):
                 audio = f.read()
             if len(audio) < 128:
                 raise ValueError("edge-tts 返回的音频为空")
-            self.audio_ready.emit(audio)
+            if not self._cancelled():
+                self.audio_ready.emit(audio)
         except Exception as exc:
-            self.failed.emit(f"edge-tts 朗读失败：{exc}")
+            if not self._cancelled():
+                self.failed.emit(f"edge-tts 朗读失败：{exc}")
         finally:
             try:
                 if os.path.exists(path):
@@ -520,10 +555,25 @@ class VoiceBar(QWidget):
             flags |= Qt.WindowType.WindowStaysOnTopHint
         super().__init__(parent, flags)
         self.enabled = config.get("system", {}).get("enable_voice_input", False)
+        self.system_config = config.get("system", {}) if isinstance(config, dict) else {}
         self._awaiting_wake_command = False
         self._wake_command_timer = QTimer(self)
         self._wake_command_timer.setSingleShot(True)
         self._wake_command_timer.timeout.connect(self._expire_wake_command)
+        self._continuous_timer = QTimer(self)
+        self._continuous_timer.setSingleShot(True)
+        self._continuous_timer.timeout.connect(self._expire_continuous_listening)
+        self._continuous_active = False
+        self.continuous_voice_enabled = bool(
+            self.system_config.get("enable_continuous_voice", True)
+            if isinstance(self.system_config, dict) else True
+        )
+        try:
+            seconds = int(self.system_config.get("continuous_listen_seconds", 15) or 15)
+        except (TypeError, ValueError):
+            seconds = 15
+        self.continuous_listen_ms = max(3000, min(60000, seconds * 1000))
+        self._continuous_timer.setInterval(self.continuous_listen_ms)
         self.listening_mode = False
         self.api_key = ""
         self.source = None
@@ -536,7 +586,6 @@ class VoiceBar(QWidget):
         self.speaker_worker = None
         self._tts_fallback_text = ""
         self._tts_fallback_config = {}
-        self.system_config = config.get("system", {}) if isinstance(config, dict) else {}
         self._enrolling = False
         self._enroll_frames = bytearray()
         self.kws_worker = None
@@ -568,6 +617,9 @@ class VoiceBar(QWidget):
         )
         self._progress_mode = False
         self._announce_audio_active = False
+        self._reply_mode = False
+        self._reply_audio_active = False
+        self._playing_turn = None
         self._progress_started = 0.0
         self._speak_turn = None
         self._asr_turn = None
@@ -585,7 +637,7 @@ class VoiceBar(QWidget):
         self.button.setEnabled(self.enabled)
         self.button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.button.setToolTip(
-            "点击开始/停止语音监听。待机时在本机识别“小伴小伴”；唤醒后的需求会发送到 DeepSeek。"
+            "点击开始/停止语音监听。待机时在本机识别“小伴小伴”；回复后连续聆听，可自然接话。"
             if self.enabled else "语音功能当前关闭，不会访问麦克风。"
         )
         self.button.setStyleSheet(
@@ -657,7 +709,7 @@ class VoiceBar(QWidget):
             self.note.setText("点话筒后喊“小伴小伴”")
             self.button.setToolTip(
                 "点击开始/停止语音监听。待机时在本机识别“小伴小伴”；"
-                "唤醒后的需求会发送到 DeepSeek。"
+                "回复后连续聆听，可自然接话。"
             )
 
     def _on_toggle(self, active):
@@ -692,6 +744,8 @@ class VoiceBar(QWidget):
             return
         self.listening_mode = True
         self._awaiting_wake_command = False
+        self._continuous_active = False
+        self._continuous_timer.stop()
         self.button.setText("⏹")
         self.note.setText("喊“小伴小伴”唤醒")
         self._start_capture()
@@ -705,6 +759,10 @@ class VoiceBar(QWidget):
         if self._progress_mode:
             # 进度播报中喊“小伴小伴”同样闭嘴，别让播报盖住指令。
             self._stop_announcement()
+        if self._reply_mode:
+            self._stop_reply()
+        self._continuous_active = False
+        self._continuous_timer.stop()
         self._kws_feedback_timer.stop()
         self._awaiting_wake_command = True
         self._wake_command_timer.start(8000)
@@ -717,10 +775,15 @@ class VoiceBar(QWidget):
         self.recording = False
         self._progress_mode = False
         self._announce_audio_active = False
+        self._reply_mode = False
+        self._reply_audio_active = False
+        self._playing_turn = None
         self.barge_detector.reset()
         self.turns.invalidate()   # 迟到回调（ASR/TTS）全部作废
         self._stop_kws_worker()
         self._wake_command_timer.stop()
+        self._continuous_timer.stop()
+        self._continuous_active = False
         self._kws_feedback_timer.stop()
         self._awaiting_wake_command = False
         callback = self._speech_callback
@@ -884,7 +947,8 @@ class VoiceBar(QWidget):
             self.button.setText("⏹")
             self.note.setText(
                 "已唤醒 · 请说需求（8 秒内）"
-                if self._awaiting_wake_command else "本地待命 · 喊“小伴小伴”"
+                if self._awaiting_wake_command else
+                ("连续聆听中 · 可直接接话" if self._continuous_active else "本地待命 · 喊“小伴小伴”")
             )
             self.state_changed.emit("listening")
         except Exception as exc:
@@ -962,16 +1026,18 @@ class VoiceBar(QWidget):
             if seconds >= 3.0:
                 self._finish_enrollment()
             return
-        if not self._awaiting_wake_command:
-            # 全双工：播报进行中保持采集，连续人声帧直接打断播报。
-            if self._progress_mode and self._announce_audio_active:
-                if self.barge_detector.feed(self._rms(frame), True):
-                    self._on_barge_in(frame)
-                    return
+        if self._progress_mode and self._announce_audio_active:
+            if self.barge_detector.feed(self._rms(frame), True):
+                self._on_barge_in(frame)
+                return
+        if self._reply_mode and self._reply_audio_active:
+            if self.barge_detector.feed(self._rms(frame), True):
+                self._on_barge_in(frame)
+                return
+        if not self._awaiting_wake_command and not self._continuous_active:
             if self._rms(frame) >= 300 and not self._kws_feedback_timer.isActive():
                 self.note.setText("听到声音 · 正在本机识别唤醒词")
                 self._kws_feedback_timer.start(1500)
-            # 唤醒词推理在 KwsWorker 后台线程；这里只投帧，UI 不卡。
             if self.kws_worker is not None:
                 self.kws_worker.submit(frame)
             return
@@ -987,8 +1053,12 @@ class VoiceBar(QWidget):
             self._speech_streak = self._speech_streak + 1 if level >= threshold else 0
             if self._speech_streak >= 5:
                 self._speech_started = True
+                if self._reply_mode and not self._reply_audio_active:
+                    # 语音正在合成但尚未出声：用户先开口时也作废旧合成，避免迟到音频覆盖新请求。
+                    self._stop_reply()
                 if self._awaiting_wake_command:
                     self._wake_command_timer.stop()
+                self._continuous_timer.stop()
                 self._speech_frames = bytearray()
                 for earlier in self._pre_roll:
                     if self._rms(earlier) >= threshold:
@@ -1082,7 +1152,16 @@ class VoiceBar(QWidget):
         rate = self.audio_format.sampleRate()
         channels = self.audio_format.channelCount()
         self._reset_vad()
+        was_continuous = self._continuous_active
+        self._continuous_timer.stop()
         if len(pcm) < rate * channels * 2 // 4:
+            if was_continuous:
+                self._begin_continuous_listening()
+            elif self._awaiting_wake_command:
+                self._wake_command_timer.start(8000)
+                self._start_capture()
+            else:
+                self._start_capture()
             return
         self._stop_capture()
         wav_io = io.BytesIO()
@@ -1131,10 +1210,13 @@ class VoiceBar(QWidget):
     def _on_speaker_rejected(self, score):
         if not self.listening_mode:
             return
-        # 不是主人（旁人/电视）：不送 ASR、不答复，直接回到待命。
+        # 不是主人（旁人/电视）：不送 ASR、不答复，直接回到待命或连续聆听。
         self.note.setText("不是主人声音，已忽略（可关掉声纹确认）")
         self.status_message.emit(f"声纹未通过（相似度 {score:.2f}），已忽略")
-        QTimer.singleShot(400, self._start_capture)
+        if self._continuous_active:
+            self._begin_continuous_listening()
+        else:
+            QTimer.singleShot(400, self._start_capture)
 
     def _on_speaker_error(self, wav_bytes, message):
         # 声纹模块自身故障不能让语音彻底失效：放行到 ASR，兼顾容错。
@@ -1155,16 +1237,26 @@ class VoiceBar(QWidget):
         if wake_prefix:
             text = text[wake_prefix.end():].strip()
         text = correct_asr_app_names(text)
-        if not text:
-            if self._awaiting_wake_command:
-                self.note.setText("已唤醒 · 请说需求（8 秒内）")
-            else:
-                self.note.setText("本地待命 · 喊“小伴小伴”")
+        if _is_continuous_end(text):
+            self._end_continuous_listening()
+            self.note.setText("连续对话已结束 · 喊“小伴小伴”重新唤醒")
             self._start_capture()
             return
-        if self._awaiting_wake_command:
-            self._wake_command_timer.stop()
-            self._awaiting_wake_command = False
+        if not text:
+            if self._continuous_active:
+                self._begin_continuous_listening()
+            elif self._awaiting_wake_command:
+                self.note.setText("已唤醒 · 请说需求（8 秒内）")
+                self._wake_command_timer.start(8000)
+                self._start_capture()
+            else:
+                self.note.setText("本地待命 · 喊“小伴小伴”")
+                self._start_capture()
+            return
+        self._wake_command_timer.stop()
+        self._continuous_timer.stop()
+        self._continuous_active = False
+        self._awaiting_wake_command = False
         self.note.setText("你：" + text[:72])
         self.transcript_ready.emit(text)
 
@@ -1183,7 +1275,7 @@ class VoiceBar(QWidget):
             self.note.setText(note)
 
     def _finish_announcement(self):
-        """一次播报自然结束，回到本地唤醒待机。"""
+        """一次播报自然结束；已在连续会话中时重新给一轮接话时间。"""
         if not self._progress_mode:
             return
         self._progress_mode = False
@@ -1191,19 +1283,98 @@ class VoiceBar(QWidget):
         self._progress_started = 0.0
         self.barge_detector.reset()
         if self.listening_mode:
-            self.note.setText("本地待命 · 喊“小伴小伴”")
+            if self._continuous_active:
+                self._begin_continuous_listening()
+            else:
+                self.note.setText("本地待命 · 喊“小伴小伴”")
+
+    def _begin_continuous_listening(self):
+        """回复结束后的接话窗口：默认 15 秒，开口即停止倒计时。"""
+        if (not self.listening_mode or not self.continuous_voice_enabled
+                or self._reply_mode or self._progress_mode):
+            return
+        self._awaiting_wake_command = False
+        self._wake_command_timer.stop()
+        self._continuous_active = True
+        self._reset_vad()
+        if not self.recording:
+            self._start_capture()
+        seconds = self.continuous_listen_ms // 1000
+        self.note.setText(f"连续聆听中 · 可直接接话（{seconds} 秒）")
+        # 同一接话窗口内的播放/失败回调不得重置剩余时间；只有旧窗口已停表才开新窗口。
+        if not self._continuous_timer.isActive():
+            self._continuous_timer.start(self.continuous_listen_ms)
+        self.state_changed.emit("listening")
+
+    def _end_continuous_listening(self):
+        self._continuous_active = False
+        self._continuous_timer.stop()
+        self._reset_vad()
+
+    def _expire_continuous_listening(self):
+        if not self._continuous_active or self._speech_started:
+            return
+        self._end_continuous_listening()
+        if self.listening_mode:
+            self.note.setText("本地待命 · 喊“小伴小伴”唤醒")
+
+    def on_chat_turn_finished(self):
+        """取消/失败且没有语音回复时，也给一次自然接话机会。"""
+        if not self.listening_mode or self._reply_mode or self._progress_mode:
+            return
+        if self.continuous_voice_enabled:
+            self._begin_continuous_listening()
+        elif not self.recording:
+            self._start_capture()
+
+    def _stop_reply(self):
+        """停止普通回复合成/播放；不取消后台任务，也不触发旧完成回调。"""
+        self._reply_mode = False
+        self._reply_audio_active = False
+        self._playing_turn = None
+        self._speech_callback = None
+        self.barge_detector.reset()
+        if self.tts_worker is not None:
+            try:
+                self.tts_worker.stop()
+            except Exception:
+                pass
+        self.player.stop()
+        self.player.setSource(QUrl())
+        self._clear_playback_buffer()
+
+    def _finish_reply_playback(self):
+        if not self._reply_mode:
+            return
+        self._reply_mode = False
+        self._reply_audio_active = False
+        self._playing_turn = None
+        self.barge_detector.reset()
+        callback = self._speech_callback
+        self._speech_callback = None
+        if callback:
+            callback()
+        elif self.continuous_voice_enabled:
+            self._begin_continuous_listening()
+        elif self.listening_mode and not self.recording:
+            self._start_capture()
 
     def _on_barge_in(self, frame=None):
-        """用户开口：打断播报，并把这句话当作新指令进入识别。"""
+        """用户开口：先停止当前播报，再把这句话作为新请求识别。"""
         self.turns.invalidate()   # 旧 ASR/TTS 回调一律作废
+        was_continuous = self._continuous_active
         self._stop_announcement()
-        self._wake_command_timer.stop()
-        self._awaiting_wake_command = True
-        self._wake_command_timer.start(8000)
-        self._reset_vad()
+        self._stop_reply()
+        if was_continuous:
+            self._begin_continuous_listening()
+        else:
+            self._wake_command_timer.stop()
+            self._awaiting_wake_command = True
+            self._wake_command_timer.start(8000)
+            self._reset_vad()
+            self.note.setText("已打断播报 · 请说需求（8 秒内）")
         if frame:
             self._pre_roll.append(bytes(frame))
-        self.note.setText("已打断播报 · 请说需求（8 秒内）")
         self.state_changed.emit("listening")
 
     def announce_progress(self, payload):
@@ -1225,6 +1396,9 @@ class VoiceBar(QWidget):
             return False
         self._progress_mode = True
         self._announce_audio_active = False
+        self._continuous_timer.stop()
+        if self._reply_mode:
+            self._stop_reply()
         self._progress_started = time.monotonic()
         self._speech_callback = None
         self._speak_turn = self.turns.next()
@@ -1237,7 +1411,9 @@ class VoiceBar(QWidget):
         return True
 
     def _restore_kws_idle_note(self):
-        if self.listening_mode and not self._awaiting_wake_command and self.recording:
+        if (self.listening_mode and not self._awaiting_wake_command
+                and not self._continuous_active and not self._reply_mode
+                and not self._progress_mode and self.recording):
             self.note.setText("本地待命 · 喊“小伴小伴”")
 
     def _expire_wake_command(self):
@@ -1251,29 +1427,37 @@ class VoiceBar(QWidget):
     def _on_asr_failed(self, message):
         if not self.listening_mode:
             return
+        if not self.turns.is_current(self._asr_turn):
+            return
         self.note.setText(message)
         self.status_message.emit(message)
-        self._start_capture()
+        if self._continuous_active:
+            self._begin_continuous_listening()
+        elif self._awaiting_wake_command:
+            self._wake_command_timer.start(8000)
+            self._start_capture()
+        else:
+            self._start_capture()
 
     def speak_reply(self, answer, on_finished=None):
         if not self.listening_mode:
             if on_finished:
                 on_finished()
             return
-        # 回复播报是普通半双工：停采集、播完再听；进度播报才开全双工。
+        # 普通回复也开全双工：麦克风保持采集，出声后检测到人声先停播报再识别。
+        self._continuous_timer.stop()
         self._progress_mode = False
         self._announce_audio_active = False
+        self._reply_mode = True
+        self._reply_audio_active = False
         self.barge_detector.reset()
         self._speak_turn = self.turns.next()
         spoken = self._clean_for_speech(answer)
         if not spoken:
-            if on_finished:
-                on_finished()
-            else:
-                self._start_capture()
+            self._finish_reply_playback()
             return
-        if self.recording:
-            self._stop_capture()
+        if not self.recording:
+            self._start_capture()
         self.player.stop()
         self._clear_playback_buffer()
         self.button.setText("小伴正在说话 · 再点关闭")
@@ -1287,18 +1471,21 @@ class VoiceBar(QWidget):
     def _try_edge_tts(self):
         """免费通道优先：edge-tts 失败时自动回退到付费的 DeepSeek TTS。"""
         self._retire_worker("tts_worker")  # 连续播报时先回收上一次的合成线程
+        turn = self._speak_turn
         if os.environ.get("AI_DESKTOP_PET_TTS_ENGINE", "edge").strip().lower() == "deepseek":
             self._try_ds_tts("已按设置跳过 edge-tts")
             return
         self.tts_worker = EdgeTtsWorker(
             self._tts_fallback_text, config=self._tts_fallback_config, parent=self
         )
-        self.tts_worker.audio_ready.connect(self._play_reply)
-        self.tts_worker.failed.connect(self._on_edge_tts_failed)
+        self.tts_worker.audio_ready.connect(lambda audio, t=turn: self._play_reply(audio, t))
+        self.tts_worker.failed.connect(lambda message, t=turn: self._on_edge_tts_failed(message, t))
         self.tts_worker.start()
 
-    def _on_edge_tts_failed(self, message):
+    def _on_edge_tts_failed(self, message, turn=None):
         if not self.listening_mode:
+            return
+        if turn is not None and not self.turns.is_current(turn):
             return
         # edge-tts 是借来的免费服务，失败不打断对话：静默回退 DS，照常播报。
         self._try_ds_tts(message)
@@ -1307,15 +1494,19 @@ class VoiceBar(QWidget):
         if not self.listening_mode:
             return
         if not self.api_key:
-            self._on_tts_failed("朗读失败：edge-tts 不可用，且没有 DeepSeek Key 兜底。")
+            self._on_tts_failed(
+                "朗读失败：edge-tts 不可用，且没有 DeepSeek Key 兜底。",
+                self._speak_turn,
+            )
             return
         self._retire_worker("tts_worker")
+        turn = self._speak_turn
         self.tts_worker = TtsWorker(
             self._tts_fallback_text, self.api_key,
             config=self._tts_fallback_config, parent=self
         )
-        self.tts_worker.audio_ready.connect(self._play_reply)
-        self.tts_worker.failed.connect(self._on_tts_failed)
+        self.tts_worker.audio_ready.connect(lambda audio, t=turn: self._play_reply(audio, t))
+        self.tts_worker.failed.connect(lambda message, t=turn: self._on_tts_failed(message, t))
         self.tts_worker.start()
 
     def on_chat_failed(self, message):
@@ -1323,7 +1514,10 @@ class VoiceBar(QWidget):
             return
         self.note.setText("请求失败；准备继续聆听")
         self.status_message.emit(message)
-        self._start_capture()
+        if self._continuous_active:
+            self._begin_continuous_listening()
+        else:
+            self.on_chat_turn_finished()
 
     @staticmethod
     def _clean_for_speech(text):
@@ -1333,10 +1527,11 @@ class VoiceBar(QWidget):
         text = re.sub(r"[#*_`>~]", "", text)
         return re.sub(r"\s+", " ", text).strip()
 
-    def _play_reply(self, audio):
+    def _play_reply(self, audio, turn=None):
         if not self.listening_mode:
             return
-        if not self.turns.is_current(self._speak_turn):
+        turn = self._speak_turn if turn is None else turn
+        if not self.turns.is_current(turn):
             # 合成耗时几秒，期间可能已被打断/被新播报取代：旧音频不许出声。
             return
         try:
@@ -1346,46 +1541,57 @@ class VoiceBar(QWidget):
                 raise RuntimeError("无法读取语音回复音频")
             self.player.setSourceDevice(self.playback_buffer, QUrl("reply.wav"))
             self.player.play()
+            self._playing_turn = turn
             if self._progress_mode:
                 self._announce_audio_active = True
-            self.note.setText("小伴在回答你…" if not self._progress_mode else "小伴在播报进度…")
+            elif self._reply_mode:
+                self._reply_audio_active = True
+            self.note.setText(
+                "小伴在播报进度…" if self._progress_mode else "小伴在回答你…"
+            )
         except Exception as exc:
-            self._on_tts_failed(str(exc))
+            self._on_tts_failed(str(exc), turn)
 
     def _on_media_status(self, status):
         if status == QMediaPlayer.MediaStatus.EndOfMedia:
+            turn = self._playing_turn
+            if turn is None or not self.turns.is_current(turn):
+                return
             self.player.setSource(QUrl())
             self._clear_playback_buffer()
             if self._progress_mode:
                 self._finish_announcement()
-            if self.listening_mode:
-                callback = self._speech_callback
-                self._speech_callback = None
-                if callback:
-                    callback()
-                else:
-                    QTimer.singleShot(350, self._start_capture)
+            elif self._reply_mode:
+                self._finish_reply_playback()
+            else:
+                self._playing_turn = None
 
     def _on_media_error(self, error, error_string):
         error_name = getattr(error, "name", str(error)).split(".")[-1]
-        if error_name != "NoError" and self.listening_mode:
-            self._on_tts_failed(error_string or "音频播放失败")
+        turn = self._playing_turn
+        if (error_name != "NoError" and self.listening_mode
+                and turn is not None and self.turns.is_current(turn)):
+            self._on_tts_failed(error_string or "音频播放失败", turn, playback=True)
 
-    def _on_tts_failed(self, message):
-        if self._progress_mode:
+    def _on_tts_failed(self, message, turn=None, playback=False):
+        if turn is not None and (
+            not self.turns.is_current(turn)
+            or (playback and turn != self._playing_turn)
+        ):
+            return
+        reply_mode = self._reply_mode
+        progress_mode = self._progress_mode
+        if reply_mode:
+            self._finish_reply_playback()
+        elif progress_mode:
             self._finish_announcement()
         self.player.stop()
         self.player.setSource(QUrl())
         self.note.setText(message)
         self.status_message.emit(message)
         self._clear_playback_buffer()
-        if self.listening_mode:
-            callback = self._speech_callback
-            self._speech_callback = None
-            if callback:
-                callback()
-            else:
-                self._start_capture()
+        if self.listening_mode and not reply_mode and not progress_mode:
+            self._start_capture()
 
     def _clear_playback_buffer(self):
         if self.playback_buffer is not None:

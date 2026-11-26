@@ -193,6 +193,7 @@ class ChatPanel(QWidget):
     task_changed = Signal()
     session_reset = Signal()  # 新对话：会话信任计数随之清零
     emergency_interrupt = Signal()  # 语音紧急刹车：升级到主程序回滚
+    stop_requested = Signal()  # 普通停止：取消模型、未执行动作与已派 CLI 进程
     progress_announce = Signal(dict)  # 阶段 3：执行中进度交给语音 lane 播报
 
     def __init__(self, config):
@@ -216,6 +217,7 @@ class ChatPanel(QWidget):
         self.current_summary = {"summary": "", "until_id": 0}
         self._allow_close = False
         self._busy = False
+        self.last_intent = {}
         self._stream_active = False
         self._stream_buffer = ""
         self._stream_cursor = None
@@ -638,6 +640,7 @@ class ChatPanel(QWidget):
         if self._busy:
             if self.worker is not None:
                 self.worker.cancel()
+            self.stop_requested.emit()
             self.send_btn.setEnabled(False)
             self.send_btn.setText("停止中…")
             return
@@ -646,26 +649,26 @@ class ChatPanel(QWidget):
     def submit_transcript(self, text):
         """Send a voice transcript without opening the text chat window.
 
-        任务运行中语音就是控制通道：停止类指令立即生效（协作取消当前
-        请求），普通内容排队等当前任务结束后再发送。
+        停止与紧急刹车在本地即时分流；普通插话不取消后台任务，作为新请求排队。
         """
+        intent_kind = classify_voice_interrupt(text)
+        if intent_kind == "emergency":
+            self.voice_queue.clear()
+            if self.worker is not None:
+                self.worker.cancel()
+            self.emergency_interrupt.emit()
+            self.append_status("🎙 语音紧急停止：正在取消当前任务并回滚已执行动作…")
+            return
+        if intent_kind == "stop":
+            self.voice_queue.clear()
+            if self.worker is not None:
+                self.worker.cancel()
+            self.stop_requested.emit()
+            self.append_status("🎙 语音插话：收到停止指令，正在停止当前任务…")
+            return
         if self._busy:
-            intent = classify_voice_interrupt(text)
-            if intent == "emergency":
-                self.voice_queue.clear()
-                if self.worker is not None:
-                    self.worker.cancel()
-                self.emergency_interrupt.emit()
-                self.append_status("🎙 语音紧急停止：正在取消当前任务并回滚已执行动作…")
-                return
-            if intent == "stop":
-                self.voice_queue.clear()
-                if self.worker is not None:
-                    self.worker.cancel()
-                self.append_status("🎙 语音插话：收到停止指令，正在停止当前任务…")
-                return
             self.voice_queue.append(text)
-            self.append_status(f"🎙 任务运行中，已排队：{text[:60]}")
+            self.append_status(f"🎙 任务运行中，已排队为新请求：{text[:60]}")
             return
         self.input.setText(text)
         self.send()
@@ -800,6 +803,8 @@ class ChatPanel(QWidget):
         self.worker.action_batch_info.connect(self._on_action_batch_info)
         self.worker.plan_requested.connect(self._on_plan_requested)
         self.worker.progress_changed.connect(self._on_progress)
+        self.worker.intent_ready.connect(self._on_intent_ready)
+        self.worker.intent_failed.connect(self._on_intent_failed)
         self.worker.usage_ready.connect(self._on_usage)
         self.worker.finished.connect(self._on_worker_finished)
         self.worker.start()
@@ -888,6 +893,7 @@ class ChatPanel(QWidget):
                 self.voice_queue.clear()
                 if self.worker is not None:
                     self.worker.cancel()
+                self.stop_requested.emit()
                 self.append_status("收到停止指令：正在停止当前任务…")
                 return
             self.input.clear()
@@ -899,6 +905,19 @@ class ChatPanel(QWidget):
         ocr_source = self.pending_ocr_source or screen_ocr.OCR_SOURCE
         file_blocks, file_notes = self._read_pending_files()
         user_content = text
+        # v0.32.0：本机应用名纠错统一到打字/语音两条输入路径——此前只有
+        # 语音转写走 voice.correct_asr_app_names，打字输入「小臭文AI」直接
+        # 进模型，agent_scan 精确匹配失败就反复追问。只改发给模型的文本，
+        # 聊天显示保留用户原文；纠错规则与语音路径共用，不新增猜测能力。
+        if text and any(ch in text for ch in ("文", "玩")):
+            try:
+                from . import voice
+                corrected = voice.correct_asr_app_names(text)
+                if corrected != text:
+                    user_content = corrected
+                    self.append_status(f"已按本机应用名纠正：{text} → {corrected}")
+            except Exception:
+                pass  # 扫描失败保留原文，与语音路径一致
         if ocr_text:
             user_content += "\n\n" + screen_ocr.format_ocr_block(ocr_text, ocr_source)
         if file_blocks:
@@ -971,9 +990,13 @@ class ChatPanel(QWidget):
             except Exception:
                 self.current_task_id = 0
 
+        # v0.32.0：截屏问答的视觉模型不再硬编码 deepseek-flash（曾在 Agnes
+        # 通道上报 model_not_found 404）；统一走 ProviderAdapter 按当前
+        # 供应商配置解析，显式 ai.vision_model 优先，无截图时不覆盖。
+        from .provider_adapter import ProviderAdapter
         self._start_worker(
             messages,
-            model_override="deepseek-flash" if image_url else None,
+            model_override=ProviderAdapter(self.config).vision_model() if image_url else None,
         )
         if image_url:
             self.clear_image()
@@ -1175,6 +1198,13 @@ class ChatPanel(QWidget):
         self._set_busy(False)
         self.reply_finished.emit()
         QTimer.singleShot(0, self._send_next_voice)
+
+    def _on_intent_ready(self, value):
+        self.last_intent = dict(value or {})
+
+    def _on_intent_failed(self, message):
+        self.last_intent = {"kind": "unknown", "confidence": 0.0, "degraded": True}
+        self.append_status("意图分类不可用，已按原文继续：" + str(message)[:100])
 
     def _on_usage(self, payload):
         if not isinstance(payload, dict):

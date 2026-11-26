@@ -103,7 +103,7 @@ class ChatWorkerVisionPayloadTests(unittest.TestCase):
 
     def _run_with_image(self, approved=True, status="completed", image=_PNG_DATA_URL):
         with patch("app.ai_client.call_api") as mock_api:
-            def fake_call_api(config, messages, model_override=None):
+            def fake_call_api(config, messages, model_override=None, cancel_token=None):
                 calls.append((messages, model_override))
                 if len(calls) == 1:
                     return {

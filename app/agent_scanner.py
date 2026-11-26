@@ -190,10 +190,39 @@ def find_stale(records, command_checker=None, app_checker=None):
     return stale
 
 
+def find_name_matches(query, candidates, homophone_only=True):
+    """按点名在扫描候选里找精确/一字同音近似（只读，绝不自动替换目标）。
+
+    v0.32.0：用户打字输入「小臭文AI」（ASR 同音误写）时，精确匹配失败会
+    卡在反复追问。这里给出近似候选供模型列给用户确认——只提示，不自动
+    认定目标、不自动入册，与 ASR 纠错的保守边界一致（仅文/玩一字替换）。
+    """
+    from . import app_discovery
+    from . import voice
+    wanted = app_discovery._normalize(query)
+    if not wanted:
+        return {"exact": [], "near": []}
+    exact, near = [], []
+    for item in candidates or []:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name", "") or "")
+        key = app_discovery._normalize(name)
+        if key == wanted:
+            exact.append(name)
+        elif homophone_only and wanted in {
+            app_discovery._normalize(v) for v in voice._asr_name_variants(name)
+        }:
+            near.append(name)
+    return {"exact": exact, "near": near}
+
+
 def scan(registry=None, cli_collector=None, gui_collector=None,
-         command_checker=None, app_checker=None):
+         command_checker=None, app_checker=None, query=None):
     """只读扫描：新候选（未登记的）+ 失效记录。绝不写名册。
 
+    v0.32.0：传 query（用户点名的名字）时额外返回 name_matches
+    {exact, near}——near 仅一字同音近似，只提示给用户确认，不自动替换目标。
     返回 {new_cli, new_gui, stale, counts, note}。收集器/核对器可注入做测试。
     """
     cli_collector = cli_collector or collect_cli_candidates
@@ -209,7 +238,7 @@ def scan(registry=None, cli_collector=None, gui_collector=None,
     new_cli = cli_collector(known)
     new_gui = gui_collector(known)
     stale = find_stale(records, command_checker, app_checker)
-    return {
+    result = {
         "new_cli": new_cli,
         "new_gui": new_gui,
         "stale": stale,
@@ -221,6 +250,16 @@ def scan(registry=None, cli_collector=None, gui_collector=None,
         },
         "note": "只读扫描结果：候选未入册，失效未停用；入册/停用由用户点名确认。",
     }
+    if query is not None and str(query).strip():
+        all_candidates = [*new_cli, *new_gui, *records]
+        matches = find_name_matches(query, all_candidates)
+        result["name_matches"] = matches
+        if matches["near"] and not matches["exact"]:
+            result["note"] += (
+                f" 点名「{query}」精确匹配不到，但有同音近似候选："
+                f"{'、'.join(matches['near'])}——只作提示，须用户确认后才可替换目标。"
+            )
+    return result
 
 
 def fingerprint(report):
