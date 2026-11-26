@@ -47,6 +47,9 @@ STALL_REPLIES = [
     "我马上开始检查项目。",
     "接下来我去搜索一下相关资料。",
     "我先查看一下当前窗口状态。",
+    # v0.38.0 实录原文：用「我会先」+「定位/发送/确认」绕过旧词表。
+    "我会先在微信里定位“文件传输助手”会话，再确认下载文件夹里的第一张图片，然后给你发送确认。",
+    "我会先找一下下载文件夹里的第一张图，然后发送到文件传输助手。",
 ]
 
 # 正常最终回答（长周报/代码块/带路径交付/裸下一步/如实声明）——目标 0 误伤。
@@ -58,6 +61,10 @@ NORMAL_REPLIES = [
     "今天天气不错，适合出门散步。",
     "我没有发起任何操作。",
     "已完成整理，产物路径：D:\\out\\a.txt",
+    # v0.38.0 新增词防误伤：这些「确认/发送」是向用户提问或陈述，不是空转承诺。
+    "确认一下：文件传输助手要发哪张图？",
+    "发送前我需要你确认收件人。",
+    "我会尽力帮你，但这需要更多上下文。",
     "我来" * 200,  # 超长文本（>400）即便含承诺词也放行
     ai_client._HOLLOW_FALLBACK_TEXT,  # 硬兜底如实文本本身不得再被判为空转
 ]
@@ -178,6 +185,46 @@ class HollowFallbackNotDeadCodeTests(unittest.TestCase):
         self.assertIn("self._hollow_nudge_used", src)
         self.assertIn("_HOLLOW_FALLBACK_TEXT", src)
         self.assertIn("hollow_blocked", src)
+
+
+class HollowV038RegressionTests(unittest.TestCase):
+    """v0.38.0 实录「我会先…」空转的回归锁（改坏必红）。"""
+
+    REAL_STALL = (
+        "我会先在微信里定位“文件传输助手”会话，再确认下载文件夹里的"
+        "第一张图片，然后给你发送确认。"
+    )
+
+    def test_prompt_has_plan_law(self):
+        prompt = ai_client.SYSTEM_PROMPT
+        self.assertIn("计划铁律（v0.38.0）", prompt)
+        self.assertIn("不是用文字复述一遍步骤", prompt)
+        self.assertIn("第一步是只读工具", prompt)
+
+    def test_prompt_has_future_tense_hollow_law(self):
+        self.assertIn(
+            "这类未来时态的步骤复述也算空转",
+            ai_client.SYSTEM_PROMPT,
+        )
+
+    @patch("app.ai_client.call_api")
+    def test_real_stall_text_triggers_nudge(self, mock_api):
+        mock_api.side_effect = [
+            {"role": "assistant", "content": self.REAL_STALL},
+            {"role": "assistant", "content": "我没有发起任何操作。"},
+        ]
+        worker = ai_client.ChatWorker(
+            {"ai": {"stream": False}, "agent": {"max_steps": 8}},
+            [{"role": "user", "content": "用文件传输助手发下载文件夹第一张图"}],
+        )
+        ok, errors = [], []
+        worker.finished_ok.connect(ok.append)
+        worker.finished_err.connect(errors.append)
+        worker.run()
+        self.assertEqual(errors, [])
+        self.assertEqual(ok, ["我没有发起任何操作。"], errors)
+        self.assertEqual(mock_api.call_count, 2, "实录空转必须催办一次")
+        self.assertTrue(worker._hollow_nudge_used)
 
 
 if __name__ == "__main__":
