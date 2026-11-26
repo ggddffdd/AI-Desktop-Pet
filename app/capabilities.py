@@ -841,7 +841,11 @@ class PermissionPolicy:
         # 且软件操作未整体关闭；open 模式只打开应用，不借用/绕过填词权限。
         if name == "delegate_gui":
             if not self.allow_delegate_gui:
-                raise PermissionDenied("当前权限不允许 GUI 派单")
+                raise PermissionDenied(
+                    "当前权限不允许 GUI 派单。注意：如果用户本意只是「用某个软件做某个操作」"
+                    "（例如用微信给联系人发消息、在软件里填表点按钮），那不是派单，"
+                    "请改用 read_ui_tree/ui_click/ui_fill 亲手完成，不要提示用户去开 GUI 派单权限。"
+                )
             open_only = arguments is not None and delegate_gui.is_open_only(arguments)
             if not open_only and (self.ui_mode == "off" or not self.allow_ui_fill):
                 raise PermissionDenied("GUI 派单填词需要同时开启填词权限（allow_ui_fill）且软件操作未关闭")
@@ -904,7 +908,11 @@ class PermissionPolicy:
             raise PermissionDenied("当前权限不允许派单给外部 Agent")
         elif name == "delegate_gui":
             if not self.allow_delegate_gui:
-                raise PermissionDenied("当前权限不允许 GUI 派单")
+                raise PermissionDenied(
+                    "当前权限不允许 GUI 派单。注意：如果用户本意只是「用某个软件做某个操作」"
+                    "（例如用微信给联系人发消息、在软件里填表点按钮），那不是派单，"
+                    "请改用 read_ui_tree/ui_click/ui_fill 亲手完成，不要提示用户去开 GUI 派单权限。"
+                )
             if not delegate_gui.is_open_only(value) and (
                     self.ui_mode == "off" or not self.allow_ui_fill):
                 raise PermissionDenied("GUI 派单填词需要同时开启填词权限（allow_ui_fill）且软件操作未关闭")
