@@ -22,9 +22,13 @@ class BossPackRealZipTests(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self._orig_resource = skins.cfg.resource
         skins.cfg.resource = lambda rel: os.path.join(self._tmp.name, rel)
+        # v0.43.0: installs go to the persistent user root; isolate it here too.
+        self._orig_app_data = skins.cfg.APP_DATA_DIR
+        skins.cfg.APP_DATA_DIR = self._tmp.name
 
     def tearDown(self):
         skins.cfg.resource = self._orig_resource
+        skins.cfg.APP_DATA_DIR = self._orig_app_data
         self._tmp.cleanup()
 
     def test_install_real_boss_pack(self):

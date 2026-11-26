@@ -40,8 +40,43 @@ def pets_root():
     return cfg.resource("pets")
 
 
-def _pet_dir(name):
-    return os.path.join(pets_root(), name)
+def user_pets_root():
+    """Writable, persistent root for user-installed role packs.
+
+    ``cfg.APP_DATA_DIR`` sits next to key.dat / memory.db in LOCALAPPDATA.
+    build.ps1 archives and recreates the dist tree on every repackage, so a
+    pack written under the exe root (or the frozen ``_MEIPASS`` temp folder)
+    is lost every time.  This root is touched by neither build nor PyInstaller.
+    """
+    return os.path.join(cfg.APP_DATA_DIR, "pets")
+
+
+def _root_list():
+    """Lookup order: user-installed packs first, then read-only built-ins."""
+    return [user_pets_root(), pets_root()]
+
+
+def _find_pet_dir(name):
+    """First existing folder for ``name`` across both roots, or None."""
+    for root in _root_list():
+        candidate = os.path.join(root, name)
+        if os.path.isdir(candidate):
+            return candidate
+    return None
+
+
+def resolve_pet_asset(name, *parts):
+    """Resolve a skin asset across both roots, user-installed first.
+
+    Returns the first existing candidate.  When none exists, the built-in
+    path is returned so callers keep their previous "missing asset" fallback
+    behaviour (and tests that patch cfg.resource stay valid).
+    """
+    for root in _root_list():
+        candidate = os.path.join(root, name, *parts)
+        if os.path.exists(candidate):
+            return candidate
+    return os.path.join(pets_root(), name, *parts)
 
 
 def _looks_like_skin(folder):
@@ -57,21 +92,26 @@ def _looks_like_skin(folder):
 
 
 def list_skins():
-    """Return skin names found under pets/ (built-in or user installed).
+    """Return skin names from both roots (user installed + built-in).
 
-    Source-tree layout keeps ``pets/models`` (sherpa-onnx data) in the same
-    folder; anything without pet.png/gif/idle.gif is not a skin and is
-    skipped.
+    User names come first and duplicates are collapsed, so an imported pack
+    never appears twice.  Source-tree layout keeps ``pets/models`` (sherpa-onnx
+    data) in the same folder; anything without pet.png/gif/idle.gif is not a
+    skin and is skipped.
     """
-    root = pets_root()
     names = []
-    try:
-        entries = sorted(os.listdir(root))
-    except OSError:
-        return names
-    for entry in entries:
-        if _looks_like_skin(os.path.join(root, entry)):
-            names.append(entry)
+    seen = set()
+    for root in _root_list():
+        try:
+            entries = sorted(os.listdir(root))
+        except OSError:
+            continue
+        for entry in entries:
+            if entry in seen:
+                continue
+            if _looks_like_skin(os.path.join(root, entry)):
+                seen.add(entry)
+                names.append(entry)
     return names
 
 
@@ -81,8 +121,8 @@ def display_name(name):
 
 def skin_info(name):
     """Best-effort description: which states exist, base image size."""
-    folder = _pet_dir(name)
-    if not _looks_like_skin(folder):
+    folder = _find_pet_dir(name)
+    if not folder or not _looks_like_skin(folder):
         return None
     states = []
     gif_dir = os.path.join(folder, "gif")
@@ -111,11 +151,18 @@ def validate_skin_folder(folder):
 
 
 def _unique_name(base):
-    """Never overwrite: boss -> boss-2, boss-3 ..."""
-    if not os.path.exists(_pet_dir(base)):
+    """Never overwrite across either root: boss -> boss-2, boss-3 ...
+
+    A built-in name (boss/shuaige/...) counts as taken even though the new
+    pack will land in the user root, so an import can never shadow a built-in.
+    """
+    def exists_anywhere(name):
+        return any(os.path.exists(os.path.join(root, name)) for root in _root_list())
+
+    if not exists_anywhere(base):
         return base
     i = 2
-    while os.path.exists(_pet_dir("%s-%d" % (base, i))):
+    while exists_anywhere("%s-%d" % (base, i)):
         i += 1
     return "%s-%d" % (base, i)
 
@@ -207,7 +254,9 @@ def install_skin_zip(zip_path):
         base = "".join(c for c in base if c not in '\\/:*?"<>|').strip() or "skin"
 
         dest_name = _unique_name(base)
-        dest = _pet_dir(dest_name)
+        # Installs always land in the writable, persistent user root so they
+        # survive repackaging; never into the read-only built-in resource root.
+        dest = os.path.join(user_pets_root(), dest_name)
         os.makedirs(dest, exist_ok=True)
         try:
             for raw, member in kept:

@@ -32,9 +32,14 @@ class _TempPetsRoot(unittest.TestCase):
         os.makedirs(self.root, exist_ok=True)
         self._orig_resource = skins.cfg.resource
         skins.cfg.resource = lambda rel: os.path.join(self._tmp.name, rel)
+        # v0.43.0: installs now land in the persistent user root; patch it too
+        # so tests never write fake packs into the real LOCALAPPDATA folder.
+        self._orig_app_data = skins.cfg.APP_DATA_DIR
+        skins.cfg.APP_DATA_DIR = self._tmp.name
 
     def tearDown(self):
         skins.cfg.resource = self._orig_resource
+        skins.cfg.APP_DATA_DIR = self._orig_app_data
         self._tmp.cleanup()
 
     def _make_skin(self, name, states=("idle",), base=True):

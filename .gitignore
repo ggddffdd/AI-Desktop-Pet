@@ -35,6 +35,7 @@ build/
 
 # ===== 备份目录（可能含旧版 config/key）=====
 .backup*/
+_backup_*/
 *_bak/
 *.bak
 *.bak-*

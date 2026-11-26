@@ -211,3 +211,23 @@ ASR、拿不到候选，自加纠错模型反而会把对的词改坏。做法�
 这两条都不放宽任何权限闸门，人工发送与逐项确认规则原样保留。能确定性保证的是
 「拒绝信息够模型自检」和「铁律在位」；模型是否真正照做属运行时行为，靠真机实录
 持续观察，不虚报为已验证。
+
+### 角色包持久化：可写数据根 vs 只读资源根（v0.43.0）
+
+导入的角色包原先解到 `skins.pets_root()` = `cfg.resource("pets")`。这个函数在
+打包后指向 `sys._MEIPASS`（PyInstaller 一次性临时解包目录，退出即删），源码模式
+指向项目内 `pets/`（会被 build.ps1 随 dist 重建）。两条路都留不住用户资产。
+
+修复把"读"和"写"拆到两个根：
+- **写**：`install_skin_zip` 固定解到 `cfg.APP_DATA_DIR/pets`。`APP_DATA_DIR` 是
+  `LOCALAPPDATA\AI-Desktop-Pet`，与 key.dat / memory.db 同级，既不随 PyInstaller
+  重建，也不被 build.ps1 的 dist 归档触及，是真正的持久用户数据根。
+- **读**：`_root_list()` 给出 `[用户根, 内置根]` 的顺序，`list_skins` / `skin_info`
+  合并两根、用户优先、同名去重；`resolve_pet_asset` 让渲染器按同一顺序解析
+  svg/png/gif，缺失才回落内置根。
+- **防覆盖**：`_unique_name` 检查双根，导入一个与内置同名（boss 等）的包会拿到
+  `boss-2`，不会遮蔽内置形象。
+
+这是纯文件系统语义修正，不碰白名单、确认闸门、config 保留逻辑。能确定性保证的是
+"包写到持久根、读得到、渲染得出"；已丢失的包因从未落盘无法找回，只能凭仍在
+Downloads 的原始 zip 重新导入。

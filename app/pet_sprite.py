@@ -22,6 +22,7 @@ from PySide6.QtGui import (
 from PySide6.QtSvg import QSvgRenderer
 
 from . import config as cfg
+from . import skins
 
 
 ANIMATED_STATES = ("idle", "wave", "happy", "sleep", "think")
@@ -62,7 +63,7 @@ class PetArtwork:
         self._first_frames = {}
         self.raster = False
 
-        svg_path = cfg.resource(os.path.join("pets", name, "pet.svg"))
+        svg_path = skins.resolve_pet_asset(name, "pet.svg")
         if os.path.isfile(svg_path):
             renderer = QSvgRenderer(svg_path)
             if renderer.isValid():
@@ -73,14 +74,14 @@ class PetArtwork:
 
         # A raster pack can still be useful while only the base image exists.
         for filename in ("pet.png", "base.png"):
-            path = cfg.resource(os.path.join("pets", name, filename))
+            path = skins.resolve_pet_asset(name, filename)
             if os.path.isfile(path):
                 pixmap = QPixmap(path)
                 if not pixmap.isNull():
                     self.static_pixmap = pixmap
                     break
 
-        gif_dir = cfg.resource(os.path.join("pets", name, "gif"))
+        gif_dir = skins.resolve_pet_asset(name, "gif")
         if os.path.isdir(gif_dir):
             for state in ANIMATED_STATES:
                 path = os.path.join(gif_dir, state + ".gif")
