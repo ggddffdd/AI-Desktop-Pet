@@ -1,5 +1,34 @@
 # 更新日志
 
+## v0.33.0 — 2026-11-26 — 系统级 AI：解封 27 项能力，派单降级为可选
+
+大哥定调：「我要的是系统级 AI、AI 电脑，应该能控制电脑上的一切」，并确认
+**全解锁 + 保留高危确认闸门**。核查发现 v0.27.0「纯大脑收口」把 27 项亲手
+干活能力锁进抽屉（能力代码一个没删），而替代的派单链路从没跑通（审计 `delegate_*`
+零记录、名册只有 dsh、15 个 GUI 软件全没入册）——两头落空，才「大部分软件
+都控制不了」。本版把收回集合清空，雪糕自己就能开软件/点按钮/填表/键鼠/文件办公。
+
+- **一处开关全局解封**：`capabilities.py` 的 `_BRAIN_DISABLED_ACTIONS` 从 27 项
+  清单改为空集 → `brain_action_names()` 自动变全集、`brain_tool_specs()` 返回全集、
+  `is_brain_disabled()` 恒 False；`ai_client.py` 两处硬拒守卫（ChatWorker 循环 +
+  propose_plan `_validate`）随之自然失效。有界可逆（集合填回去即再收口），
+  不删任何引擎代码。
+- **工具面 32 → 59**（40 动作 + 19 只读）：open_app/start_menu_open/window_control/
+  browser_navigate/click/fill/clipboard_write/type_text/文件六动作/xlsx/docx/
+  send_hotkey/ui_click/select/fill/mouse_click/adjust_volume/media_control/open_file/
+  focus_app/open_website 全部回到大脑。派单工具（delegate_*）保留为**可选**——
+  用户点名 X 或需要专门 Agent 时才派，不再是唯一执行路径。
+- **提示词重写为系统级 AI**：删掉十几处「已收回/派给 Agent」表述，改为
+  「亲手干活优先铁律 + 派单可选」；保留嘴炮铁律、真验收铁律、红区禁止、
+  绝不自动点发送、绝不自己换人；新增明确「高危动作永远逐项弹窗、auto 不豁免」。
+- **安全闸门独立不放宽**：解封只恢复工具面可见性，动作仍走 validate→policy→
+  确认闸门；`is_high_risk`（删文件/结束进程/发送付款等）完全独立于收回集合，
+  在 main.py 逐项弹窗。设置页勾选权限照常生效。
+- **判据**：全量 1282/1282（改判据不删判据——`test_brain_only_cut.py` 等旧
+  「被砍」判据反转为「全开」判据，高危闸门判据新增）；变异 5/5 必红还原绿
+  （mutation_check_v033.py，累计 87 轮）；E2E tools/e2e_system_ai.py 全过
+  （真启动记事本、真写剪贴板读回、高危独立、config 字节级未污染）。
+
 ## v0.32.0 — 2026-11-26 — 视觉路由 / 点名打开 / 回执编码三处真 bug
 
 大哥实录（「小臭文AI」反复追问七八轮、截图分析 404）暴露的三个真问题，全部

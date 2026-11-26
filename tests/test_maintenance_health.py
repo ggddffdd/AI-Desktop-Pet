@@ -344,10 +344,11 @@ class MaintenanceToolSurfaceTests(unittest.TestCase):
         self.assertEqual(ai_client.tool_label("maintenance_checkup"), "电脑维护体检")
         self.assertNotIn("maintenance_checkup", ai_client.SIDE_EFFECT_TOOLS)
 
-    def test_brain_surface_count_evolves_to_32_without_adding_actions(self):
+    def test_brain_surface_count_evolves_to_59_with_all_actions(self):
+        # v0.33.0 系统级 AI：27 项手脚能力解封回到工具面，40 动作 + 19 只读 = 59。
         names = {spec["function"]["name"] for spec in ai_client.TOOLS}
-        self.assertEqual(len(ai_client.TOOLS), 32)
-        self.assertEqual(len(names), 32)
+        self.assertEqual(len(ai_client.TOOLS), 59)
+        self.assertEqual(len(names), 59)
         self.assertIn("maintenance_checkup", names)
 
     def test_dispatcher_rejects_extra_arguments(self):

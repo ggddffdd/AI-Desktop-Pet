@@ -241,7 +241,9 @@ class BrainOnlySettingsUiTests(unittest.TestCase):
         with self.assertRaises(capabilities.PermissionDenied):
             capabilities.policy_from_config({"permissions": saved}).check_toggle("delegate_gui")
 
-    def test_hidden_engine_permissions_do_not_reenable_brain_tools(self):
+    def test_unlocked_tools_visible_and_gated_by_permissions(self):
+        # v0.33.0 系统级 AI：27 项能力已解封回到工具面；开权限后动作可见，
+        # 但仍受各自权限闸门约束（不是「藏起来」，而是「可见 + 闸门放行」）。
         saved = self._save()["permissions"]
         saved.update({
             "allow_open_file": True,
@@ -257,8 +259,8 @@ class BrainOnlySettingsUiTests(unittest.TestCase):
             "ui_fill", "ui_click", "mouse_click",
         ):
             with self.subTest(name=name):
-                self.assertTrue(capabilities.is_brain_disabled(name))
-                self.assertNotIn(name, enabled)
+                self.assertFalse(capabilities.is_brain_disabled(name))
+                self.assertIn(name, enabled)
 
 
 class BrainOnlyCardUiTests(unittest.TestCase):

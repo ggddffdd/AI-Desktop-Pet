@@ -79,49 +79,48 @@ class AntiHollowPromiseTests(unittest.TestCase):
         self.assertIn("优先怀疑你上一轮根本没调工具", ai_client.SYSTEM_PROMPT)
         self.assertIn("立即补调", ai_client.SYSTEM_PROMPT)
 
-    def test_browser_opening_is_dispatched_not_self_done(self):
-        # v0.27.0 纯大脑：打开网站/操作网页这类手脚活已收回，派给 Agent；
-        # 大脑只保留 browser_read 只读感知，不再亲自 open_website。
+    def test_browser_opening_is_self_done(self):
+        # v0.33.0 系统级 AI：打开网站用 open_website，网页操作用 browser_* 全家桶；
+        # browser_read 只读感知仍在，不再把网页手脚活强制转派。
         p = ai_client.SYSTEM_PROMPT
-        self.assertIn("纯大脑定位（v0.27.0）", p)
-        self.assertIn("打开网站、导航、点击、填表这类手脚活已收回，派给 Agent", p)
-        self.assertIn("browser_read", p)
-        self.assertNotIn("必须调用 open_website 发起真实请求", p)
+        self.assertIn("系统级 AI 定位（v0.33.0）", p)
+        self.assertIn("就用 open_website", p)
+        self.assertIn("browser_read/browser_click/browser_fill", p)
+        self.assertNotIn("打开网站、导航、点击、填表这类手脚活已收回，派给 Agent", p)
 
 
-class DelegationFirstTests(unittest.TestCase):
-    """G1（v0.23.2）优先派单通用化 + v0.27.0 纯大脑收口：未点名的一般任务也
-    优先派单，绝不自己挑 Agent（先问派给谁）；亲自干活的手脚工具已收回，
-    无可用 Agent 时帮用户想清楚再派，只读感知与系统维护仍直接做。"""
+class DelegationOptionalTests(unittest.TestCase):
+    """v0.33.0：亲手干活优先，派单降级为可选（点名或需专门 Agent 时才用）。"""
 
-    def test_general_delegation_first_clause(self):
+    def test_hands_on_first_clause(self):
         p = ai_client.SYSTEM_PROMPT
-        self.assertIn("优先派单铁律", p)
-        self.assertIn("凡是有已启用 CLI Agent 能胜任的任务", p)
-        self.assertIn("优先用 delegate_cli 派单完成", p)
-        self.assertIn("重复造车轮", p)
+        self.assertIn("亲手干活优先铁律（v0.33.0 系统级 AI）", p)
+        self.assertIn("普通电脑操作优先自己用工具直接做", p)
+        self.assertIn("动不动就转派", p)
 
-    def test_never_auto_pick_ask_who(self):
+    def test_delegation_is_optional(self):
         p = ai_client.SYSTEM_PROMPT
-        self.assertIn("用户没点名时绝不自己挑 Agent", p)
-        self.assertIn("要不要派、派给谁", p)
-        self.assertIn("等用户点名再派", p)
+        self.assertIn("派单是可选手段", p)
+        self.assertIn("用户明确点名", p)
+        self.assertIn("需要专门 Agent 的能力", p)
 
-    def test_pure_brain_fallback_thinks_and_dispatches(self):
-        # v0.27.0 纯大脑收口：亲自干活的手脚工具已收回；无可用 Agent 或用户
-        # 说「你直接做」时，维护类仍直接做，其余干活任务帮用户想清楚再派，
-        # 绝不亲自兜底干活。安全闸门一条都不放宽。
+    def test_never_auto_pick_agent(self):
         p = ai_client.SYSTEM_PROMPT
-        self.assertIn("亲自干活的手脚工具已收回", p)
-        self.assertIn("系统维护类仍由你直接做", p)
-        self.assertIn("帮用户把需求想清楚", p)
+        self.assertIn("用户没点名时不要自作主张挑 Agent 派单", p)
+        self.assertIn("不要停在", p)
+
+    def test_self_do_fallback_with_safety(self):
+        # 系统级 AI：能做的直接做，不做「只给建议让用户干等」；安全闸门不放宽。
+        p = ai_client.SYSTEM_PROMPT
+        self.assertIn("能做的直接做", p)
         self.assertIn("安全闸门一条都不放宽", p)
-        self.assertNotIn("才用自己的工具兜底完成", p)
+        self.assertIn("高危动作", p)
+        self.assertNotIn("亲自干活的手脚工具已收回", p)
 
     def test_readonly_sensing_stays_direct(self):
         p = ai_client.SYSTEM_PROMPT
-        self.assertIn("大脑的感知", p)
-        self.assertIn("仍由你直接做，不必派单", p)
+        self.assertIn("只读诊断", p)
+        self.assertIn("由你直接做", p)
 
     def test_named_delegation_and_stop_intact(self):
         # 既有 named 派单/叫停/回执如实铁律不被 G1 削弱。
