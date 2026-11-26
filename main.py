@@ -73,6 +73,7 @@ from app import batch_presentation
 from app import trust
 from app import explorer_menu
 from app.voice import VoiceBar
+from app import voice_control
 from app.selection import SelectionBar
 from app import proactive as proactive_mod
 
@@ -237,6 +238,57 @@ def main():
     panel = CardPanel()
     tray = Tray()
     voice_bar = VoiceBar(conf)
+    # v0.45.0 语音控制面：登记当前打开的确认框，语音应答 / 超时 / 停止都经这里关框。
+    confirm_gate = voice_control.ConfirmGate()
+
+    def _confirmation_closer(box, is_dialog):
+        def close(approved):
+            # 在嵌套事件循环之外关框（定时器 / 语音应答）：等价于点了那个按钮。
+            if is_dialog:
+                box.accept() if approved else box.reject()
+            else:
+                box.done(
+                    QMessageBox.StandardButton.Yes if approved
+                    else QMessageBox.StandardButton.No
+                )
+        return close
+
+    def _confirmation_hint():
+        if not voice_bar.listening_mode:
+            return ""
+        seconds = voice_control.confirmation_timeout_seconds(cfg.load())
+        tail = f"{seconds} 秒内没有回应按「不允许」处理。" if seconds > 0 else ""
+        return f"\n\n语音：直接说「可以」或「不行」。{tail}"
+
+    def _arm_confirmation(box, spoken, is_dialog):
+        """弹框前登记：朗读待确认内容 + 启动超时（到点默认拒绝）。返回登记号。"""
+        token = confirm_gate.begin(spoken, _confirmation_closer(box, is_dialog))
+        if voice_bar.listening_mode:
+            voice_bar.speak_confirmation(spoken)
+        seconds = voice_control.confirmation_timeout_seconds(cfg.load())
+        if seconds > 0:
+            def _on_confirm_timeout(t=token, n=seconds):
+                # resolve 对已注销的登记返回 False（用户已亲手点过），不会二次关框。
+                if confirm_gate.resolve(t, False, "timeout"):
+                    note = f"等待确认 {n} 秒没有回应，已按「不允许」处理，没有执行。"
+                    chat.append_status("⏱ " + note)
+                    voice_bar.show_status("确认超时，没有执行")
+                    if voice_bar.listening_mode:
+                        voice_bar.speak_reply(note)
+            QTimer.singleShot(seconds * 1000, _on_confirm_timeout)
+        return token
+
+    def _settle_confirmation(token):
+        """确认框关闭后取关闭原因；用户亲手点的在这里注销登记，不再回调关框。"""
+        reason = confirm_gate.take_reason(token)
+        confirm_gate.release(token)
+        return reason
+
+    def _confirmation_refusal(reason, default="用户取消"):
+        return {
+            "timeout": "等待确认超时，默认不执行",
+            "stopped": "用户停止了任务，这一步没有确认",
+        }.get(reason, default)
     selection_bar = SelectionBar()
     proactive = proactive_mod.ProactiveAssistant(conf)
     region_selector = None
@@ -405,7 +457,13 @@ def main():
     pet.settings_requested.connect(settings.open_panel)
     pet.undo_requested.connect(lambda: undo_last_action())
     pet.projects_requested.connect(lambda: project_panel.open_panel(task_panel))
-    pet.hotkey_pressed.connect(lambda: open_chat(""))
+    def on_hotkey():
+        # v0.45.0 热键说话：麦克风开着时按热键直接开口，不用喊唤醒词。
+        if voice_bar.listening_mode and voice_bar.begin_command():
+            return
+        open_chat("")
+
+    pet.hotkey_pressed.connect(on_hotkey)
     def handle_drop(paths):
         """拖文件照旧加附件；拖文件夹则问一句「记为一个项目？」。"""
         files = [p for p in paths if os.path.isfile(p)]
@@ -602,9 +660,45 @@ def main():
     panel.card_clicked.connect(on_card)
 
     def on_voice_transcript(text):
+        # v0.45.0：确认框开着时，这句话先当作对确认框的应答。
+        token = confirm_gate.latest
+        if token is not None and confirm_gate.is_active(token):
+            # 「停下 / 紧急刹车」不是应答，落到下面的 submit_transcript，
+            # 由它自己的停止判定处理；停止链路会把确认框一并关掉。
+            answer = voice_control.classify_confirm_answer(text)
+            if answer:
+                approved = answer == "yes"
+                confirm_gate.resolve(token, approved, "voice")
+                verdict = "允许" if approved else "不允许"
+                chat.append_status(f"🎙 语音应答确认框：{verdict}")
+                voice_bar.show_status("已语音确认：" + verdict)
+                if voice_bar.listening_mode:
+                    voice_bar.speak_reply(
+                        "好的，开始执行。" if approved else "好的，这一项不执行。"
+                    )
+                return
         chat.submit_transcript(text)
 
     voice_bar.transcript_ready.connect(on_voice_transcript)
+    # v0.45.0 A1：任务执行期间麦克风保持唤醒词待命；排队的下一条语音请求
+    # 等上一条回复说完再发。
+    chat.busy_changed.connect(voice_bar.set_task_busy)
+    chat.speech_active_check = voice_bar.is_speaking
+    voice_bar.speech_finished.connect(chat.resume_voice_queue)
+
+    def on_voice_status(text):
+        # v0.45.0 A2：语音条的状态消息以前无人接收，断网/密钥失效只写进小标签。
+        level = voice_control.status_severity(text)
+        if level == "ignore":
+            return
+        try:
+            tray.showMessage("小伴", str(text)[:200], msecs=3000 if level == "tray" else 8000)
+        except Exception:
+            pass
+        if level == "speak" and voice_bar.listening_mode:
+            voice_bar.speak_reply("小伴提醒：" + str(text)[:120])
+
+    voice_bar.status_message.connect(on_voice_status)
     chat.reply_received.connect(voice_bar.speak_reply)
     chat.reply_failed.connect(voice_bar.on_chat_failed)
     chat.reply_finished.connect(voice_bar.on_chat_turn_finished)
@@ -747,7 +841,9 @@ def main():
             dialog.setWindowFlag(Qt.WindowType.Dialog | Qt.WindowType.WindowStaysOnTopHint, True)
         dialog.setMinimumSize(540, 340)
         layout = QVBoxLayout(dialog)
-        layout.addWidget(QLabel("小伴提议按以下步骤操作，请先预览；当前尚未执行任何操作："))
+        layout.addWidget(QLabel(
+            "小伴提议按以下步骤操作，请先预览；当前尚未执行任何操作：" + _confirmation_hint()
+        ))
         preview = QTextEdit(dialog)
         preview.setReadOnly(True)
         preview.setPlainText("\n".join(lines))
@@ -779,19 +875,28 @@ def main():
                 chat.eval.inc_plan_confirm(chat.current_task_id)
         except Exception:
             pass
+        spoken = (
+            f"小伴提议执行计划：{title}，共 {len(raw_steps)} 步。"
+            + (f"其中 {high_risk_count} 步风险较高。" if high_risk_count else "")
+            + "可以说「批准」或「不批准」。"
+        )
+        plan_token = _arm_confirmation(dialog, spoken, True)
         try:
             accepted = dialog.exec() == QDialog.DialogCode.Accepted
         except Exception as exc:
             message = f"计划确认窗口打开失败：{exc}"
+            _settle_confirmation(plan_token)
             chat.resolve_plan(request_id, False, message)
             voice_bar.show_status(message)
             return
+        plan_reason = _settle_confirmation(plan_token)
         if accepted:
             chat.log_action("plan", title, True, "用户批准计划", status="completed")
             chat.resolve_plan(request_id, True, f"已批准 {len(raw_steps)} 步计划，开始执行。")
         else:
-            chat.log_action("plan", title, False, "用户取消计划", status="cancelled")
-            chat.resolve_plan(request_id, False, "用户没有批准计划。")
+            refused = _confirmation_refusal(plan_reason, "用户取消计划")
+            chat.log_action("plan", title, False, refused, status="cancelled")
+            chat.resolve_plan(request_id, False, f"{refused}，计划没有执行。")
 
     last_undo = None
     UNDO_STATE_KEY = "last_undo"
@@ -970,6 +1075,14 @@ def main():
         chat.append_status("🛑 已停止当前请求；已完成动作保留，发送新请求即可继续。")
         if stopped:
             chat.append_status("已叫停派单进程：" + "、".join(map(str, stopped)))
+        # v0.45.0 B2：停止要让人听见、看得见——关掉还开着的确认框、弹托盘、出声确认。
+        confirm_gate.reject_all("stopped")
+        try:
+            tray.showMessage("小伴", "已停止当前任务；已完成动作保留", msecs=5000)
+        except Exception:
+            pass
+        if voice_bar.listening_mode:
+            voice_bar.speak_reply("好的，已停止。")
 
     # 会话信任（P2）：同一动作确认满 N 次后本会话免问，高风险永不免问。
     # 纯进程内存态，新对话/重启都会清空。
@@ -1025,6 +1138,12 @@ def main():
         tray.showMessage("小伴 · 紧急刹车", summary, msecs=8000)
         chat.append_status(summary)
         chat.append_status("再次发送消息即恢复正常执行。")
+        # v0.45.0 B2：紧急刹车同样关掉确认框并出声确认。
+        confirm_gate.reject_all("stopped")
+        if voice_bar.listening_mode:
+            voice_bar.speak_reply(
+                "已紧急刹车。" + ("本批已执行的动作已撤销。" if plan else "")
+            )
 
     def confirm_action(request_id, name, details):
         # Read the policy at the confirmation/execution boundary so a Settings
@@ -1148,7 +1267,7 @@ def main():
                 dialog.setWindowFlag(Qt.WindowType.Dialog | Qt.WindowType.WindowStaysOnTopHint, True)
             dialog.setMinimumSize(500, 340)
             layout = QVBoxLayout(dialog)
-            layout.addWidget(QLabel(f"{action_label}\n\n{instruction}"))
+            layout.addWidget(QLabel(f"{action_label}\n\n{instruction}" + _confirmation_hint()))
             preview = QTextEdit(dialog)
             preview.setReadOnly(True)
             preview.setPlainText(text)
@@ -1174,7 +1293,15 @@ def main():
             dialog.activateWindow()
             QTimer.singleShot(100, dialog.raise_)
             QTimer.singleShot(100, dialog.activateWindow)
-            return dialog.exec() == QDialog.DialogCode.Accepted
+            spoken = f"小伴请求{title}：{action_label}。内容显示在窗口里。可以说「可以」或「不行」。"
+            entry_token = _arm_confirmation(dialog, spoken, True)
+            try:
+                accepted = dialog.exec() == QDialog.DialogCode.Accepted
+            finally:
+                entry_reason = _settle_confirmation(entry_token)
+            if entry_reason in ("timeout", "stopped"):
+                chat.append_status("⏱ " + _confirmation_refusal(entry_reason) + f"：{action_label}")
+            return accepted
 
         def ask_confirmation():
             # 紧急刹车闸门：中断后不再开始任何新动作，直到用户发新消息解除。
@@ -1244,6 +1371,7 @@ def main():
             except Exception:
                 pass
             value = details.get("value")
+            box_reason = ""
             if name == "type_text" and isinstance(value, dict):
                 answer = QMessageBox.StandardButton.Yes if confirm_text_entry(
                     action_label, value.get("text", ""), "确认输入到记事本",
@@ -1271,7 +1399,10 @@ def main():
             else:
                 box = QMessageBox(None if voice_bar.listening_mode else chat)
                 box.setWindowTitle("确认电脑操作")
-                box.setText(f"小伴请求执行：\n\n{action_label}{plan_note}\n\n确认后才会执行。")
+                box.setText(
+                    f"小伴请求执行：\n\n{action_label}{plan_note}\n\n确认后才会执行。"
+                    + _confirmation_hint()
+                )
                 box.setStandardButtons(
                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
                 )
@@ -1289,15 +1420,23 @@ def main():
                 box.activateWindow()
                 QTimer.singleShot(100, box.raise_)
                 QTimer.singleShot(100, box.activateWindow)
+                spoken = (
+                    f"小伴请求执行：{action_label}。"
+                    + ("这一步风险较高。" if high_risk_step else "")
+                    + "可以说「可以」或「不行」。"
+                )
+                confirm_token = _arm_confirmation(box, spoken, False)
                 answer = box.exec()
+                box_reason = _settle_confirmation(confirm_token)
             if answer != QMessageBox.StandardButton.Yes:
                 # 取消/拒绝不计数，只有真正点过「允许」才累计会话信任。
+                refused = _confirmation_refusal(box_reason)
                 chat.log_action(
-                    name, action_label, False, "用户取消", status="cancelled",
+                    name, action_label, False, refused, status="cancelled",
                     plan_step=plan_step,
                 )
                 chat.resolve_action(
-                    request_id, False, "用户取消了这项操作。", status="cancelled"
+                    request_id, False, refused + "，这项操作没有执行。", status="cancelled"
                 )
                 return
             # 会话信任记账：只有用户点了「允许」才 +1；满阈值后本会话免问。
@@ -1366,6 +1505,10 @@ def main():
     pet.show()
     voice_bar.reposition(pet)
     voice_bar.show()
+    if (conf.get("system", {}).get("enable_voice_input")
+            and conf.get("system", {}).get("voice_autostart")):
+        # v0.45.0 启动自动开麦：稍等界面就绪再点话筒，与手点是同一条路径。
+        QTimer.singleShot(1200, lambda: voice_bar.button.setChecked(True))
     reminder_monitor.start()
     roster_watch.start()
     sync_scheduled_timer()

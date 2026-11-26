@@ -77,6 +77,12 @@ DEFAULTS = {
         # 连续会话：回复后保持聆听，可直接接话；超时后回唤醒词待机。
         "enable_continuous_voice": True,
         "continuous_listen_seconds": 15,
+        # v0.45.0 语音控制面：启动后自动打开麦克风（需先启用语音输入）；
+        # 确认框等待多少秒没有回应就按拒绝处理（0 = 一直等）。
+        "voice_autostart": False,
+        "confirm_timeout_seconds": 90,
+        # 免费朗读通道（edge-tts）多少秒没出音频就回退 DeepSeek 朗读；0 = 一直等。
+        "edge_tts_timeout_seconds": 8,
         # 结构化意图只帮助理解，不替代权限确认；低置信度只追问关键缺口。
         "enable_intent_recognition": True,
         "intent_confidence_threshold": 0.65,

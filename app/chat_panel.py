@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import ai_client, document_reader, environment, eval_recorder, observation, screen_ocr, config as cfg, memory, task_resume, usage as usage_utils
+from . import voice_control
 
 
 class EnvWorker(QThread):
@@ -113,28 +114,29 @@ VOICE_STOP_WORDS = (
     "取消", "取消吧", "算了", "算了算了", "别做了", "别弄了", "别动",
     "停止", "停止任务", "停止操作", "不要做了", "不用做了", "不用了",
     "中断", "打断", "结束", "结束任务", "取消任务", "取消操作",
+    # v0.45.0 扩充：真机容易说出口、识别又容易多一个少一个字的说法。
+    "停", "停停", "停下来", "快停下", "你停下", "停下执行", "停止执行",
+    "停止当前任务", "停止全部", "停下全部", "全部停止", "全部停下",
+    "先暂停", "暂停一下", "暂停任务", "取消执行", "不要继续", "别继续",
+    "不用继续", "取消当前任务", "不做了", "到此为止", "停掉", "停掉任务",
+    "终止", "终止任务", "中断任务", "不执行了", "不要执行了", "先别做",
+    "先不要做", "关闭任务", "停止吧",
 )
 
 # 紧急类：不止停止，还要回滚已执行的动作（升级到主程序的紧急刹车）。
 VOICE_EMERGENCY_WORDS = (
     "紧急刹车", "紧急停止", "快停", "马上停", "立刻停", "立即停",
     "住手", "住口", "回滚", "撤销全部", "全部撤销",
+    # v0.45.0 扩充
+    "马上停下", "立刻停下", "立即停下", "赶紧停下", "全部回滚", "回滚全部",
+    "快住手", "紧急取消", "撤销刚才的操作",
 )
 
-_WAKE_PREFIX = re.compile(
-    r"^\s*(?:(?:嘿|喂)\s*)?(?:小伴|小胖|小班)[\s,，、:：。.!！]*"
-    r"(?:(?:小伴|小胖|小班)[\s,，、:：。.!！]*)*"
-)
-
-# 匹配停止短语时允许剥掉的口语修饰：开头引导词 + 结尾语气词。
-_INTERRUPT_LEADING = r"(?:先|请|麻烦|赶紧|现在|马上|立刻|立即|快|帮我|给我|你|我)*"
-_INTERRUPT_TRAILING = r"(?:吧|呀|啊|啦|了|呗|好|吗|么|嘛|一下|先|哈|哦)*"
 
 
 def strip_wake_prefix(text):
     """剥掉语音开头的唤醒词（“小伴，停下” → “停下”），支持连续唤醒词。"""
-    text = str(text or "").strip()
-    return _WAKE_PREFIX.sub("", text, count=1).strip()
+    return voice_control.strip_wake_prefix(text)
 
 
 def classify_voice_interrupt(text):
@@ -147,6 +149,11 @@ def classify_voice_interrupt(text):
     匹配规则：剥唤醒词后限 16 字内；去掉标点后允许剥掉首尾口语修饰
     （先/请/吧/了等），再与短语表精确比对。「停下之后帮我关窗口」
     这类带实质后续内容的句子不会被误杀。
+    v0.45.0：首尾口语修饰改为显式逐字剥（旧实现用贪婪正则，(.+) 一次
+    吃掉整句，「先停一下」「你现在先停下吧」从来没匹配上过）；精确比对
+    都不中时，再做一次保守的模糊匹配（首字相同、都不少于 3 字、
+    相似度 >= 0.8、且不是「别停/继续」开头），覆盖识别多一个字、
+    少一个字的情况。
     """
     text = strip_wake_prefix(text)
     if not text or len(text) > 16:
@@ -154,33 +161,26 @@ def classify_voice_interrupt(text):
     cleaned = re.sub(r"[\s,，、:：。.!！?？~～]+", "", text)
     if not cleaned:
         return "pass"
-    # 迭代剥离首尾口语修饰，每次剥完拿核心与短语表精确比对。
-    # 「停一下」需剥两次尾缀（一下→一→空→回退用原文）；「别做了」
-    # 剥掉「了」后正好是「别做」。剥空则视为纯语气词，按 pass 处理。
-    for word in VOICE_EMERGENCY_WORDS:
-        key = re.sub(r"[\s,，、]+", "", word)
-        if cleaned == key:
-            return "emergency"
-    for word in VOICE_STOP_WORDS:
-        if cleaned == re.sub(r"[\s,，、]+", "", word):
-            return "stop"
     core = cleaned
+    verdict = voice_control.interrupt_verdict(
+        core, VOICE_EMERGENCY_WORDS, VOICE_STOP_WORDS
+    )
     for _ in range(4):
-        stripped = re.fullmatch(
-            _INTERRUPT_LEADING + r"(.+)" + _INTERRUPT_TRAILING, core
-        )
-        if stripped is None or stripped.group(1) == core:
+        if verdict:
+            return verdict
+        stripped = voice_control.strip_speech_filler(core)
+        if stripped == core:
             break
-        core = stripped.group(1)
-        if not core:
-            return "pass"
-        for word in VOICE_EMERGENCY_WORDS:
-            if core == re.sub(r"[\s,，、]+", "", word):
-                return "emergency"
-        for word in VOICE_STOP_WORDS:
-            if core == re.sub(r"[\s,，、]+", "", word):
-                return "stop"
-    return "pass"
+        core = stripped
+        verdict = voice_control.interrupt_verdict(
+            core, VOICE_EMERGENCY_WORDS, VOICE_STOP_WORDS
+        )
+    if verdict:
+        return verdict
+    fuzzy = voice_control.fuzzy_interrupt_match(
+        core, VOICE_EMERGENCY_WORDS, VOICE_STOP_WORDS
+    )
+    return fuzzy or "pass"
 
 
 class ChatPanel(QWidget):
@@ -192,6 +192,7 @@ class ChatPanel(QWidget):
     message_started = Signal()
     task_changed = Signal()
     session_reset = Signal()  # 新对话：会话信任计数随之清零
+    busy_changed = Signal(bool)  # v0.45.0：进入/离开任务执行（语音条据此保持待命）
     emergency_interrupt = Signal()  # 语音紧急刹车：升级到主程序回滚
     stop_requested = Signal()  # 普通停止：取消模型、未执行动作与已派 CLI 进程
     progress_announce = Signal(dict)  # 阶段 3：执行中进度交给语音 lane 播报
@@ -208,6 +209,10 @@ class ChatPanel(QWidget):
         self.pending_ocr = None
         self.pending_ocr_source = ""
         self.voice_queue = []
+        # v0.45.0：由 main 注入 bool 回调；上一条回复还在朗读时，排队的下一条
+        # 语音请求先不发送，等 voice_bar.speech_finished 再补发。
+        self.speech_active_check = None
+        self._voice_hold = False
         # v0.41.0：语音关键信息复核提示，一次性消费，打字路径不置位。
         self._pending_voice_hint = ""
         self.worker = None
@@ -635,6 +640,7 @@ class ChatPanel(QWidget):
     # ---------- 发送 / 取消 ----------
     def _set_busy(self, busy):
         self._busy = bool(busy)
+        self.busy_changed.emit(self._busy)
         self.send_btn.setEnabled(True)
         self.send_btn.setText("停止" if busy else "发送")
 
@@ -687,12 +693,26 @@ class ChatPanel(QWidget):
         self.send()
 
     def _send_next_voice(self):
-        if self.voice_queue and not self._busy:
-            queued = self.voice_queue.pop(0)
-            # 排队期间可能有新的语音/打字覆盖提示，补发时按排队文本重算。
-            self._set_voice_review_hint(queued)
-            self.input.setText(queued)
-            self.send()
+        if not self.voice_queue or self._busy:
+            return
+        check = self.speech_active_check
+        if callable(check) and check():
+            # v0.45.0：上一条回复还在朗读，排队的下一条先不抢话，等播完再发。
+            if not self._voice_hold:
+                self.append_status("🎙 等上一条回复说完再发送排队请求")
+            self._voice_hold = True
+            return
+        self._voice_hold = False
+        queued = self.voice_queue.pop(0)
+        # 排队期间可能有新的语音/打字覆盖提示，补发时按排队文本重算。
+        self._set_voice_review_hint(queued)
+        self.input.setText(queued)
+        self.send()
+
+    def resume_voice_queue(self):
+        """v0.45.0：语音播报结束后由 main 调用，补发因朗读而暂缓的排队请求。"""
+        if self._voice_hold:
+            self._send_next_voice()
 
     def add_files(self, paths):
         files = [p for p in paths if os.path.isfile(p)]

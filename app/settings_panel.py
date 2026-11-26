@@ -647,6 +647,20 @@ class SettingsPanel(QDialog):
         self.continuous_listen_spin.setSuffix(" 秒")
         form.addRow("回复后聆听时长", self.continuous_listen_spin)
 
+        # v0.45.0 语音控制面
+        self.voice_autostart_check = QCheckBox(
+            "启动后自动打开麦克风（需先启用语音输入；麦克风开着时按聊天热键可直接说话）"
+        )
+        form.addRow("", self.voice_autostart_check)
+        self.confirm_timeout_spin = QSpinBox()
+        self.confirm_timeout_spin.setRange(0, 600)
+        self.confirm_timeout_spin.setSuffix(" 秒")
+        self.confirm_timeout_spin.setSpecialValueText("一直等")
+        self.confirm_timeout_spin.setToolTip(
+            "操作确认框弹出后，这么久没有点按钮也没有语音回答，就按「不允许」处理。0 表示一直等。"
+        )
+        form.addRow("确认等待超时", self.confirm_timeout_spin)
+
         self.intent_check = QCheckBox("结构化意图识别（低置信度只追问一个关键点）")
         form.addRow("", self.intent_check)
 
@@ -1158,6 +1172,12 @@ class SettingsPanel(QDialog):
         except (TypeError, ValueError):
             listen_seconds = 15
         self.continuous_listen_spin.setValue(max(3, min(60, listen_seconds)))
+        self.voice_autostart_check.setChecked(bool(system.get("voice_autostart", False)))
+        try:
+            confirm_seconds = int(system.get("confirm_timeout_seconds", 90))
+        except (TypeError, ValueError):
+            confirm_seconds = 90
+        self.confirm_timeout_spin.setValue(max(0, min(600, confirm_seconds)))
         self.intent_check.setChecked(bool(system.get("enable_intent_recognition", True)))
         voice_index = self.tts_voice_combo.findData(
             str(system.get("tts_voice", "tide")).strip().lower()
@@ -1526,6 +1546,8 @@ class SettingsPanel(QDialog):
                 "enable_voice_input": bool(self.voice_check.isChecked()),
                 "enable_continuous_voice": bool(self.continuous_voice_check.isChecked()),
                 "continuous_listen_seconds": int(self.continuous_listen_spin.value()),
+                "voice_autostart": bool(self.voice_autostart_check.isChecked()),
+                "confirm_timeout_seconds": int(self.confirm_timeout_spin.value()),
                 "enable_intent_recognition": bool(self.intent_check.isChecked()),
                 "tts_voice": self.tts_voice_combo.currentData() or "tide",
                 "voiceprint_enabled": bool(self.voiceprint_check.isChecked()),

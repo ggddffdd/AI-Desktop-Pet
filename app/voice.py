@@ -21,7 +21,7 @@ from PySide6.QtMultimedia import (
 )
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QWidget
 
-from . import config as cfg, full_duplex, net, speaker
+from . import config as cfg, full_duplex, net, speaker, voice_control
 
 ASR_URL = "https://api.deepseek.com/v1/tools/asr"
 TTS_URL = "https://api.deepseek.com/v1/tools/tts"
@@ -541,6 +541,8 @@ class VoiceBar(QWidget):
     transcript_ready = Signal(str)
     state_changed = Signal(str)
     status_message = Signal(str)
+    # v0.45.0：一次语音回复结束（播完/被打断/合成失败），main 用它补发排队请求。
+    speech_finished = Signal()
     enroll_done = Signal(str)    # 声纹录入完成，参数是保存路径
     enroll_failed = Signal(str)
 
@@ -607,6 +609,12 @@ class VoiceBar(QWidget):
         self._kws_feedback_timer = QTimer(self)
         self._kws_feedback_timer.setSingleShot(True)
         self._kws_feedback_timer.timeout.connect(self._restore_kws_idle_note)
+        # v0.45.0：edge-tts 没有超时，真机偶发 30 秒以上才返回；到点没出音频就回退
+        # DeepSeek 朗读，否则「确认框弹了却一直不出声」。
+        self._edge_deadline = QTimer(self)
+        self._edge_deadline.setSingleShot(True)
+        self._edge_deadline.timeout.connect(self._on_edge_tts_timeout)
+        self._edge_deadline_worker = None
 
         # 阶段 3 全双工：播报期间麦克风保持开启，用户开口就打断播报。
         self.turns = full_duplex.TurnTracker()
@@ -623,6 +631,7 @@ class VoiceBar(QWidget):
         self._progress_started = 0.0
         self._speak_turn = None
         self._asr_turn = None
+        self._task_busy = False   # v0.45.0：对话层正在执行任务（由 main 同步）
 
         self.setWindowTitle("小伴语音对话")
         self.setFixedSize(180, 42)
@@ -756,6 +765,12 @@ class VoiceBar(QWidget):
     def _on_wake_detected(self):
         if not self.listening_mode or self._awaiting_wake_command:
             return
+        self.begin_command()
+
+    def begin_command(self):
+        """开一个 8 秒的指令窗口：唤醒词命中、或用户按热键直接开口都走这里。"""
+        if not self.listening_mode:
+            return False
         if self._progress_mode:
             # 进度播报中喊“小伴小伴”同样闭嘴，别让播报盖住指令。
             self._stop_announcement()
@@ -768,7 +783,36 @@ class VoiceBar(QWidget):
         self._wake_command_timer.start(8000)
         self._reset_vad()
         self.note.setText("已唤醒 · 请说需求（8 秒内）")
+        if not self.recording:
+            self._start_capture()
         self.state_changed.emit("listening")
+        return True
+
+    def set_task_busy(self, busy):
+        """v0.45.0：对话层进入/离开任务执行。进入时让麦克风回到唤醒词待命。"""
+        self._task_busy = bool(busy)
+        if self._task_busy:
+            self._resume_idle_capture()
+
+    def is_speaking(self):
+        """v0.45.0：正在合成或播放回复/进度（排队的下一条请求要等它结束）。"""
+        return bool(self._reply_mode or self._progress_mode)
+
+    def _resume_idle_capture(self):
+        """v0.45.0：任务执行期间麦克风保持本地唤醒词待命。
+
+        以前指令一发出就停采音，执行期喊「停下」或唤醒词都听不到，要到
+        第一条进度播报才重开。现在指令发出后立刻回到唤醒词待命：喊
+        「小伴小伴，停下」随时可停。只在不处于任何其它监听/播报状态时接管。
+        """
+        if (not self.listening_mode or self.recording or self._enrolling
+                or self._awaiting_wake_command or self._continuous_active
+                or self._reply_mode or self._progress_mode):
+            return
+        self._reset_vad()
+        self._start_capture()
+        if self._task_busy:
+            self.note.setText("执行中 · 喊“小伴小伴”可随时插话或叫停")
 
     def _turn_off(self, message=None):
         self.listening_mode = False
@@ -779,6 +823,8 @@ class VoiceBar(QWidget):
         self._reply_audio_active = False
         self._playing_turn = None
         self.barge_detector.reset()
+        self._edge_deadline.stop()
+        self._edge_deadline_worker = None
         self.turns.invalidate()   # 迟到回调（ASR/TTS）全部作废
         self._stop_kws_worker()
         self._wake_command_timer.stop()
@@ -1259,6 +1305,9 @@ class VoiceBar(QWidget):
         self._awaiting_wake_command = False
         self.note.setText("你：" + text[:72])
         self.transcript_ready.emit(text)
+        # v0.45.0：若这条指令没有引出朗读/播报（例如直接进入执行），
+        # 下一拍让麦克风回到唤醒词待命；已有朗读在跑时它什么都不做。
+        QTimer.singleShot(0, self._resume_idle_capture)
 
     # ---------- 阶段 3：全双工进度播报与说话打断 ----------
     def _stop_announcement(self, note=None):
@@ -1329,10 +1378,13 @@ class VoiceBar(QWidget):
 
     def _stop_reply(self):
         """停止普通回复合成/播放；不取消后台任务，也不触发旧完成回调。"""
+        was_speaking = self._reply_mode
         self._reply_mode = False
         self._reply_audio_active = False
         self._playing_turn = None
         self._speech_callback = None
+        self._edge_deadline.stop()
+        self._edge_deadline_worker = None
         self.barge_detector.reset()
         if self.tts_worker is not None:
             try:
@@ -1342,6 +1394,8 @@ class VoiceBar(QWidget):
         self.player.stop()
         self.player.setSource(QUrl())
         self._clear_playback_buffer()
+        if was_speaking:
+            self.speech_finished.emit()
 
     def _finish_reply_playback(self):
         if not self._reply_mode:
@@ -1350,6 +1404,8 @@ class VoiceBar(QWidget):
         self._reply_audio_active = False
         self._playing_turn = None
         self.barge_detector.reset()
+        # 先通知再接话：main 可能在这里补发排队的下一条请求（新的 speak_reply）。
+        self.speech_finished.emit()
         callback = self._speech_callback
         self._speech_callback = None
         if callback:
@@ -1414,7 +1470,10 @@ class VoiceBar(QWidget):
         if (self.listening_mode and not self._awaiting_wake_command
                 and not self._continuous_active and not self._reply_mode
                 and not self._progress_mode and self.recording):
-            self.note.setText("本地待命 · 喊“小伴小伴”")
+            self.note.setText(
+                "执行中 · 喊“小伴小伴”可随时插话或叫停"
+                if self._task_busy else "本地待命 · 喊“小伴小伴”"
+            )
 
     def _expire_wake_command(self):
         if self.listening_mode and self._awaiting_wake_command:
@@ -1468,6 +1527,10 @@ class VoiceBar(QWidget):
         self._tts_fallback_config = cfg.load()
         self._try_edge_tts()
 
+    def speak_confirmation(self, text):
+        """v0.45.0：朗读待确认内容；说完进入连续聆听，可直接说「可以 / 不行」。"""
+        return self.speak_reply(text)
+
     def _try_edge_tts(self):
         """免费通道优先：edge-tts 失败时自动回退到付费的 DeepSeek TTS。"""
         self._retire_worker("tts_worker")  # 连续播报时先回收上一次的合成线程
@@ -1481,8 +1544,32 @@ class VoiceBar(QWidget):
         self.tts_worker.audio_ready.connect(lambda audio, t=turn: self._play_reply(audio, t))
         self.tts_worker.failed.connect(lambda message, t=turn: self._on_edge_tts_failed(message, t))
         self.tts_worker.start()
+        self._arm_edge_deadline(self.tts_worker, turn)
+
+    def _arm_edge_deadline(self, worker, turn):
+        """v0.45.0：给这一次 edge-tts 合成限时；返回限时秒数（0 = 不限时）。"""
+        limit = voice_control.edge_tts_timeout_seconds(
+            self._tts_fallback_config, len(self._tts_fallback_text)
+        )
+        self._edge_deadline.stop()
+        self._edge_deadline_worker = None
+        if limit > 0:
+            self._edge_deadline_worker = worker
+            self._edge_deadline.start(limit * 1000)
+        return limit
+
+    def _on_edge_tts_timeout(self):
+        worker = self._edge_deadline_worker
+        self._edge_deadline_worker = None
+        if not self.listening_mode or worker is None or self.tts_worker is not worker:
+            # 音频已到 / 已换新一次合成 / 会话已关：这次到点不作数。
+            return
+        limit = max(1, round(self._edge_deadline.interval() / 1000))
+        self._on_edge_tts_failed(f"edge-tts {limit} 秒内没有返回音频", self._speak_turn)
 
     def _on_edge_tts_failed(self, message, turn=None):
+        self._edge_deadline.stop()
+        self._edge_deadline_worker = None
         if not self.listening_mode:
             return
         if turn is not None and not self.turns.is_current(turn):
@@ -1531,6 +1618,8 @@ class VoiceBar(QWidget):
         if not self.listening_mode:
             return
         turn = self._speak_turn if turn is None else turn
+        self._edge_deadline.stop()
+        self._edge_deadline_worker = None
         if not self.turns.is_current(turn):
             # 合成耗时几秒，期间可能已被打断/被新播报取代：旧音频不许出声。
             return
@@ -1574,6 +1663,8 @@ class VoiceBar(QWidget):
             self._on_tts_failed(error_string or "音频播放失败", turn, playback=True)
 
     def _on_tts_failed(self, message, turn=None, playback=False):
+        self._edge_deadline.stop()
+        self._edge_deadline_worker = None
         if turn is not None and (
             not self.turns.is_current(turn)
             or (playback and turn != self._playing_turn)

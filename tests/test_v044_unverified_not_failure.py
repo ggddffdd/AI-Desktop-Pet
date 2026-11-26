@@ -356,9 +356,21 @@ class BrakeIdempotentTests(unittest.TestCase):
             state["rolled"].append(name)
             return "已撤销"
 
+        class _VoiceBar:
+            listening_mode = False
+            spoken = []
+
+            def speak_reply(self, text):
+                self.spoken.append(text)
+
         stop_flag = threading.Event()
         if stopped_before:
             stop_flag.set()  # 先说过「停下」
+        # v0.45.0：刹车还要关掉开着的确认框、出声确认。
+        from app import voice_control
+        gate = voice_control.ConfirmGate()
+        state["dialog_closed"] = []
+        gate.begin("打开记事本", lambda approved: state["dialog_closed"].append(approved))
         namespace = {
             "interrupt_stop": stop_flag,
             "_active_action_workers": [_Worker()],
@@ -367,6 +379,8 @@ class BrakeIdempotentTests(unittest.TestCase):
             "capabilities": types.SimpleNamespace(undo=_undo),
             "chat": _Chat(),
             "tray": _Tray(),
+            "confirm_gate": gate,
+            "voice_bar": _VoiceBar(),
         }
         exec(compile(module, "main.py", "exec"), namespace)
         for _ in range(times):
@@ -378,6 +392,10 @@ class BrakeIdempotentTests(unittest.TestCase):
         self.assertEqual(state["rolled"], ["create_text_file"], "先停下再按刹车：必须照样回滚")
         self.assertEqual(state["cancelled"], [1], "必须照样取消未执行的动作")
         self.assertEqual(state["stopped_delegate"], 1, "必须照样叫停派单")
+        self.assertEqual(
+            state["dialog_closed"], [False],
+            "v0.45.0：刹车必须把开着的确认框按拒绝关闭",
+        )
 
     def test_second_brake_does_not_roll_back_twice(self):
         state = self._run_brake(
