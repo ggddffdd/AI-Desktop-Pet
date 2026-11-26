@@ -1152,17 +1152,21 @@ class ChatPanel(QWidget):
             "all_once": all_once,
         })
 
-    def resolve_action(self, request_id, approved, message, status=None, image_url=None):
+    def resolve_action(self, request_id, approved, message, status=None, image_url=None,
+                       verification=None):
         """确认/执行结果回灌 worker。
 
         ``image_url``：操作后截图 data URL（观察证据），必须原样透传给
         worker——main.on_ok 已带此参数调用，签名若缺它所有成功动作都会
         TypeError 断链（v0.12.0 修复的 P0）。
+        ``verification``（v0.44.0）：verified / unverifiable / failed，让大脑区分
+        「执行了但没法验证」与「验证没通过」；旧调用方不传时按空处理。
         """
         self._action_batch.pop(request_id, None)
         if self.worker is not None:
             self.worker.resolve_action(
-                request_id, approved, message, status=status, image_url=image_url
+                request_id, approved, message, status=status, image_url=image_url,
+                verification=verification,
             )
         if status == "unknown":
             prefix = "⚠ "

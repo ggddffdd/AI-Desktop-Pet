@@ -1304,11 +1304,13 @@ class ChatWorker(QThread):
         })
         return True
 
-    def resolve_action(self, request_id, approved, message, status=None, image_url=None):
+    def resolve_action(self, request_id, approved, message, status=None, image_url=None,
+                       verification=None):
         """Called from the UI thread after the confirmation dialog closes.
 
         ``image_url``：软件操作后的截图 data URL（观察证据），随结果一起
         送给视觉模型复核；只存在于内存队列，不落日志。
+        ``verification``（v0.44.0）：verified / unverifiable / failed。
         """
         with self._pending_lock:
             result_queue = self._pending.get(request_id)
@@ -1316,7 +1318,10 @@ class ChatWorker(QThread):
             return
         status = str(status or ("completed" if approved else "cancelled"))
         try:
-            result_queue.put_nowait((bool(approved), str(message or ""), status, image_url))
+            result_queue.put_nowait(
+                (bool(approved), str(message or ""), status, image_url,
+                 str(verification or ""))
+            )
         except queue.Full:
             pass
 
@@ -2075,7 +2080,16 @@ class ChatWorker(QThread):
                             return
                         approved, result_text, action_status = outcome[0], outcome[1], outcome[2]
                         action_image = outcome[3] if len(outcome) > 3 else None
+                        verification = str(outcome[4]) if len(outcome) > 4 else ""
                         ok = bool(approved) and action_status == "completed"
+                        # v0.44.0：已执行、没报错，只是这一类操作没有自动验证手段
+                        # （打开文件/网址、调音量等）。它不是失败：计划不因它中止，
+                        # 也不告诉模型「失败」诱导它重复打开。仍不算 verified——
+                        # 记账保持 unverifiable，续跑时重新观察而不是当成功跳过。
+                        executed_unverified = (
+                            bool(approved) and action_status == "unknown"
+                            and verification == "unverifiable"
+                        )
                         if matched_step is not None and self._workflow_runtime is not None:
                             source = matched_step.get("source_index", 0)
                             if source:
@@ -2083,7 +2097,7 @@ class ChatWorker(QThread):
                                 # 底层 rt.record，既有依赖/abort/上限语义完全不变。
                                 if self.agent_runtime is not None:
                                     action_result = normalize_action_result(
-                                        name, result_text if ok else "",
+                                        name, result_text if (ok or executed_unverified) else "",
                                         verified=(True if ok
                                                   else None if action_status == "unknown"
                                                   else False),
@@ -2098,9 +2112,13 @@ class ChatWorker(QThread):
                                     # undo 凭据由 main 层 RollbackBatch 持有，不重复传。
                                     if action_image and str(action_image).startswith("data:image/"):
                                         action_result.observation["image"] = str(action_image)
-                                    self.agent_runtime.complete(source, action_result)
+                                    self.agent_runtime.complete(
+                                        source, action_result, unverified=executed_unverified
+                                    )
                                 else:
-                                    self._workflow_runtime.record(source, ok, action_status)
+                                    self._workflow_runtime.record(
+                                        source, ok, action_status, unverified=executed_unverified
+                                    )
                         payload = {
                             "ok": ok,
                             "result": result_text if approved and action_status == "completed" else None,
@@ -2114,6 +2132,18 @@ class ChatWorker(QThread):
                                 "如果 status 不是 completed，请让用户先核对当前状态。"
                             ),
                         }
+                        if executed_unverified:
+                            payload.update({
+                                "ok": True,
+                                "result": result_text,
+                                "error": None,
+                                "verified": False,
+                                "note": (
+                                    "已执行且没有报错，但这一类操作没有自动验证手段，"
+                                    "效果未经核对。不要重复执行；后面的步骤依赖它时，"
+                                    "先用只读工具（read_ui_tree / observe_screen）核对画面。"
+                                ),
+                            })
                         # G3（v0.24.0）：派单成功后给大脑一条只读验收提示（事后钩子）。
                         # 验收由大脑决定读什么，代码不自动回读、不重放副作用；回执只是
                         # Agent 自述，不等于目标真达成。与 SYSTEM_PROMPT 真验收铁律呼应。

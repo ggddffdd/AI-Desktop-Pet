@@ -9,6 +9,7 @@
    失败/取消的动作不带图。
 """
 import base64
+import contextlib
 import json
 import os
 import sys
@@ -80,6 +81,10 @@ def _fake_win32(hwnd=12345, title="记事本 - 测试.txt", process="notepad.exe
         GetClientRect=lambda h: (0, 0, 100, 100),
         ClientToScreen=lambda h, pt: pt,
         GetWindowRect=lambda h: (0, 0, 100, 100),
+        # v0.44.0：send_hotkey 发送前校验目标窗口在前台，假窗口就是前台。
+        GetForegroundWindow=lambda: hwnd,
+        IsIconic=lambda h: False,
+        SetForegroundWindow=lambda h: None,
     )
     proc = types.SimpleNamespace(
         GetWindowThreadProcessId=lambda h: (1, pid),
@@ -110,27 +115,21 @@ class StructuredResultTests(unittest.TestCase):
             patch.object(ui_actions, "psutil", _fake_psutil()),
             patch.object(ui_actions, "_capture_evidence",
                          return_value={"ok": True, "image": _PNG_DATA_URL}),
+            # v0.44.0：绝不让单测把真实按键打进本机前台窗口——send_keys 一律拦下。
+            patch("pywinauto.keyboard.send_keys", lambda _seq: None),
         ]
         if name != "send_hotkey":
             # send_hotkey 走 pywinauto.keyboard，不走 UIA 窗口读取
             patchers.append(patch.dict(sys.modules, {
                 "pywinauto": _fake_pywinauto([_fake_control()]),
             }))
-        with patchers[0], patchers[1], patchers[2], patchers[3]:
-            if len(patchers) > 4:
-                with patchers[4]:
-                    return ui_actions.execute(
-                        name,
-                        {**_fake_fp_value(), "keys": "Ctrl+S",
-                         "normalized": "ctrl+s", "x": 10, "y": 20,
-                         "locator": {"name": "输入框"}, "value": "hello"},
-                    )
-            return ui_actions.execute(
-                name,
-                {**_fake_fp_value(), "keys": "Ctrl+S",
+        value = {**_fake_fp_value(), "keys": "Ctrl+S",
                  "normalized": "ctrl+s", "x": 10, "y": 20,
-                 "locator": {"name": "输入框"}, "value": "hello"},
-            )
+                 "locator": {"name": "输入框"}, "value": "hello"}
+        with contextlib.ExitStack() as stack:
+            for patcher in patchers:
+                stack.enter_context(patcher)
+            return ui_actions.execute(name, value)
 
     def test_all_ui_actions_return_structured_dict(self):
         for name in ("send_hotkey", "read_ui_tree", "ui_click",

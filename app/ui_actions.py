@@ -193,6 +193,72 @@ def _blocked_shortcut(keys):
     return False
 
 
+# v0.44.0：键名 → pywinauto 真实按键序列。send_keys 只认它自己的语法：功能键必须
+# 写成 {F5}、{ESC} 这样的花括号形式，直接传 "f5"/"escape" 会被当成普通字母逐个
+# 打进窗口（真库 0.6.9 实测："F5" 敲出的是 f 和 5，"escape" 敲出六个字母）。
+# Win 键组合没有可靠写法，一律拒绝。
+_HOTKEY_WIN_REFUSED = (
+    "暂不支持带 Win 键的快捷键（发不准，只会变成向窗口打字）；"
+    "要打开资源管理器等请改用 open_app"
+)
+_HOTKEY_MODIFIER_TOKENS = (("ctrl", "^"), ("alt", "%"), ("shift", "+"))
+_HOTKEY_MAIN_TOKENS = {
+    "escape": "{ESC}", "del": "{DEL}", "space": "{SPACE}", "enter": "{ENTER}",
+    "tab": "{TAB}", "backspace": "{BACKSPACE}", "home": "{HOME}", "end": "{END}",
+    "pageup": "{PGUP}", "pagedown": "{PGDN}", "up": "{UP}", "down": "{DOWN}",
+    "left": "{LEFT}", "right": "{RIGHT}",
+}
+# pywinauto 语法里的控制字符：不能当主键单独发送（"^" 是 Ctrl，"~" 是回车）。
+_HOTKEY_FORBIDDEN_MAIN = frozenset("+^%~(){}")
+
+
+def _hotkey_sequence(keys):
+    """把快捷键写成 pywinauto 能正确执行的按键序列；发不了的组合一律拒绝。
+
+    返回 ``(规范化串, 按键序列)``。
+    """
+    normalized = _normalize_hotkey(keys)
+    parts = normalized.split("+")
+    if "win" in parts:
+        raise ValueError(_HOTKEY_WIN_REFUSED)
+    sequence = "".join(token for name, token in _HOTKEY_MODIFIER_TOKENS if name in parts)
+    main = [p for p in parts if p not in {"ctrl", "alt", "shift"}]
+    if len(main) != 1:
+        raise ValueError("快捷键必须包含且仅包含一个主键")
+    key = main[0]
+    if len(key) == 1:
+        if key in _HOTKEY_FORBIDDEN_MAIN or not ("!" <= key <= "~"):
+            raise ValueError("快捷键主键无效（功能键请写名称，如 F5、Escape）")
+        sequence += key
+    elif key in _HOTKEY_MAIN_TOKENS:
+        sequence += _HOTKEY_MAIN_TOKENS[key]
+    elif key[0] == "f" and key[1:].isdigit() and 1 <= int(key[1:]) <= 24:
+        sequence += "{" + key.upper() + "}"
+    else:
+        raise ValueError("快捷键主键无效")
+    return normalized, sequence
+
+
+def _ensure_foreground(hwnd, wait_seconds=1.5):
+    """按键只能发给前台窗口：确认过的窗口不在前台就不发，绝不打到别的窗口。"""
+    if not _WIN:
+        raise RuntimeError("仅支持 Windows 软件操作")
+    if win32gui.GetForegroundWindow() == hwnd:
+        return
+    try:
+        if win32gui.IsIconic(hwnd):
+            win32gui.ShowWindow(hwnd, 9)  # SW_RESTORE
+        win32gui.SetForegroundWindow(hwnd)
+    except Exception:
+        pass  # 切前台失败不致命，下面如实复核
+    deadline = time.monotonic() + wait_seconds
+    while time.monotonic() < deadline:
+        if win32gui.GetForegroundWindow() == hwnd:
+            return
+        time.sleep(0.05)
+    raise ValueError("目标窗口不在前台，快捷键没有发送（请先切换到该窗口再试）")
+
+
 def _looks_dangerous(label):
     """控件名/按钮文案是否含破坏性词。纯函数。"""
     text = str(label or "").lower()
@@ -469,7 +535,8 @@ def _validate_send_hotkey(arguments):
     keys = args.get("keys")
     if _blocked_shortcut(keys):
         raise ValueError("该快捷键组合涉及关闭窗口/运行/锁屏/任务管理器等危险操作，已拒绝")
-    normalized = _normalize_hotkey(keys)
+    # v0.44.0：确认阶段就验一遍发得出去（Win 组合、非法主键在这里拒绝）。
+    normalized, _sequence = _hotkey_sequence(keys)
     window = str(args.get("window") or "").strip()
     title = str(args.get("title") or "").strip()
     if not window and not title:
@@ -704,6 +771,9 @@ def _revalidate_hotkey(value):
         raise ValueError("确认数据已损坏")
     if _blocked_shortcut(value.get("keys")):
         raise ValueError("该快捷键组合已列入危险黑名单")
+    normalized, _sequence = _hotkey_sequence(value.get("keys"))
+    if value.get("normalized") not in (None, normalized):
+        raise ValueError("快捷键与确认时不一致，已取消")
     fp = _check_fingerprint(value)
     return ("", {**value, **fp})
 
@@ -747,11 +817,13 @@ def _execute_send_hotkey(value):
     from pywinauto.keyboard import send_keys
 
     fp = _check_fingerprint(value)
-    normalized = value.get("normalized") or _normalize_hotkey(value.get("keys"))
-    # pywinauto 语法：^=Ctrl %=Alt +=Shift，Win 用专门处理（这里 Win 组合已在黑名单）
-    mapping = {"ctrl": "^", "alt": "%", "shift": "+"}
-    parts = [mapping.get(p, p) for p in normalized.split("+")]
-    send_keys("".join(parts))
+    # v0.44.0：按键序列一律从 keys 重新生成，并核对与确认时一致。
+    normalized, sequence = _hotkey_sequence(value.get("keys"))
+    if value.get("normalized") not in (None, normalized):
+        raise ValueError("快捷键与确认时不一致，已取消")
+    # 按键只发给前台窗口：目标不在前台就不发，绝不打到用户正在用的别的窗口。
+    _ensure_foreground(fp["hwnd"])
+    send_keys(sequence)
     return {
         "summary": f"已发送快捷键 {value.get('keys')} 到【{fp['title']}】",
         "window": fp,
@@ -871,6 +943,18 @@ def _execute_ui_select(value):
     }
 
 
+def _same_edit_text(readback, written):
+    """读回与写入是否一致：忽略首尾空白，换行符 ``\\r\\n`` / ``\\r`` / ``\\n`` 视为相同。
+
+    v0.44.0 真机实测：Win11 记事本的富文本编辑器把 ``\\n`` 存成段落分隔 ``\\r``，
+    读回永远是 ``\\r``。旧代码按字面比较，所有多行填写都被判成「读回不一致」。
+    """
+    def normalize(value):
+        return str(value or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+
+    return normalize(readback) == normalize(written)
+
+
 def _execute_ui_fill(value):
     fp = _check_fingerprint(value)
     with _uia_context():
@@ -883,6 +967,8 @@ def _execute_ui_fill(value):
         text = str(value.get("value") or "")
         try:
             _uia_fill_text(control, text)
+        except ValueError:
+            raise  # 拒绝原因已经写清楚（如多行文本不能走键盘回退），原样带出
         except Exception as exc:
             raise RuntimeError(f"填写控件失败（该控件可能不支持写入）：{exc}") from exc
         # 写完立刻读回比对（控件还热着，位置不漂移）。Edit/Document 控件的
@@ -893,7 +979,7 @@ def _execute_ui_fill(value):
         except Exception:
             readback = None
     if readback is not None:
-        if readback.strip() == text.strip():
+        if _same_edit_text(readback, text):
             summary_text = f"已填写控件 {summary['name'] or summary['auto_id'] or '#' + str(summary['index'])}，读回验证一致（{len(text)} 字）"
             fill_verified = True
         else:
@@ -912,12 +998,35 @@ def _execute_ui_fill(value):
     }
 
 
+_KEYS_SPECIAL = frozenset("{}+^%~()")
+
+
+def _escape_for_keys(text):
+    """把要逐字输入的文本转成 pywinauto 的字面按键序列。
+
+    ``+ ^ % ~ ( ) { }`` 在 send_keys/type_keys 语法里是修饰键和按键码：不转义时
+    填 ``%{F4}`` 会真的按出 Alt+F4 关掉窗口（绕过快捷键黑名单），空格和花括号
+    会直接丢失。这里逐个字符转义，保证只打出字符本身，不触发任何组合键。
+    """
+    out = []
+    for ch in text:
+        if ch in _KEYS_SPECIAL:
+            out.append("{" + ch + "}")
+        elif ch == " ":
+            out.append("{ }")
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
 def _uia_fill_text(control, text):
     """向 UIA 控件写入文本，按可用 pattern 逐级尝试。
 
     新版 pywinauto 移除了 ``set_edit_text``；Edit/Document 控件优先走
     ValuePattern.SetValue（不改变焦点、不留残余按键），失败再退回
-    ``type_keys``（需要焦点，末尾补 NULL 字符触发刷新）。
+    ``type_keys``（需要焦点；文本先经 ``_escape_for_keys`` 转义，只打字符不触发组合键）。
+    回车/换行/制表符在键盘回退路径下会触发窗口的其他操作（提交、跳到下一个
+    控件），无法保证只写入文字，所以直接拒绝并说明原因。
     """
     pattern = _value_pattern(control)
     if pattern is not None:
@@ -926,13 +1035,17 @@ def _uia_fill_text(control, text):
             return
         except Exception:
             pass  # ValuePattern 不支持时退回键盘输入
+    control_text = str(text)
+    refused = [label for ch, label in (("\r", "回车"), ("\n", "换行"), ("\t", "Tab")) if ch in control_text]
+    if refused:
+        raise ValueError(
+            "该控件不支持直接写入，只能逐字模拟键盘；文字里的"
+            + "、".join(dict.fromkeys(refused))
+            + "会触发窗口的其他操作（如提交或跳到下一项），已拒绝填写。"
+            "请去掉这些符号后重试。"
+        )
     control.set_focus()
-    try:
-        control.type_keys(text + "{VK_NULL}")
-    except Exception:
-        # 新版 pywinauto 不再识别 VK_NULL（真机报 Unknown code: VK_NULL），
-        # 解析在输入前失败，退回纯文本输入不会重复写入。
-        control.type_keys(text)
+    control.type_keys(_escape_for_keys(control_text))
 
 
 def _execute_mouse_click(value):

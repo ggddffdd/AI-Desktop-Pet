@@ -214,10 +214,15 @@ class AgentRuntime:
         args = spec.get("arguments") if isinstance(spec.get("arguments"), dict) else {}
         return {"hwnd": args.get("hwnd"), "title": args.get("title")}
 
-    def complete(self, source_index: int, result: ActionResult):
-        """一步完成（执行后调用）：用统一契约记账，推进底层 WorkflowRuntime。"""
+    def complete(self, source_index: int, result: ActionResult, *, unverified: bool = False):
+        """一步完成（执行后调用）：用统一契约记账，推进底层 WorkflowRuntime。
+
+        ``unverified``（v0.44.0）：已执行但无自动验证手段，不算失败、不中止计划。
+        """
         with self._lock:
-            self.workflow.record(int(source_index), result.ok, to_legacy_status(result))
+            self.workflow.record(
+                int(source_index), result.ok, to_legacy_status(result), unverified=unverified
+            )
             self._results[int(source_index)] = result
             self.journal.append(
                 "verified" if result.verification == "verified" else "result",

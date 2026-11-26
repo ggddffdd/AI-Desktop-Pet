@@ -295,8 +295,14 @@ class WorkflowRuntime:
         self.started = True
         self.started_at = time.monotonic()
 
-    def record(self, source_index, ok, status=""):
+    def record(self, source_index, ok, status="", unverified=False):
         """Record a finished step and apply its on_fail policy.
+
+        ``unverified`` (v0.44.0): the step ran without error but has no
+        automatic verification (open a file / website, volume...).  It is not
+        counted as success (no undo entry, not in ``completed_count``), yet it
+        must not abort the workflow or block dependents — every later step
+        re-validates its own preconditions anyway.
 
         ``abort`` stops the entire workflow (no further step becomes
         actionable).  ``continue`` / ``ask`` keep independent steps running;
@@ -305,13 +311,14 @@ class WorkflowRuntime:
         """
         self._results[int(source_index)] = {
             "ok": bool(ok), "status": str(status or ""),
+            "unverified": bool(unverified),
         }
         self._executed.append(int(source_index))
         step = next(
             (s for s in self.plan.steps if s["source_index"] == int(source_index)),
             None,
         )
-        if step is not None and not ok and step["on_fail"] == "abort":
+        if step is not None and not ok and not unverified and step["on_fail"] == "abort":
             self._aborted_all = True
 
     def is_blocked(self, source_index):
@@ -329,7 +336,8 @@ class WorkflowRuntime:
             return True
         for dep in step["depends_on"]:
             result = self._results.get(dep)
-            if result is None or not result["ok"]:
+            # v0.44.0：前置步骤「执行了但没法验证」也算满足依赖（它没失败）。
+            if result is None or not (result["ok"] or result.get("unverified")):
                 return True
         return False
 
@@ -384,4 +392,5 @@ class WorkflowRuntime:
         return len(self._results) >= len(self.plan.steps)
 
     def has_failure(self):
-        return any(not r["ok"] for r in self._results.values())
+        # 「执行了但没法验证」不是失败；真正的失败（没执行/验证没通过）才算。
+        return any(not r["ok"] and not r.get("unverified") for r in self._results.values())

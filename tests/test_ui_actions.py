@@ -336,9 +336,11 @@ class UiaFillTextTests(unittest.TestCase):
     def test_falls_back_to_type_keys_when_value_pattern_absent(self):
         control, calls = self._make_control(has_value=False)
         ui_actions._uia_fill_text(control, "hello")
+        # v0.44.0：不再拼 "{VK_NULL}"（当前 pywinauto 解析直接报 Unknown code），
+        # 键盘回退只发送转义后的文本本身。
         self.assertEqual(
             calls,
-            [("set_focus",), ("type_keys", "hello{VK_NULL}")],
+            [("set_focus",), ("type_keys", "hello")],
         )
 
     def test_falls_back_to_type_keys_when_value_pattern_rejects(self):
@@ -346,7 +348,7 @@ class UiaFillTextTests(unittest.TestCase):
         ui_actions._uia_fill_text(control, "hello")
         self.assertEqual(
             calls,
-            [("set_focus",), ("type_keys", "hello{VK_NULL}")],
+            [("set_focus",), ("type_keys", "hello")],
         )
 
     def test_set_edit_text_removed_guard(self):

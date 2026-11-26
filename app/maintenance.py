@@ -118,11 +118,13 @@ def _exe_allowed(exe):
         return False
     windows = os.path.realpath(os.environ.get("WINDIR", r"C:\Windows"))
     try:
-        if os.path.commonpath((windows, real)).casefold() == windows.casefold():
-            return False
+        inside_windows = os.path.commonpath((windows, real)).casefold() == windows.casefold()
     except ValueError:
-        return False
-    return True
+        # v0.44.0：盘符不同时 commonpath 会抛 ValueError（C:\Windows vs D:\...）。
+        # 不同盘不可能在系统目录里，旧代码把它当成"不允许"，导致所有装在
+        # 非系统盘的软件都结束不了。这里如实按"不在系统目录"处理。
+        inside_windows = False
+    return not inside_windows
 
 
 def _read_hkcu_run(name):

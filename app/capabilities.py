@@ -306,7 +306,10 @@ _ACTION_TOOL_SPECS = [
         "Send ONE keyboard shortcut to an explicitly bound target window. First call "
         "read_ui_tree (or read the foreground window) to confirm the target title. "
         "Dangerous combinations (Alt+F4, Win+R, Ctrl+Alt+Del, task manager, lock screen) "
-        "are refused outright. Must name the exact target window title; a separate "
+        "are refused outright, and any Win-key combination is unsupported (use open_app "
+        "instead). Keys are only delivered while the named window is the foreground window; "
+        "if it cannot be brought to the front the call is refused and nothing is typed. "
+        "Must name the exact target window title; a separate "
         "confirmation is mandatory and the window is rechecked before execution.",
         {
             "keys": {"type": "string", "minLength": 2, "maxLength": 60},

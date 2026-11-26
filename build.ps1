@@ -1,6 +1,6 @@
 ﻿param(
     [string]$Python = "",
-    [string]$Version = "0.43.0"
+    [string]$Version = "0.44.0"
 )
 
 $ErrorActionPreference = "Stop"
@@ -40,11 +40,19 @@ Write-Host "使用 Python: $Python"
 # 打包前把旧输出目录改名挪开：既保留旧包便于回滚，也避免 PyInstaller
 # 在 COLLECT 阶段批量删除大目录时被系统的删除保护拦截。
 $dist = Join-Path $root "dist\AI-Desktop-Pet"
+# v0.44.0：记下旧包里的配置。用户在运行中改的设置（供应商/模型、形象、尺寸、
+# 热键……）只存在旧包目录里；归档后它跟着旧目录走，后面由 inherit_config.py 继承。
+$archived = ""
+$previousConfig = ""
 if (Test-Path -LiteralPath $dist) {
     $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
     $archived = Join-Path $root ("dist\AI-Desktop-Pet.old-" + $stamp)
     Rename-Item -LiteralPath $dist -NewName (Split-Path -Leaf $archived)
     Write-Host "旧输出已归档为: $archived"
+    $previousConfig = Join-Path $archived "config.json"
+    if (-not (Test-Path -LiteralPath $previousConfig)) {
+        $previousConfig = ""
+    }
 }
 
 $logDir = Join-Path $root "build"
@@ -75,24 +83,24 @@ if ($proc.ExitCode -ne 0) {
     throw "PyInstaller failed with exit code $($proc.ExitCode); see $stderrLog"
 }
 
-# 用当前 config.json 作为打包初始配置，保留用户选定的形象/尺寸/热键/供应商等。
-# 安全前提：API Key 不写在 config.json（api_key 恒为空，Key 走 DPAPI 加密的 key.dat），
-# 且 config 内无邮箱/手机号等个人信息。绝不允许 EXE 首次启动从默认模板重建配置——
-# 那样会把 shuaige 形象重置成默认 xuegao（雪糕）。
+# v0.44.0：新包配置继承上一版包内 config.json，不再用源码 config.json 覆盖。
+# 源码 config 只是出厂模板，不等于用户设置——历史上三次打包用它冲掉了用户
+# 在运行中改的设置。只有首次打包（没有旧包）才退回模板。
+# 两个来源都保留明文密钥护栏：API Key 不写在 config.json（api_key 恒为空，
+# Key 走 DPAPI 加密的 key.dat）。绝不允许 EXE 首次启动从默认模板重建配置——
+# 那样会把形象重置成默认。
 $config = Join-Path $dist "config.json"
 $srcConfig = Join-Path $root "config.json"
 if (Test-Path -LiteralPath $config) {
     Remove-Item -LiteralPath $config
 }
-if (Test-Path -LiteralPath $srcConfig) {
-    $cfgText = Get-Content -LiteralPath $srcConfig -Raw
-    if ($cfgText -match '"api_key"\s*:\s*"[^"]+"') {
-        throw "config.json 含明文 api_key，拒绝打包（Key 应走 key.dat）"
-    }
-    Copy-Item -LiteralPath $srcConfig -Destination $config -Force
-    Write-Host "已写入初始 config.json（保留形象/热键/供应商设置）"
-} else {
-    Write-Host "警告：源码无 config.json，EXE 首次启动将用默认形象 xuegao"
+$inheritArgs = @("tools\inherit_config.py", "--out", $config, "--template", $srcConfig)
+if (-not [string]::IsNullOrWhiteSpace($previousConfig)) {
+    $inheritArgs += @("--previous", $previousConfig)
+}
+& $Python @inheritArgs
+if ($LASTEXITCODE -ne 0) {
+    throw "写入包内 config.json 失败（退出码 $LASTEXITCODE）；配置含明文密钥或已损坏，拒绝打包"
 }
 if (-not (Test-Path -LiteralPath (Join-Path $dist "AI-Desktop-Pet.exe"))) {
     throw "Build output is missing AI-Desktop-Pet.exe"

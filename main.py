@@ -109,9 +109,12 @@ class ActionWorker(QThread):
         self.executor = executor
         self.batch = bool(batch)
         self._cancelled = False
-        # G3：派单结构化回执暂存（execute 写回 value 后取出），供 on_ok 落账本。
+        # 派单结构化回执暂存（execute 写回 value 后取出），供 on_ok 落账本。
         # 不改 ok 信号签名——on_ok 闭包持有本 worker 引用，直接读 self._receipt。
         self._receipt = None
+        # v0.44.0：验证结论（verified/unverifiable/failed），供 on_ok 区分
+        # 「执行了但没法验证」与「验证没通过」。
+        self._verification = ""
 
     def cancel(self):
         """P2-16：协作取消。置标志后 run 在 execute 前检查并拦下。
@@ -151,6 +154,9 @@ class ActionWorker(QThread):
             outcome = self.executor(self.name, value)
             result, status, image_url = outcome[0], outcome[1], outcome[2]
             undo_backup = outcome[3] if len(outcome) > 3 else None
+            # v0.44.0：验证结论（verified/unverifiable/failed）暂存在 worker 上，
+            # on_ok 闭包持有本 worker，直接读 self._verification（不改 ok 信号签名）。
+            self._verification = str(outcome[4]) if len(outcome) > 4 else ""
             # G3：派单回执由 execute 写回 value（同一 dict 引用），取出暂存供账本。
             if isinstance(value, dict) and isinstance(value.get("_delegate_receipt"), dict):
                 self._receipt = value["_delegate_receipt"]
@@ -852,7 +858,10 @@ def main():
                 undo_value["result"] = {"backup": undo_backup}
             last_undo = (name, undo_value, result)
             _save_last_undo(last_undo)
-        return action_result.to_legacy()
+        # v0.44.0：第 5 项带上验证结论（verified/unverifiable/failed）。
+        # 旧 4 元组的 status 只有两个值，把「执行了但没法验证」和「验证没通过」
+        # 混成同一个 unknown，上层只能一律当失败处理。
+        return (*action_result.to_legacy(), action_result.verification)
 
     def _undo_prompt(name, value):
         """按能力名生成撤销确认文案；返回 (标题, 正文)，不支持则返回 None。"""
@@ -973,11 +982,13 @@ def main():
     # - interrupt_stop 在 chat 创建处定义（L160 附近），发新消息解除；
     # - 逆序撤销本批已执行且可撤销的动作（复用 RollbackBatch，不弹确认框直撤）。
     def _interrupt_all():
+        # v0.44.0 幂等：以前先说「停下」再按刹车，因为停止标志已置位会直接返回——
+        # 不取消、不叫停派单、不回滚。现在「要不要重新报刹车」才看原状态，
+        # 取消与回滚每次都做（回滚清单取一次就清空，重复按不会重复撤销）。
         was_active = not interrupt_stop.is_set()
         interrupt_stop.set()
-        if not was_active:
-            return
-        chat.append_status("🛑 已按下紧急刹车：停止后续执行")
+        if was_active:
+            chat.append_status("🛑 已按下紧急刹车：停止后续执行")
         # P2-16：协作取消所有尚未开始 execute 的后台动作（已起的同步执行无法硬中断）。
         for w in list(_active_action_workers):
             try:
@@ -1007,8 +1018,10 @@ def main():
                     failed += 1
             workflow_undo_batch.clear()
             summary = f"紧急刹车回滚：成功 {done} 步" + (f"，失败 {failed} 步" if failed else "")
-        else:
+        elif was_active:
             summary = "本次没有可撤销的已执行动作"
+        else:
+            summary = "小伴已处于停止状态，没有可撤销的已执行动作"
         tray.showMessage("小伴 · 紧急刹车", summary, msecs=8000)
         chat.append_status(summary)
         chat.append_status("再次发送消息即恢复正常执行。")
@@ -1058,9 +1071,14 @@ def main():
                         getattr(worker, "_receipt", None)
                     ) if name in ("delegate_cli", "delegate_gui") else None,
                 )
+                # v0.44.0：第 2 个参数的真实含义是「这个动作确实执行了」。
+                # status=unknown 也代表已执行（只是没法自动验证），旧代码把它当成
+                # 没执行（approved=False），大脑一侧会记成「未执行、可重来」，
+                # 有副作用的动作有被重复执行的风险。
                 chat.resolve_action(
-                    request_id, status == "completed", result, status=status,
+                    request_id, status in ("completed", "unknown"), result, status=status,
                     image_url=str(image_url or "") or None,
+                    verification=getattr(worker, "_verification", ""),
                 )
                 voice_bar.show_status(
                     ("计划内执行：" if was_batch else "已执行：") + label

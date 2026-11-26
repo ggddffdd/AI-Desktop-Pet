@@ -717,7 +717,104 @@ def verify(name, value):
             return False, f"验证未完成：无法读取前台窗口（{exc}）。"
         return False, "验证未通过：目标窗口没有成为前台窗口。"
 
+    # v0.44.0：启动类动作补「窗口确实出现了」的校验。以前一律返回「无法验证」，
+    # 上层把它当失败：计划里后面的步骤全部中止，模型被告知失败还会重复打开。
+    if name == "open_app":
+        return _wait_for_app_window(value, "应用")
+    if name == "open_settings":
+        return _wait_for_process_window({"systemsettings.exe"}, "Windows 设置")
+
+    # 下面这些动作只做到「系统已受理」，没有可靠的自动验证手段。如实说明是
+    # 「已执行、未验证」，不冒充验证通过，也不说成失败。
+    if name == "open_website":
+        return None, "已执行：系统已受理打开网页的请求；网页是否真的打开没有自动验证。"
+    if name == "open_file":
+        return None, "已执行：系统已受理打开文件的请求；由哪个程序打开没有自动验证。"
+    if name == "adjust_volume":
+        return None, "已执行：音量按键已发出；当前音量没有自动验证。"
+    if name == "type_text":
+        return None, "已执行：文字已模拟键盘输入；输入框里的实际内容没有自动验证。"
+
     return None, ""
+
+
+# v0.44.0：启动类动作的验证等待上限。应用冷启动通常 1~3 秒。
+_LAUNCH_VERIFY_SECONDS = 4.0
+
+
+def _find_window_of_processes(process_names, exclude_self=True):
+    """返回第一个属于指定进程名的可见顶层窗口 (hwnd, 标题)；没有返回 None。"""
+    try:
+        import psutil
+        import win32gui
+        import win32process
+    except ImportError:  # pragma: no cover - 非 Windows 测试环境
+        return None
+    wanted = {str(n).casefold() for n in process_names}
+    self_pid = os.getpid() if exclude_self else -1
+    found = []
+
+    def collect(hwnd, _):
+        try:
+            if not win32gui.IsWindowVisible(hwnd) or win32gui.GetClassName(hwnd) == "#32770":
+                return True
+            window_title = win32gui.GetWindowText(hwnd).strip()
+            if not window_title:
+                return True
+            _tid, pid = win32process.GetWindowThreadProcessId(hwnd)
+            if pid == self_pid:
+                return True
+            process_name = psutil.Process(pid).name().casefold()
+        except Exception:
+            return True
+        if process_name in wanted:
+            found.append((hwnd, window_title))
+        return True
+
+    try:
+        win32gui.EnumWindows(collect, None)
+    except Exception:
+        return None
+    return found[0] if found else None
+
+
+def _wait_for_process_window(process_names, what):
+    """等目标进程的窗口出现；超时如实报「已执行、未验证」，绝不报失败。"""
+    deadline = time.monotonic() + _LAUNCH_VERIFY_SECONDS
+    while True:
+        found = _find_window_of_processes(process_names)
+        if found:
+            return True, f"验证通过：已看到{what}的窗口「{found[1]}」。"
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(0.25)
+    return (
+        None,
+        f"已执行：已发出打开{what}的请求，但 {int(_LAUNCH_VERIFY_SECONDS)} 秒内没有检测到它的窗口"
+        "（启动慢或程序没有窗口时会出现）。不要重复打开；需要时请目视核对。",
+    )
+
+
+def _wait_for_app_window(value, what):
+    """open_app 的验证：等到该应用的窗口出现算通过；等不到算未验证。"""
+    title = what
+    try:
+        title, launcher = _resolve_open_app(value)
+        deadline = time.monotonic() + _LAUNCH_VERIFY_SECONDS
+        found = find_running_app_window(title, launcher)
+        while found is None and time.monotonic() < deadline:
+            time.sleep(0.25)
+            found = find_running_app_window(title, launcher)
+    except Exception as exc:
+        return None, f"验证未完成：无法确认{title}的窗口是否出现（{exc}）。"
+    if found is not None:
+        return True, f"验证通过：已看到{title}的窗口「{found[1]}」。"
+    return (
+        None,
+        f"已执行：已发出启动{title}的请求，但 {int(_LAUNCH_VERIFY_SECONDS)} 秒内没有检测到它的窗口"
+        "（启动慢、后台程序或由快捷方式间接启动时会出现）。不要重复打开；"
+        "下一步操作它的窗口前请先用 read_ui_tree 确认窗口标题。",
+    )
 
 
 def execute(name, value):
