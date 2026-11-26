@@ -9,6 +9,7 @@ pypdf>=4.0
 pymupdf>=1.24
 reportlab>=4.0
 winsdk>=1.0.0b10; sys_platform == "win32"
+rapidocr-onnxruntime>=1.4; sys_platform == "win32"
 websocket-client>=1.6
 edge-tts>=7.0
 send2trash>=1.8

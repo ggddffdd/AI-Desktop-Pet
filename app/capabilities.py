@@ -327,6 +327,21 @@ _ACTION_TOOL_SPECS = [
         [],
     ),
     _tool(
+        "find_text_on_screen",
+        "Read-only: locate a piece of text inside a target window by screenshotting it and "
+        "running on-device text recognition (nothing is uploaded or saved). Returns the screen "
+        "pixel center of the match. Use it for apps whose control tree is empty (WeChat and other "
+        "Qt/custom-drawn apps) where read_ui_tree sees nothing. Never clicks or types. "
+        "When several similar texts are visible it reports ambiguous instead of guessing. "
+        "region: full (default), top (title strip) or left-top (search box corner).",
+        {
+            "title": {"type": "string", "minLength": 1, "maxLength": 300},
+            "text": {"type": "string", "minLength": 1, "maxLength": 80},
+            "region": {"type": "string", "enum": ["full", "top", "left-top"]},
+        },
+        ["title", "text"],
+    ),
+    _tool(
         "diagnose_uia",
         "Read-only: diagnose whether Windows UI Automation can see inside a target app. "
         "Returns control count, control-type breakdown and, when the tree is incomplete "
@@ -652,6 +667,8 @@ _ACTION_META = {
     "send_hotkey": ("high", "input", False),
     "read_ui_tree": ("normal", "window", False),
     "diagnose_uia": ("normal", "window", False),
+    # v0.50.0 画面文字定位：截图 + 本机文字识别，只读、不点击；与读控件树同一档。
+    "find_text_on_screen": ("normal", "window", False),
     "ui_read_control": ("normal", "window", False),
     "ui_click": ("high", "input", False),
     "ui_select": ("high", "input", False),
@@ -702,7 +719,7 @@ _MAINTENANCE_ACTIONS = frozenset({
     "end_process", "toggle_startup", "rebuild_index", "network_repair",
 })
 _UI_ACTIONS = frozenset({
-    "send_hotkey", "read_ui_tree", "diagnose_uia", "ui_read_control",
+    "send_hotkey", "read_ui_tree", "diagnose_uia", "find_text_on_screen", "ui_read_control",
     "ui_click", "ui_select", "ui_fill", "mouse_click",
 })
 # v0.9.0 文件操作 + 办公文档引擎（app/file_ops.py + app/office_ops.py）。
@@ -880,6 +897,7 @@ class PermissionPolicy:
             "send_hotkey": self.allow_send_hotkey,
             "read_ui_tree": self.allow_read_ui_tree,
             "diagnose_uia": self.allow_diagnose_uia,
+            "find_text_on_screen": self.allow_read_ui_tree,
             "ui_read_control": self.allow_ui_read_control,
             "ui_click": self.allow_ui_click,
             "ui_select": self.allow_ui_select,

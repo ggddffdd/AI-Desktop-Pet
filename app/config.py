@@ -95,6 +95,8 @@ DEFAULTS = {
         "enable_progress_voice": True,
         "auto_hide_fullscreen": True,
         "explorer_context_menu": False,
+        # 画面文字定位用哪个识别引擎：rapid（默认，离线开源，中文界面召回好）/ windows
+        "ocr_engine": "rapid",
     },
     "permissions": {
         "apps": ["notepad", "calculator", "explorer", "paint"],

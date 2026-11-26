@@ -56,6 +56,11 @@ hiddenimports = [
     # send2trash 由 actions._trash_file 延迟导入，静态扫描扫不到，显式收录
     "send2trash",
     "aiohttp",
+    # v0.50.0 画面文字定位默认引擎（离线开源 RapidOCR）
+    "cv2",
+    "pyclipper",
+    "shapely",
+    "rapidocr_onnxruntime",
     "pywinauto",
     "pywinauto.application",
     "pywinauto.keyboard",
@@ -82,7 +87,7 @@ hiddenimports = [
     "winsdk.windows.storage.streams",
 ]
 
-for package in ("sherpa_onnx", "edge_tts"):
+for package in ("sherpa_onnx", "edge_tts", "rapidocr_onnxruntime", "shapely", "cv2"):
     try:
         package_datas, package_binaries, package_hidden = collect_all(package)
         datas += package_datas
@@ -105,7 +110,8 @@ a = Analysis(
     excludes=[
         "tkinter", "matplotlib", "pytest", "IPython", "jupyter", "notebook",
         "torch", "torchvision", "torchaudio", "pandas", "scipy", "numba",
-        "llvmlite", "cv2", "sklearn", "faiss", "pyarrow", "yt_dlp",
+        # cv2 不能排除：v0.50.0 的 RapidOCR 顶层依赖它（同 lxml 的教训）。
+        "llvmlite", "sklearn", "faiss", "pyarrow", "yt_dlp",
         "uvicorn", "opentelemetry", "grpc", "jsonschema",
         # v0.9.0：lxml 从排除清单移出——python-docx 顶层依赖 lxml.etree，
         # 排除会导致包内 docx_write_text import 失败（v0.8 的文档读取走

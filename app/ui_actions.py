@@ -31,6 +31,7 @@ execute / verify 链路；确认、复核、审计、截图留证都由主程序
 红区（不注册能力）：系统外壳/对话框/权限提示窗口、任务管理器、
 注册表编辑器、命令行控制台、小伴自身窗口 —— 一律拒绝操作。
 """
+import functools
 import os
 import time
 from contextlib import contextmanager
@@ -62,7 +63,7 @@ try:
 except ImportError:  # pragma: no cover
     psutil = None
 
-from . import environment, uia_guidance, coord_guard
+from . import environment, ocr, screen_text, uia_guidance, coord_guard
 
 # 可注入几何探针：测试用它替换真实 ctypes 采集；真机保持 None 走 coord_guard.win32_probe。
 _coord_probe = None
@@ -141,7 +142,7 @@ _MAX_CONTROLS = 300
 _MAX_DEPTH = 10
 
 _HOTKEY_ACTIONS = {"send_hotkey"}
-_READ_ACTIONS = {"read_ui_tree"}
+_READ_ACTIONS = {"read_ui_tree", "find_text_on_screen"}
 _UI_MUTATING = {"ui_click", "ui_fill", "ui_select", "mouse_click"}
 
 
@@ -591,6 +592,25 @@ def _validate_diagnose_uia(arguments):
     return (label.replace("读取", "诊断") + "的 UIA 可用性（只读）", value)
 
 
+def _validate_find_text(arguments):
+    """v0.50.0：在指定窗口画面里按文字识别找一段文字。只读，不点击、不输入。"""
+    args = arguments if isinstance(arguments, dict) else {}
+    title = str(args.get("title") or "").strip()
+    if not title:
+        raise ValueError("必须指定目标窗口标题（先用 read_ui_tree 或读前台窗口确认）")
+    hwnd = _find_window_by_title(title)
+    if not hwnd:
+        raise ValueError("找不到标题匹配的窗口，请先确认目标应用已打开")
+    fp = _window_fingerprint(hwnd)
+    name = screen_text.validate_target_name(args.get("text"))
+    region = str(args.get("region") or "full")
+    screen_text.relative_region((0, 0, 1, 1), region)
+    return (
+        f"在窗口【{fp['title']}]({fp['process']}) 的画面里查找文字「{name}」（只读：截图识别，不点击、不输入）",
+        {**fp, "text": name, "region": region},
+    )
+
+
 def _validate_ui_read_control(arguments):
     args = arguments or {}
     locator = args.get("locator")
@@ -725,6 +745,7 @@ _VALIDATORS = {
     "send_hotkey": _validate_send_hotkey,
     "read_ui_tree": _validate_read_ui_tree,
     "diagnose_uia": _validate_diagnose_uia,
+    "find_text_on_screen": _validate_find_text,
     "ui_read_control": _validate_ui_read_control,
     "ui_click": _validate_ui_click,
     "ui_select": _validate_ui_select,
@@ -803,6 +824,7 @@ _REVALIDATORS = {
     "send_hotkey": _revalidate_hotkey,
     "read_ui_tree": _revalidate_window,
     "diagnose_uia": _revalidate_window,
+    "find_text_on_screen": _revalidate_window,
     "ui_read_control": _revalidate_ui_read_control,
     "ui_click": _revalidate_ui_click,
     "ui_select": _revalidate_ui_select,
@@ -1072,10 +1094,110 @@ def _execute_mouse_click(value):
     }
 
 
+# ---- v0.50.0 画面文字定位 --------------------------------------------------
+
+def _capture_window_image(hwnd):
+    """截目标窗口客户区的原始分辨率位图（不缩放、不落盘）。
+
+    返回 (PIL.Image, (x, y, w, h))，矩形为屏幕物理像素坐标。调用前须保证目标窗口
+    在前台——被别的窗口挡住时，截到的会是挡在上面的内容。
+    """
+    from PIL import ImageGrab
+
+    if not _WIN:
+        raise RuntimeError("仅支持 Windows 软件操作")
+    client = win32gui.GetClientRect(hwnd)
+    left, top = win32gui.ClientToScreen(hwnd, (client[0], client[1]))
+    right, bottom = win32gui.ClientToScreen(hwnd, (client[2], client[3]))
+    if right <= left or bottom <= top:
+        raise ValueError("目标窗口没有可见区域（可能已最小化），无法截图识别")
+    image = ImageGrab.grab(bbox=(left, top, right, bottom), all_screens=True).convert("RGB")
+    return image, (left, top, right - left, bottom - top)
+
+
+def _upscale(image, scale):
+    from PIL import Image
+
+    return image.resize((image.width * scale, image.height * scale), Image.LANCZOS)
+
+
+def _ocr_engine_name():
+    """画面文字定位用哪个识别引擎：读配置 system.ocr_engine，缺省用默认引擎。"""
+    from app import config
+
+    try:
+        raw = ((config.load() or {}).get("system") or {}).get("ocr_engine")
+    except Exception:
+        raw = None
+    return ocr.engine_of(raw)
+
+
+def _scan_window(hwnd):
+    """把目标窗口画面按引擎该有的倍数各识别一遍。返回 screen_text.scan 的结构。"""
+    image, bounds = _capture_window_image(hwnd)
+    name = _ocr_engine_name()
+    return screen_text.scan(
+        image, (bounds[0], bounds[1]),
+        scales=ocr.engine_scales(name),
+        recognizer=functools.partial(ocr.recognize_with_boxes, engine=name),
+        upscaler=_upscale,
+    )
+
+
+def _find_text_summary(found, name):
+    best = found["best"]
+    if found["found"]:
+        return (f"在画面里找到「{name}」：识别读作「{best['text']}」，"
+                f"{found['votes']} 个放大倍数读数一致，中心点 ({best['cx']}, {best['cy']})")
+    if found["ambiguous"]:
+        return f"画面里有不止一处像「{name}」的文字，分不清是哪一处；没有点击任何东西"
+    return f"画面里没有认出「{name}」；没有点击任何东西"
+
+
+def _execute_find_text(value):
+    fp = _check_fingerprint(value)
+    if _WIN and win32gui.GetForegroundWindow() != fp["hwnd"]:
+        # 截图截的是屏幕上实际显示的像素；目标不在前台时截到的是挡在上面的窗口。
+        _ensure_foreground(fp["hwnd"])
+    scan = _scan_window(fp["hwnd"])
+    bounds = scan["bounds"]
+    region = screen_text.relative_region(bounds, value.get("region") or "full")
+    found = screen_text.locate(scan, value["text"], region=region)
+    best = found["best"]
+    result = {
+        "found": bool(found["found"]),
+        "ambiguous": bool(found["ambiguous"]),
+        "score": found["score"],
+        "votes": found["votes"],
+        "center": {"x": best["cx"], "y": best["cy"]} if found["found"] else None,
+        "box": [best["x"], best["y"], best["w"], best["h"]] if found["found"] else None,
+        "seen_text": best["text"] if best else None,
+        "candidates": [
+            {"text": item["text"], "score": item["score"], "x": item["cx"], "y": item["cy"]}
+            for item in found["candidates"]
+        ],
+        "window": fp,
+        "client_area": list(bounds),
+        "scales": list(screen_text.SCAN_SCALES),
+        "evidence": _capture_evidence(fp["hwnd"]),
+    }
+    if found["found"]:
+        result["note"] = ("center 是屏幕像素坐标，可直接用于 mouse_click 的 x / y；点击仍要单独确认。"
+                          "识别可能认错个别字：只差一两个字的名称请结合 candidates 核对。")
+    elif found["ambiguous"]:
+        result["note"] = ("candidates 里有多处相近文字，已拒绝给出唯一位置。"
+                          "请让目标名称更完整，或先把画面滚到只剩一处。")
+    else:
+        result["note"] = ("没有认出这段文字。常见原因：名称与画面上的写法不一致、该文字不在当前可见区域、"
+                          "或字太小识别不出。candidates 为空表示画面里没有相近文字。")
+    return {"summary": _find_text_summary(found, value["text"]), **result}
+
+
 _EXECUTORS = {
     "send_hotkey": _execute_send_hotkey,
     "read_ui_tree": _execute_read_ui_tree,
     "diagnose_uia": _execute_diagnose_uia,
+    "find_text_on_screen": _execute_find_text,
     "ui_read_control": _execute_ui_read_control,
     "ui_click": _execute_ui_click,
     "ui_select": _execute_ui_select,
@@ -1123,6 +1245,7 @@ _VERIFIERS = {
     "send_hotkey": _verify_hotkey,
     "read_ui_tree": _verify_window_still_there,
     "diagnose_uia": _verify_window_still_there,
+    "find_text_on_screen": _verify_window_still_there,
     "ui_read_control": _verify_window_still_there,
     "ui_click": _verify_window_still_there,
     "ui_select": _verify_window_still_there,

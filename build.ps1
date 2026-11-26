@@ -1,6 +1,6 @@
 ﻿param(
     [string]$Python = "",
-    [string]$Version = "0.49.0"
+    [string]$Version = "0.50.0"
 )
 
 $ErrorActionPreference = "Stop"

@@ -405,6 +405,7 @@ TOOL_LABELS = {
     "network_repair": "修复网络",
     "send_hotkey": "发送快捷键",
     "read_ui_tree": "查看软件控件",
+    "find_text_on_screen": "在软件画面里找文字",
     "diagnose_uia": "诊断控件树可用性",
     "ui_read_control": "读取控件文字",
     "observe_screen": "观察屏幕",
