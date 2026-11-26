@@ -179,7 +179,7 @@ def _assistant(*calls, content=""):
 
 def _run_worker(response_for_first_step):
     worker = ai_client.ChatWorker(
-        {"ai": {"stream": False}, "agent": {"max_steps": 6, "max_actions_per_step": 3},
+        {"ai": {"stream": False}, "agent": {"max_model_rounds": 6, "max_actions_per_step": 3},
          "permissions": {"allow_all_once": True}},
         [{"role": "user", "content": "打开设置"}],
     )
@@ -246,7 +246,7 @@ class BrainLoopTests(unittest.TestCase):
 
     def test_resolve_action_carries_verification_in_queue(self):
         worker = ai_client.ChatWorker(
-            {"ai": {"stream": False}, "agent": {"max_steps": 6, "max_actions_per_step": 3},
+            {"ai": {"stream": False}, "agent": {"max_model_rounds": 6, "max_actions_per_step": 3},
              "permissions": {}},
             [{"role": "user", "content": "x"}])
         worker.cancel_token.cancel()  # 兜底：断言失败时别让等待挂住

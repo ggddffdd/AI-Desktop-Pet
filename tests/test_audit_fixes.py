@@ -69,7 +69,7 @@ class TaskCompletionTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.old_db = cfg.MEMORY_DB
         cfg.MEMORY_DB = os.path.join(self.tmp.name, "chat-memory.db")
-        self.chat = ChatPanel({"ai": {"stream": False}, "agent": {"max_steps": 2}})
+        self.chat = ChatPanel({"ai": {"stream": False}, "agent": {"max_model_rounds": 2}})
 
     def tearDown(self):
         try:

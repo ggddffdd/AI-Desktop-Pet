@@ -118,7 +118,7 @@ class StreamingWorkerTests(unittest.TestCase):
 
         mock_stream.side_effect = fake_stream
         worker = ai_client.ChatWorker(
-            {"ai": {"stream": True}, "agent": {"max_steps": 2}},
+            {"ai": {"stream": True}, "agent": {"max_model_rounds": 2}},
             [{"role": "user", "content": "hi"}],
         )
         deltas, answers = [], []

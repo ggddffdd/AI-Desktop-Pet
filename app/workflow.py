@@ -278,7 +278,7 @@ class WorkflowRuntime:
 
     __slots__ = (
         "plan", "max_side_effects", "max_seconds", "started_at",
-        "_results", "_executed", "_aborted_all", "started",
+        "_results", "_executed", "_aborted_all", "started", "_paused_at",
     )
 
     def __init__(self, plan, max_side_effects=None, max_seconds=None):
@@ -290,10 +290,29 @@ class WorkflowRuntime:
         self._executed = []
         self._aborted_all = False
         self.started = False
+        self._paused_at = None
 
     def start(self):
         self.started = True
         self.started_at = time.monotonic()
+
+    def pause_clock(self):
+        """暂停墙钟（v0.47.0，自检 B13）：等用户点确认框 / 批准计划期间计时。"""
+        if self.started and self.started_at is not None and self._paused_at is None:
+            self._paused_at = time.monotonic()
+
+    def resume_clock(self):
+        """恢复墙钟：把暂停用掉的时间从运行时长里扣掉。未暂停时无操作。"""
+        if self._paused_at is not None:
+            self.started_at += time.monotonic() - self._paused_at
+            self._paused_at = None
+
+    def elapsed_seconds(self):
+        """实际运行秒数，不含暂停（等用户）的时间；未开始返回 0。"""
+        if not self.started or self.started_at is None:
+            return 0.0
+        paused = (time.monotonic() - self._paused_at) if self._paused_at is not None else 0.0
+        return max(0.0, time.monotonic() - self.started_at - paused)
 
     def record(self, source_index, ok, status="", unverified=False):
         """Record a finished step and apply its on_fail policy.
@@ -363,7 +382,7 @@ class WorkflowRuntime:
                 f"工作流副作用已达上限（{self.max_side_effects} 步），已停止"
             )
         if self.started and self.started_at is not None:
-            elapsed = time.monotonic() - self.started_at
+            elapsed = self.elapsed_seconds()
             if elapsed > self.max_seconds:
                 raise WorkflowError(
                     f"工作流运行超过 {self.max_seconds} 秒上限，已停止"

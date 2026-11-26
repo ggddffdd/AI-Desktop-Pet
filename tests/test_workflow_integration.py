@@ -37,7 +37,7 @@ class WorkflowPlanFlowTests(unittest.TestCase):
         return ai_client.ChatWorker(
             {
                 "ai": {"stream": False},
-                "agent": {"max_steps": 5, "max_actions_per_step": 3},
+                "agent": {"max_model_rounds": 5, "max_actions_per_step": 3},
                 "permissions": permissions,
             },
             [{"role": "user", "content": "测试"}],

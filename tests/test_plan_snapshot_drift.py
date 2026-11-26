@@ -19,7 +19,7 @@ from app import ai_client, capabilities, file_ops
 
 def _worker():
     return ai_client.ChatWorker(
-        {"ai": {"stream": False}, "agent": {"max_steps": 4}},
+        {"ai": {"stream": False}, "agent": {"max_model_rounds": 4}},
         [{"role": "user", "content": "测试"}],
     )
 

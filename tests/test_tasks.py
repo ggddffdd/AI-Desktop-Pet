@@ -74,7 +74,7 @@ class TaskJournalTests(unittest.TestCase):
     def test_chat_panel_writes_task_journal(self):
         old_db = cfg.MEMORY_DB
         cfg.MEMORY_DB = os.path.join(self.tmp.name, "chat-memory.db")
-        chat = ChatPanel({"ai": {"stream": False}, "agent": {"max_steps": 2}})
+        chat = ChatPanel({"ai": {"stream": False}, "agent": {"max_model_rounds": 2}})
         try:
             task_id = chat.memory.start_task("打开网站")
             chat.current_task_id = task_id

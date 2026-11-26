@@ -207,7 +207,7 @@ class BrainDisabledGuardTests(unittest.TestCase):
 
     def _worker(self):
         return ai_client.ChatWorker(
-            {"ai": {"stream": False}, "agent": {"max_steps": 4, "max_actions_per_step": 2}},
+            {"ai": {"stream": False}, "agent": {"max_model_rounds": 4, "max_actions_per_step": 2}},
             [{"role": "user", "content": "测试"}],
         )
 

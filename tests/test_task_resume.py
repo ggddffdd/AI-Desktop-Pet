@@ -247,7 +247,7 @@ class ChatResumeTests(unittest.TestCase):
         cfg.MEMORY_DB = os.path.join(self.tmp.name, "chat-memory.db")
         self.chat = ChatPanel({
             "ai": {"stream": False},
-            "agent": {"max_steps": 2},
+            "agent": {"max_model_rounds": 2},
             "system": {"enable_env_awareness": False},
         })
 
@@ -325,7 +325,7 @@ class ResumeWorkerGuardTests(unittest.TestCase):
             {"role": "assistant", "content": "已完成动作已跳过"},
         ]
         worker = ai_client.ChatWorker(
-            {"ai": {"stream": False}, "agent": {"max_steps": 3}},
+            {"ai": {"stream": False}, "agent": {"max_model_rounds": 3}},
             [{"role": "user", "content": "继续"}],
             resume_blocked={"rebuild_index"},
         )

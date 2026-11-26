@@ -31,7 +31,7 @@ class ChatUsageTests(unittest.TestCase):
                 "request_budget": 0.05,
                 "session_budget": 0.15,
             },
-            "agent": {"max_steps": 2},
+            "agent": {"max_model_rounds": 2},
         })
 
     def tearDown(self):

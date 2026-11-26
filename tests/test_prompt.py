@@ -60,9 +60,9 @@ class PromptTests(unittest.TestCase):
 
     def test_defaults_merge_into_old_config(self):
         base = {"ai": {"model": "deepseek-chat"}}
-        merged = cfg._deep_merge(base, {"agent": {"max_steps": 4}})
+        merged = cfg._deep_merge(base, {"agent": {"max_model_rounds": 4}})
         self.assertEqual(merged["ai"]["model"], "deepseek-chat")
-        self.assertEqual(merged["agent"]["max_steps"], 4)
+        self.assertEqual(merged["agent"]["max_model_rounds"], 4)
 
 
 class AntiHollowPromiseTests(unittest.TestCase):

@@ -134,8 +134,11 @@ DEFAULTS = {
         # v0.25.0 GUI 半自动派单（G4）：打开 GUI 应用 + 填提示词，停下等人工发送，
         # 绝不自动点发送。默认关；执行时还须同时持有 allow_ui_fill（不绕过填词权限）。
         "allow_delegate_gui": False,
-        "workflow_max_side_effects": 6,
-        "workflow_max_seconds": 300,
+        # v0.47.0：计划最多动作数默认 6 → 20（阶段 2 要让 10 步以上任务能跑完）；
+        # 设置页上限 6 → 40。已有配置里的旧值不会被改动，需要用户在设置页自己调。
+        "workflow_max_side_effects": 20,
+        # 计划最长运行秒数；v0.47.0 起等用户点确认框 / 批准计划的时间不计入。
+        "workflow_max_seconds": 900,
         # 会话信任（P2）：同一低风险动作确认满 N 次后本会话免问，缓解确认疲劳。
         # 高风险动作永不免问（硬闸门不依赖此开关）；默认开，阈值 3。
         "allow_session_trust": True,
@@ -176,8 +179,17 @@ DEFAULTS = {
         "roster_watch_hours": 24,
     },
     "agent": {
-        "max_steps": 6,
-        "max_actions_per_step": 2,
+        # v0.47.0：模型轮数（调用次数）与动作数分开计。旧键 max_steps /
+        # max_actions_per_step 已停用——它们等于旧默认值 6 / 2，会把长任务卡在第 6 轮。
+        # 轮数或动作数到顶：追加一轮只许文字的收尾，任务记「已中断」，不再整轮报错。
+        "max_model_rounds": 24,
+        "max_actions": 60,
+        # 重复调用熔断：同一只读调用 / 同一动作相同参数反复失败，达到次数就不再执行。
+        "repeat_readonly_limit": 4,
+        "repeat_fail_limit": 3,
+        # 轮内上下文压缩：只保留最近几张截图；最近多少条工具结果不折叠。
+        "keep_recent_images": 1,
+        "keep_recent_tools": 12,
         "readonly_retries": 2,
         "readonly_retry_delay": 0.4,
         "history_char_budget": 24000,

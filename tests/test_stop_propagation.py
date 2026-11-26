@@ -31,7 +31,7 @@ class StopPropagationTests(unittest.TestCase):
     def test_stop_button_also_requests_full_stop_propagation(self):
         app = QApplication.instance() or QApplication([])
         app.setQuitOnLastWindowClosed(False)
-        chat = ChatPanel({"ai": {}, "agent": {"max_steps": 2}})
+        chat = ChatPanel({"ai": {}, "agent": {"max_model_rounds": 2}})
         chat._busy = True
         chat.worker = MagicMock()
         received = []
@@ -47,7 +47,7 @@ class StopPropagationTests(unittest.TestCase):
     def test_stop_signal_carries_chat_action_and_delegate_to_main_handler(self):
         app = QApplication.instance() or QApplication([])
         app.setQuitOnLastWindowClosed(False)
-        chat = ChatPanel({"ai": {}, "agent": {"max_steps": 2}})
+        chat = ChatPanel({"ai": {}, "agent": {"max_model_rounds": 2}})
         chat._busy = True
         chat.worker = MagicMock()
         action = MagicMock()

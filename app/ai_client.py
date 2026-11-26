@@ -17,7 +17,7 @@ import uuid
 
 from PySide6.QtCore import QThread, Signal
 
-from . import capabilities, delegate_gui, intent, maintenance_health, net, providers, usage as usage_utils, workflow
+from . import agent_loop_guard, capabilities, delegate_gui, intent, maintenance_health, net, providers, usage as usage_utils, workflow
 from .agent_runtime import AgentRuntime
 from .action_result import normalize_action_result
 from .provider_adapter import ProviderAdapter
@@ -840,11 +840,13 @@ def _request_parts(config, messages, model_override=None, stream=False, include_
     return base_url + "/chat/completions", payload, api_key, timeout
 
 
-def call_api(config, messages, model_override=None, cancel_token=None):
+def call_api(config, messages, model_override=None, cancel_token=None, include_tools=True):
+    """include_tools=False（v0.47.0）：不带工具定义发起请求，用于预算到顶后的文字收尾——
+    模型在协议层面就没有工具可调，不会绕过任何确认闸门。"""
     if cancel_token is not None and cancel_token.is_cancelled():
         raise RequestCancelled()
     url, payload, api_key, timeout = _request_parts(
-        config, messages, model_override, stream=False
+        config, messages, model_override, stream=False, include_tools=include_tools
     )
     retry_codes = {429, 500, 502, 503, 504}
     last_error = None
@@ -1218,10 +1220,27 @@ class ChatWorker(QThread):
         }
         self.cancel_token = CancelToken()
         agent = config.get("agent", {}) if isinstance(config, dict) else {}
-        # v0.12.0：默认 12、上限 32。0/负数等无效配置回落到默认 12。
-        raw_steps = int(agent.get("max_steps", 12) or 12)
-        self.max_steps = max(1, min(32, raw_steps))
-        self.max_actions_per_step = max(1, min(4, int(agent.get("max_actions_per_step", 2) or 2)))
+        # v0.47.0（自检 A5）：模型轮数与动作数分开计。旧实现「轮数 × 每步动作数」
+        # 得到动作上限，默认 6 × 2 = 12，到顶直接报错且本轮结论全丢。
+        # 旧键 max_steps / max_actions_per_step 不再读取（见 RoundBudget.from_config）。
+        budget = agent_loop_guard.RoundBudget.from_config(agent)
+        self.budget = budget
+        self.max_steps = budget.max_rounds  # 轮数（模型调用次数）；属性名沿用，进度条按它计
+        self.repeat_breaker = agent_loop_guard.RepeatBreaker.from_config(agent)
+        self.keep_recent_images = agent_loop_guard._positive_int(
+            agent.get("keep_recent_images"),
+            agent_loop_guard.DEFAULT_KEEP_RECENT_IMAGES, 0, 20,
+        )
+        self.keep_recent_tools = agent_loop_guard._positive_int(
+            agent.get("keep_recent_tools"),
+            agent_loop_guard.DEFAULT_KEEP_RECENT_TOOLS, 1, 200,
+        )
+        # v0.47.0：本次请求的执行统计与最终状态（供任务面板如实记账，自检 B15）。
+        self._run_counts = {"executed": 0, "refused": 0, "failed": 0, "unverified": 0}
+        self.last_run_status = "completed"
+        self.last_interrupt_reason = ""
+        self.last_refused_actions = 0
+        self.last_executed_actions = 0
         self.readonly_retries = max(
             0, min(5, int(agent.get("readonly_retries", 2) or 0))
         )
@@ -1255,6 +1274,10 @@ class ChatWorker(QThread):
 
     def cancel(self):
         self.cancel_token.cancel()
+
+    def last_run_counts(self):
+        """本次请求的执行统计（v0.47.0）：executed / refused / failed / unverified。"""
+        return dict(self._run_counts)
 
     def _vision_model_override(self):
         """带截图时的视觉模型路由（v0.14.0 委托 ProviderAdapter）。
@@ -1326,6 +1349,11 @@ class ChatWorker(QThread):
             pass
 
     def _wait_for_action(self, request_id, result_queue):
+        # v0.47.0（自检 B13）：等用户点确认框 / 输入内容的时间不算进计划墙钟。
+        # 以前累计确认超过 300 秒，整轮直接报「工作流运行超过上限」。
+        runtime = self._workflow_runtime
+        if runtime is not None:
+            runtime.pause_clock()
         try:
             while not self.cancel_token.is_cancelled():
                 try:
@@ -1334,6 +1362,8 @@ class ChatWorker(QThread):
                     continue
             return None
         finally:
+            if runtime is not None:
+                runtime.resume_clock()
             with self._pending_lock:
                 self._pending.pop(request_id, None)
 
@@ -1495,23 +1525,23 @@ class ChatWorker(QThread):
             self._approved_plan_title = plan["title"]
             wf_perm = (self.config.get("permissions", {}) if isinstance(self.config, dict) else {})
             try:
-                wf_max_effects = max(1, min(32, int(wf_perm.get("workflow_max_side_effects", 16) or 6)))
+                wf_max_effects = max(1, min(40, int(wf_perm.get("workflow_max_side_effects", 20) or 20)))
             except (TypeError, ValueError):
-                wf_max_effects = 16
+                wf_max_effects = 20
             try:
-                wf_max_seconds = max(30, min(1800, int(wf_perm.get("workflow_max_seconds", 300) or 300)))
+                wf_max_seconds = max(30, min(1800, int(wf_perm.get("workflow_max_seconds", 900) or 900)))
             except (TypeError, ValueError):
-                wf_max_seconds = 300
+                wf_max_seconds = 900
             wf_plan = workflow.WorkflowPlan(
                 plan["steps"], plan["approval_scope"], len(plan["steps"])
             )
             # v0.13.0：AgentRuntime 拥有任务级状态机与事件日志；
             # _workflow_runtime 继续指向其底层 WorkflowRuntime（既有判据/调用不变）。
-            agent_cfg = self.config.get("agent", {}) if isinstance(self.config, dict) else {}
             try:
-                runtime_model_budget = max(1, int(agent_cfg.get("max_steps", 12) or 12))
+                # v0.47.0：模型轮数与循环同一口径；到顶后的文字收尾那一轮不计入。
+                runtime_model_budget = self.max_steps + 2
             except (TypeError, ValueError):
-                runtime_model_budget = 12
+                runtime_model_budget = agent_loop_guard.DEFAULT_MAX_ROUNDS + 2
             self.agent_runtime = AgentRuntime(
                 uuid.uuid4().hex, wf_plan,
                 max_actions=wf_max_effects, max_seconds=wf_max_seconds,
@@ -1705,7 +1735,7 @@ class ChatWorker(QThread):
             messages = list(self.messages)
             model_override = self.model_override
             action_count = 0
-            max_actions = self.max_steps * self.max_actions_per_step
+            max_actions = self.budget.max_actions
             ai_cfg = self.config.get("ai", {}) if isinstance(self.config, dict) else {}
             system_cfg = self.config.get("system", {}) if isinstance(self.config, dict) else {}
             use_stream = bool(ai_cfg.get("stream", True))
@@ -1746,6 +1776,13 @@ class ChatWorker(QThread):
                 if self.cancel_token.is_cancelled():
                     self._finish_cancelled()
                     return
+                # v0.47.0：轮内上下文压缩——只留最近几张截图，较早的长结果折叠。
+                # 不删消息、不动 tool_calls 结构；幂等。
+                agent_loop_guard.compact_tool_history(
+                    messages,
+                    keep_recent_images=self.keep_recent_images,
+                    keep_recent_tools=self.keep_recent_tools,
+                )
                 self._emit_progress(step_no, self.max_steps, "正在思考…", "model")
                 if use_stream:
                     message = call_api_stream(
@@ -1859,6 +1896,8 @@ class ChatWorker(QThread):
                     self._emit_usage()
                     # 收尾时把"已批准但没执行的计划步骤数"留给上层判定任务状态。
                     self.last_remaining_plan_steps = len(self._approved_plan_steps)
+                    self.last_refused_actions = self._run_counts["refused"]
+                    self.last_executed_actions = self._run_counts["executed"] + self._run_counts["unverified"]
                     # v0.12.0：工作流有失败步骤（或被 abort）时如实上报，
                     # 任务面板不再把有失败的流水线标成"已完成"。
                     if self._workflow_runtime is not None:
@@ -1990,13 +2029,27 @@ class ChatWorker(QThread):
                                 }, ensure_ascii=False),
                             })
                             continue
-                        action_count += 1
-                        if action_count > max_actions:
-                            self._emit_usage()
-                            self.finished_err.emit(
-                                "本次请求的操作次数过多，已停止。请把任务拆小一点再试。"
+                        # v0.47.0：重复调用熔断——同一动作、相同参数已反复失败 / 被拒绝，
+                        # 不再弹确认框（见 RepeatBreaker）。
+                        fused = self.repeat_breaker.check(name, arguments, is_action=True)
+                        if fused is not None:
+                            self._emit_progress(
+                                step_no, self.max_steps, "熔断：" + tool_label(name), "tool"
                             )
-                            return
+                            messages.append({
+                                "role": "tool",
+                                "tool_call_id": call_id,
+                                "content": json.dumps(fused, ensure_ascii=False),
+                            })
+                            continue
+                        # v0.47.0（自检 A5）：动作数预算独立于模型轮数；到顶不再整轮报错，
+                        # 而是追加一轮文字收尾并记「已中断」。
+                        if self.budget.action_exhausted(action_count):
+                            return self._wrap_up_interrupted(
+                                messages, step_no, model_override,
+                                f"动作次数达到上限（{max_actions} 个）",
+                            )
+                        action_count += 1
                         # P2-6：预算闸对所有副作用动作生效——此前仅计划内分支
                         # 调用 check_limits/check_budget，计划外动作绕过
                         # workflow_max_side_effects 与墙钟闸。前移到 plan_match 之前。
@@ -2006,9 +2059,9 @@ class ChatWorker(QThread):
                             if self.agent_runtime is not None:
                                 self.agent_runtime.check_budget()
                         except workflow.WorkflowError as exc:
-                            self._emit_usage()
-                            self.finished_err.emit(str(exc))
-                            return
+                            # v0.47.0：预算闸（计划动作上限 / 墙钟 / 模型轮数）到顶
+                            # 不再丢掉本轮全部结论，改为文字收尾 + 记「已中断」。
+                            return self._wrap_up_interrupted(messages, step_no, model_override, str(exc))
                         request_id = uuid.uuid4().hex
                         plan_match = self._match_planned_action(name, arguments)
                         matched_step = None
@@ -2190,6 +2243,16 @@ class ChatWorker(QThread):
                                 },
                             ]
                             model_override = self._vision_model_override()
+                        # v0.47.0：执行统计（收尾文字与任务状态都用它，自检 B15）+ 熔断计次。
+                        if executed_unverified:
+                            self._run_counts["unverified"] += 1
+                        elif ok:
+                            self._run_counts["executed"] += 1
+                        elif not approved:
+                            self._run_counts["refused"] += 1
+                        else:
+                            self._run_counts["failed"] += 1
+                        self.repeat_breaker.record(name, arguments, ok or executed_unverified, is_action=True)
                         messages.append({
                             "role": "tool",
                             "tool_call_id": call_id,
@@ -2197,6 +2260,18 @@ class ChatWorker(QThread):
                         })
                         continue
 
+                    # v0.47.0：只读调用熔断——同一「工具 + 参数」反复发，结果不会变。
+                    fused = self.repeat_breaker.check(name, arguments, is_action=False)
+                    if fused is not None:
+                        self._emit_progress(
+                            step_no, self.max_steps, "熔断：" + tool_label(name), "tool"
+                        )
+                        messages.append({
+                            "role": "tool",
+                            "tool_call_id": call_id,
+                            "content": json.dumps(fused, ensure_ascii=False),
+                        })
+                        continue
                     try:
                         result, attempts = self._run_readonly_with_retry(name, arguments, step_no)
                     except RequestCancelled:
@@ -2216,6 +2291,11 @@ class ChatWorker(QThread):
                         })
                         continue
 
+                    self.repeat_breaker.record(
+                        name, arguments,
+                        bool(not isinstance(result, dict) or result.get("ok", True)),
+                        is_action=False,
+                    )
                     if attempts > 1:
                         self._emit_progress(
                             step_no, self.max_steps,
@@ -2240,8 +2320,12 @@ class ChatWorker(QThread):
                         "content": tool_content,
                     })
 
-            self._emit_usage()
-            self.finished_err.emit("AI 连续调用工具次数过多，已停止本次请求。")
+            # v0.47.0（自检 A5）：轮数用尽不再报「连续调用工具次数过多」并丢掉全部结论，
+            # 而是追加一轮只许文字的收尾，任务记「已中断」。
+            return self._wrap_up_interrupted(
+                messages, self.max_steps, model_override,
+                f"模型轮数达到上限（{self.max_steps} 轮）",
+            )
         except RequestCancelled:
             self._finish_cancelled()
         except Exception as exc:
@@ -2250,6 +2334,58 @@ class ChatWorker(QThread):
             else:
                 self._emit_usage()
                 self.finished_err.emit(str(exc))
+
+    def _wrap_up_interrupted(self, messages, step_no, model_override, reason):
+        """预算到顶：追加一轮「只许文字、不许调工具」的收尾，任务记「已中断」。
+
+        请求里不带工具定义，模型在协议层面没有工具可调，不会绕过任何确认闸门。
+        收尾这一轮失败或被取消时，用代码按执行统计生成收尾文字，不编造事实。
+        """
+        reason = str(reason or "")
+        self.last_run_status = "interrupted"
+        self.last_interrupt_reason = reason
+        self.last_remaining_plan_steps = len(self._approved_plan_steps)
+        if self._workflow_runtime is not None:
+            self.last_workflow_has_failure = (
+                self._workflow_runtime.has_failure()
+                or self._workflow_runtime.is_aborted()
+            )
+        self.last_refused_actions = self._run_counts["refused"]
+        self.last_executed_actions = self._run_counts["executed"] + self._run_counts["unverified"]
+        if self.agent_runtime is not None:
+            self.agent_runtime.note_interrupt(reason)
+            self.agent_runtime.finish("interrupted", reason)
+        self._emit_progress(step_no, self.max_steps, "预算到顶，正在收尾", "model")
+        messages.append({
+            "role": "user",
+            "content": agent_loop_guard.wrap_up_request(
+                reason, self._run_counts, self.last_remaining_plan_steps
+            ),
+        })
+        text = ""
+        if self.cancel_token.is_cancelled():
+            self._finish_cancelled()
+            return
+        try:
+            message = call_api(
+                self.config, messages, model_override=model_override,
+                cancel_token=self.cancel_token, include_tools=False,
+            )
+            self._api_calls += 1
+            self._record_usage(message.get("usage"))
+            text = _content_text(message.get("content")) or ""
+        except RequestCancelled:
+            self._finish_cancelled()
+            return
+        except Exception:
+            text = ""  # 收尾失败不是任务失败：下面按执行统计生成文字
+        text = text.strip()
+        if not text:
+            text = agent_loop_guard.fallback_wrap_up_text(
+                reason, self._run_counts, self.last_remaining_plan_steps
+            )
+        self._emit_usage()
+        self.finished_ok.emit(f"⏹ 任务已中断：{reason}\n\n{text}")
 
 
 def _delegation_registry():

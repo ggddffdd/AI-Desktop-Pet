@@ -101,7 +101,7 @@ class SubmitTranscriptInterruptTests(unittest.TestCase):
         cls.app.setQuitOnLastWindowClosed(False)
 
     def _make_chat(self):
-        chat = ChatPanel({"ai": {"stream": False}, "agent": {"max_steps": 2}})
+        chat = ChatPanel({"ai": {"stream": False}, "agent": {"max_model_rounds": 2}})
         chat._busy = True
         chat.worker = _fake_worker()
         return chat
@@ -151,7 +151,7 @@ class SubmitTranscriptInterruptTests(unittest.TestCase):
             chat.deleteLater()
 
     def test_idle_transcript_still_sends_normally(self):
-        chat = ChatPanel({"ai": {"stream": False}, "agent": {"max_steps": 2}})
+        chat = ChatPanel({"ai": {"stream": False}, "agent": {"max_model_rounds": 2}})
         try:
             # 空闲时「停下」不触发取消（没有 worker），走 send 路径。
             # send 里 cfg.load() 等真实逻辑在测试环境可能失败，但至少
@@ -176,7 +176,7 @@ class TypedInputInterruptTests(unittest.TestCase):
         cls.app.setQuitOnLastWindowClosed(False)
 
     def _make_chat(self):
-        chat = ChatPanel({"ai": {"stream": False}, "agent": {"max_steps": 2}})
+        chat = ChatPanel({"ai": {"stream": False}, "agent": {"max_model_rounds": 2}})
         chat._busy = True
         chat.worker = _fake_worker()
         return chat

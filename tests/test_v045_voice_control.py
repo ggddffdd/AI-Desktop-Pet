@@ -267,7 +267,7 @@ class VoiceQueueHoldTests(unittest.TestCase):
         cls.app.setQuitOnLastWindowClosed(False)
 
     def _make_chat(self):
-        chat = ChatPanel({"ai": {"stream": False}, "agent": {"max_steps": 2}})
+        chat = ChatPanel({"ai": {"stream": False}, "agent": {"max_model_rounds": 2}})
         chat._busy = False
         return chat
 

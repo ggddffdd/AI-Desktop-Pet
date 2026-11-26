@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import (
+    agent_loop_guard,
     autostart,
     batch_presentation,
     config as cfg,
@@ -513,12 +514,16 @@ class SettingsPanel(QDialog):
 
         form.addRow(self._section("Agent"))
         self.steps_spin = QSpinBox()
-        self.steps_spin.setRange(1, 12)
-        form.addRow("最多执行步数", self.steps_spin)
+        # v0.47.0：这是「模型最多轮数」，上限 12 → 64；到顶会文字收尾并记「已中断」。
+        self.steps_spin.setRange(1, 64)
+        self.steps_spin.setToolTip("一次请求最多调用模型多少轮。用完会自动文字收尾并记「已中断」，不会报错丢结论")
+        form.addRow("模型最多轮数", self.steps_spin)
 
         self.actions_spin = QSpinBox()
-        self.actions_spin.setRange(1, 4)
-        form.addRow("每步最多动作", self.actions_spin)
+        # v0.47.0：动作总数单独计（以前是「每步最多动作」，与轮数相乘）。
+        self.actions_spin.setRange(1, 500)
+        self.actions_spin.setToolTip("一次请求最多执行多少个电脑操作（与模型轮数分开计）")
+        form.addRow("最多动作数", self.actions_spin)
 
         self.history_spin = QSpinBox()
         self.history_spin.setRange(4000, 200000)
@@ -881,8 +886,8 @@ class SettingsPanel(QDialog):
         )
         form.addRow("", self.allow_all_once_check)
         self.workflow_max_effects_spin = QSpinBox()
-        self.workflow_max_effects_spin.setRange(1, 6)
-        self.workflow_max_effects_spin.setToolTip("单条流水线最多执行的动作数")
+        self.workflow_max_effects_spin.setRange(1, 40)
+        self.workflow_max_effects_spin.setToolTip("单条流水线最多执行的动作数（上限 40；超过 32 步的计划本身不会被接受）")
         form.addRow("最多动作数：", self.workflow_max_effects_spin)
         self.workflow_max_seconds_spin = QSpinBox()
         self.workflow_max_seconds_spin.setRange(30, 1800)
@@ -1155,8 +1160,9 @@ class SettingsPanel(QDialog):
         self.session_budget_spin.setValue(float(ai.get("session_budget", 0) or 0))
 
         agent = self.config.get("agent", {})
-        self.steps_spin.setValue(int(agent.get("max_steps", 6) or 6))
-        self.actions_spin.setValue(int(agent.get("max_actions_per_step", 2) or 2))
+        budget = agent_loop_guard.RoundBudget.from_config(agent)
+        self.steps_spin.setValue(budget.max_rounds)
+        self.actions_spin.setValue(budget.max_actions)
         self.history_spin.setValue(int(agent.get("history_char_budget", 24000) or 24000))
 
         self.size_spin.setValue(int(getattr(self.pet, "pet_size", 136)))
@@ -1279,10 +1285,10 @@ class SettingsPanel(QDialog):
             max(1, min(168, int(delegate_cfg.get("roster_watch_hours", 24) or 24)))
         )
         self.workflow_max_effects_spin.setValue(
-            max(1, min(6, int(permissions.get("workflow_max_side_effects", 6) or 6)))
+            max(1, min(40, int(permissions.get("workflow_max_side_effects", 20) or 20)))
         )
         self.workflow_max_seconds_spin.setValue(
-            max(30, min(1800, int(permissions.get("workflow_max_seconds", 300) or 300)))
+            max(30, min(1800, int(permissions.get("workflow_max_seconds", 900) or 900)))
         )
         self.allow_session_trust_check.setChecked(
             bool(permissions.get("allow_session_trust", True))
@@ -1526,8 +1532,8 @@ class SettingsPanel(QDialog):
         )
         data.setdefault("agent", {}).update(
             {
-                "max_steps": int(self.steps_spin.value()),
-                "max_actions_per_step": int(self.actions_spin.value()),
+                "max_model_rounds": int(self.steps_spin.value()),
+                "max_actions": int(self.actions_spin.value()),
                 "history_char_budget": int(self.history_spin.value()),
             }
         )

@@ -30,7 +30,7 @@ def tool_call(name, arguments=None, call_id="call-1"):
 class TaskRuntimeWorkerTests(unittest.TestCase):
     def _worker(self, **agent):
         settings = {
-            "max_steps": 4,
+            "max_model_rounds": 4,
             "max_actions_per_step": 2,
             "readonly_retries": 2,
             "readonly_retry_delay": 0,
@@ -294,7 +294,7 @@ class ChatProgressUiTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.old_db = cfg.MEMORY_DB
         cfg.MEMORY_DB = os.path.join(self.tmp.name, "chat-memory.db")
-        self.chat = ChatPanel({"ai": {"stream": False}, "agent": {"max_steps": 3}})
+        self.chat = ChatPanel({"ai": {"stream": False}, "agent": {"max_model_rounds": 3}})
         self.task_id = self.chat.memory.start_task("检查进度")
         self.chat.current_task_id = self.task_id
 

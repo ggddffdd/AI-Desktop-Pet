@@ -812,7 +812,9 @@ class ChatPanel(QWidget):
         """Start one agent turn; callers have already created the task row."""
         agent = self.config.get("agent", {})
         self._reset_stream()
-        self.progress_bar.setRange(0, max(1, int(agent.get("max_steps", 6) or 6)))
+        self.progress_bar.setRange(
+            0, max(1, ai_client.agent_loop_guard.RoundBudget.from_config(agent).max_rounds)
+        )
         self.progress_bar.setValue(0)
         self.progress_bar.setFormat("任务运行中…")
         self.progress_bar.show()
@@ -1210,12 +1212,25 @@ class ChatPanel(QWidget):
         # v0.12.0：工作流有失败步骤（或被 abort 中止）时也不能算"完成"，
         # 否则模型漏报失败时任务被误标 completed，进度面板失真。
         wf_has_failure = bool(getattr(self.worker, "last_workflow_has_failure", False))
-        if remaining > 0:
+        # v0.47.0（自检 B15）：任务状态如实记录。
+        run_status = str(getattr(self.worker, "last_run_status", "completed") or "completed")
+        if run_status == "interrupted":
+            # 预算到顶：有文字收尾，但任务没做完，不能记「已完成」。
+            reason = str(getattr(self.worker, "last_interrupt_reason", "") or "预算到顶")
+            self._finish_task("interrupted", f"任务中断：{reason}")
+            self.append_status(f"⏹ 任务已中断（{reason}），记为「已中断」")
+        elif remaining > 0:
             self._finish_task("incomplete", f"已批准的计划还有 {remaining} 步未执行")
             self.append_status(f"⚠ 计划还有 {remaining} 步没有执行，任务记为「计划未走完」")
         elif wf_has_failure:
             self._finish_task("incomplete", "工作流有失败步骤")
             self.append_status("⚠ 工作流有失败步骤，任务记为「部分失败」")
+        elif (int(getattr(self.worker, "last_executed_actions", 0) or 0) == 0
+                and int(getattr(self.worker, "last_refused_actions", 0) or 0) > 0):
+            # 一项操作都没执行、且有操作被拒绝：以前只要模型有文字收尾就记「已完成」。
+            refused = int(getattr(self.worker, "last_refused_actions", 0) or 0)
+            self._finish_task("incomplete", f"用户拒绝了 {refused} 项操作，本次没有执行任何动作")
+            self.append_status(f"⚠ {refused} 项操作被拒绝，本次没有执行任何动作，任务记为「未完成」")
         else:
             self._finish_task("completed")
         self._set_busy(False)

@@ -133,28 +133,39 @@ class LimitRaiseTests(unittest.TestCase):
         self.assertEqual(workflow.MAX_STEPS, 32)
         self.assertEqual(workflow.DEFAULT_MAX_SIDE_EFFECTS, 16)
 
-    def test_worker_default_max_steps_is_12_cap_32(self):
+    def test_worker_default_rounds_is_24_cap_64(self):
+        # v0.47.0（自检 A5）：轮数默认 24、上限 64；旧默认 12 会把长任务卡死。
         worker = ai_client.ChatWorker(
             {"ai": {"stream": False}}, [{"role": "user", "content": "x"}]
         )
-        self.assertEqual(worker.max_steps, 12)
+        self.assertEqual(worker.max_steps, 24)
+        self.assertEqual(worker.budget.max_actions, 60)
 
-    def test_worker_config_max_steps_cap_32(self):
+    def test_worker_config_rounds_cap_64(self):
         worker = ai_client.ChatWorker(
-            {"ai": {"stream": False}, "agent": {"max_steps": 99}},
+            {"ai": {"stream": False}, "agent": {"max_model_rounds": 99}},
             [{"role": "user", "content": "x"}],
         )
-        self.assertEqual(worker.max_steps, 32, "配置 99 应被钳到上限 32")
+        self.assertEqual(worker.max_steps, 64, "配置 99 应被钳到上限 64")
 
-    def test_worker_config_max_steps_zero_falls_back_to_default(self):
+    def test_worker_config_rounds_zero_falls_back_to_default(self):
         worker = ai_client.ChatWorker(
-            {"ai": {"stream": False}, "agent": {"max_steps": 0}},
+            {"ai": {"stream": False}, "agent": {"max_model_rounds": 0}},
             [{"role": "user", "content": "x"}],
         )
         self.assertEqual(
-            worker.max_steps, 12,
-            "配置 0/无效值应回落到默认 12（or 6 历史行为：0 为假值回默认）",
+            worker.max_steps, 24,
+            "配置 0/无效值应回落到默认 24",
         )
+
+    def test_old_max_steps_key_no_longer_limits_rounds(self):
+        # 旧键 max_steps 留在用户配置里（等于旧默认 6）不能继续把任务卡在第 6 轮。
+        worker = ai_client.ChatWorker(
+            {"ai": {"stream": False}, "agent": {"max_steps": 6, "max_actions_per_step": 2}},
+            [{"role": "user", "content": "x"}],
+        )
+        self.assertEqual(worker.max_steps, 24)
+        self.assertEqual(worker.budget.max_actions, 60)
 
 
 class VisionModelConfigTests(unittest.TestCase):
@@ -209,7 +220,7 @@ class PlanNudgeTests(unittest.TestCase):
             {"role": "assistant", "content": "完成了"},
         ]
         worker = ai_client.ChatWorker(
-            {"ai": {"stream": False}, "agent": {"max_steps": 8, "max_actions_per_step": 2}},
+            {"ai": {"stream": False}, "agent": {"max_model_rounds": 8, "max_actions_per_step": 2}},
             [{"role": "user", "content": "测试"}],
         )
 
@@ -266,7 +277,7 @@ class PlanNudgeTests(unittest.TestCase):
             {"role": "assistant", "content": "全部完成"},
         ]
         worker = ai_client.ChatWorker(
-            {"ai": {"stream": False}, "agent": {"max_steps": 8, "max_actions_per_step": 2}},
+            {"ai": {"stream": False}, "agent": {"max_model_rounds": 8, "max_actions_per_step": 2}},
             [{"role": "user", "content": "测试"}],
         )
 
@@ -346,7 +357,7 @@ class WorkflowFailureJudgementTests(unittest.TestCase):
         ]
         worker = ai_client.ChatWorker(
             {"ai": {"stream": False},
-             "agent": {"max_steps": 8, "max_actions_per_step": 2}},
+             "agent": {"max_model_rounds": 8, "max_actions_per_step": 2}},
             [{"role": "user", "content": "测试"}],
         )
         worker.plan_requested.connect(

@@ -98,7 +98,7 @@ class HollowDetectorBidirectionalTests(unittest.TestCase):
 class HollowHardFallbackBehaviorTests(unittest.TestCase):
     def _worker(self, max_steps=8):
         return ai_client.ChatWorker(
-            {"ai": {"stream": False}, "agent": {"max_steps": max_steps}},
+            {"ai": {"stream": False}, "agent": {"max_model_rounds": max_steps}},
             [{"role": "user", "content": "对自己进行一次自检，只看不改"}],
         )
 
@@ -214,7 +214,7 @@ class HollowV038RegressionTests(unittest.TestCase):
             {"role": "assistant", "content": "我没有发起任何操作。"},
         ]
         worker = ai_client.ChatWorker(
-            {"ai": {"stream": False}, "agent": {"max_steps": 8}},
+            {"ai": {"stream": False}, "agent": {"max_model_rounds": 8}},
             [{"role": "user", "content": "用文件传输助手发下载文件夹第一张图"}],
         )
         ok, errors = [], []

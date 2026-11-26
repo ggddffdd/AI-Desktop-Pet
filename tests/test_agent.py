@@ -20,7 +20,7 @@ class AgentLoopTests(unittest.TestCase):
     def _worker(self, max_steps=4, memory_store=None, permissions=None):
         config = {
             "ai": {"stream": False},
-            "agent": {"max_steps": max_steps, "max_actions_per_step": 2},
+            "agent": {"max_model_rounds": max_steps, "max_actions_per_step": 2},
         }
         if permissions:
             config["permissions"] = permissions
@@ -379,7 +379,7 @@ class AgentLoopTests(unittest.TestCase):
                         "output": 2.0,
                     },
                 },
-                "agent": {"max_steps": 2, "max_actions_per_step": 2},
+                "agent": {"max_model_rounds": 2, "max_actions_per_step": 2},
             },
             [{"role": "user", "content": "状态"}],
         )
@@ -404,12 +404,20 @@ class AgentLoopTests(unittest.TestCase):
         }
         worker = self._worker(max_steps=2)
         errors = []
+        oks = []
         worker.finished_err.connect(errors.append)
+        worker.finished_ok.connect(oks.append)
         worker.run()
 
-        self.assertEqual(len(errors), 1)
-        self.assertIn("次数过多", errors[0])
-        self.assertEqual(mock_api.call_count, 2)
+        # v0.47.0（自检 A5）：轮数用尽不再报错丢结论，而是追加一轮只许文字的收尾。
+        self.assertEqual(errors, [])
+        self.assertEqual(len(oks), 1)
+        self.assertIn("任务已中断", oks[0])
+        self.assertIn("模型轮数达到上限", oks[0])
+        self.assertEqual(mock_api.call_count, 3)
+        self.assertFalse(mock_api.call_args.kwargs.get("include_tools", True),
+                         "收尾那一轮不能带工具定义")
+        self.assertEqual(worker.last_run_status, "interrupted")
 
     @patch("app.ai_client.call_api")
     def test_invalid_tool_json_is_reported_back(self, mock_api):

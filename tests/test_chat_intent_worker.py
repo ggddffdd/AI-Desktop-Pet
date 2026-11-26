@@ -20,7 +20,7 @@ class ChatIntentWorkerTests(unittest.TestCase):
     def _run(self, intent_value, answer="正常回答"):
         config = {
             "ai": {"stream": False},
-            "agent": {"max_steps": 2},
+            "agent": {"max_model_rounds": 2},
             "system": {"enable_intent_recognition": True},
         }
         messages = ai_client.build_messages(config, "帮我处理一下")
@@ -64,7 +64,7 @@ class ChatIntentWorkerTests(unittest.TestCase):
 
     def test_classifier_failure_degrades_to_normal_model_flow(self):
         config = {
-            "ai": {"stream": False}, "agent": {"max_steps": 2},
+            "ai": {"stream": False}, "agent": {"max_model_rounds": 2},
             "system": {"enable_intent_recognition": True},
         }
         worker = ai_client.ChatWorker(config, ai_client.build_messages(config, "你好"))

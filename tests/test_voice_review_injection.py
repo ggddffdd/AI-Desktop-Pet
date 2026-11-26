@@ -24,7 +24,7 @@ class VoiceReviewInjectionTests(unittest.TestCase):
         cfg.MEMORY_DB = os.path.join(self.tmp.name, "memory.db")
         self.chat = ChatPanel({
             "ai": {},
-            "agent": {"max_steps": 2},
+            "agent": {"max_model_rounds": 2},
             "system": {"enable_env_awareness": False},
         })
 

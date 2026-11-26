@@ -206,7 +206,7 @@ class ReadonlyListAgentsTests(unittest.TestCase):
             {"role": "assistant", "content": "建议 zed，尚未派单；请点名。"},
         ]
         worker = ai_client.ChatWorker(
-            {"ai": {"stream": False}, "agent": {"max_steps": 4}},
+            {"ai": {"stream": False}, "agent": {"max_model_rounds": 4}},
             [{"role": "user", "content": "这个活建议派给谁？"}],
         )
         actions = []

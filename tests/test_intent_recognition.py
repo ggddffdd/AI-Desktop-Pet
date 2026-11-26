@@ -85,7 +85,7 @@ class LocalStopRoutingTests(unittest.TestCase):
         cls.app.setQuitOnLastWindowClosed(False)
 
     def test_idle_voice_stop_is_local_and_emits_stop_signal(self):
-        chat = ChatPanel({"ai": {}, "agent": {"max_steps": 2}})
+        chat = ChatPanel({"ai": {}, "agent": {"max_model_rounds": 2}})
         received = []
         chat.stop_requested.connect(lambda: received.append("stop"))
         try:
@@ -98,7 +98,7 @@ class LocalStopRoutingTests(unittest.TestCase):
             chat.deleteLater()
 
     def test_idle_emergency_remains_emergency_signal(self):
-        chat = ChatPanel({"ai": {}, "agent": {"max_steps": 2}})
+        chat = ChatPanel({"ai": {}, "agent": {"max_model_rounds": 2}})
         received = []
         chat.emergency_interrupt.connect(lambda: received.append("emergency"))
         try:

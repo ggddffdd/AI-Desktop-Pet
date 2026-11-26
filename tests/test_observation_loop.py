@@ -206,7 +206,7 @@ class WorkerWiringTests(unittest.TestCase):
         obs = FakeObserver(verdict="unknown")  # 观察不确定 → 应让模型再核对
         worker = ai_client.ChatWorker(
             {"ai": {"stream": False},
-             "agent": {"max_steps": 8, "max_actions_per_step": 2},
+             "agent": {"max_model_rounds": 8, "max_actions_per_step": 2},
              "permissions": {"allow_ui_read_control": True}},
             [{"role": "user", "content": "测试"}], observer=obs,
         )
@@ -260,7 +260,7 @@ class WorkerWiringTests(unittest.TestCase):
             {"role": "assistant", "content": "完成"},
         ]
         worker = ai_client.ChatWorker(
-            {"ai": {"stream": False}, "agent": {"max_steps": 8}},
+            {"ai": {"stream": False}, "agent": {"max_model_rounds": 8}},
             [{"role": "user", "content": "测试"}],
         )
         worker.plan_requested.connect(

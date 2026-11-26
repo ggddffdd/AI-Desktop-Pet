@@ -238,15 +238,21 @@ class BudgetGateTests(unittest.TestCase):
         worker = ai_client.ChatWorker({"ai": {"stream": False}},
                                       [{"role": "user", "content": "x"}])
         worker.agent_runtime = _runtime(max_model_calls=1)
+        requested = []
         worker.action_requested.connect(
-            lambda rid, name, args: worker.resolve_action(rid, True, "已执行"))
+            lambda rid, name, args: requested.append(name) or worker.resolve_action(rid, True, "已执行"))
         errors, ok = [], []
         worker.finished_err.connect(errors.append)
         worker.finished_ok.connect(ok.append)
         worker.run()
-        self.assertTrue(errors, "计划外动作必须受预算闸约束（P2-6）")
-        self.assertIn("上限", errors[0])
-        self.assertEqual(ok, [])
+        # v0.47.0：预算闸照样拦下动作（一次都没派发），但不再整轮报错丢结论，
+        # 而是文字收尾 + 任务记「已中断」。
+        self.assertEqual(requested, [], "计划外动作必须受预算闸约束（P2-6）")
+        self.assertEqual(errors, [])
+        self.assertEqual(len(ok), 1)
+        self.assertIn("任务已中断", ok[0])
+        self.assertIn("上限", ok[0])
+        self.assertEqual(worker.last_run_status, "interrupted")
 
 
 if __name__ == "__main__":

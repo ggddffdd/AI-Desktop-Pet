@@ -288,7 +288,7 @@ class MaintenanceAcceptanceTests(unittest.TestCase):
             {"role": "assistant", "content": "已取消，不执行"},
         ]
         worker = ai_client.ChatWorker(
-            {"ai": {"stream": False}, "agent": {"max_steps": 3, "max_actions_per_step": 2},
+            {"ai": {"stream": False}, "agent": {"max_model_rounds": 3, "max_actions_per_step": 2},
              "permissions": {"allow_network_repair": True}},
             [{"role": "user", "content": "刷新 DNS"}],
         )
@@ -309,7 +309,7 @@ class MaintenanceAcceptanceTests(unittest.TestCase):
             {"role": "assistant", "content": "命令已执行，网络效果待确认"},
         ]
         worker = ai_client.ChatWorker(
-            {"ai": {"stream": False}, "agent": {"max_steps": 4, "max_actions_per_step": 2},
+            {"ai": {"stream": False}, "agent": {"max_model_rounds": 4, "max_actions_per_step": 2},
              "permissions": {"allow_network_repair": True}},
             [{"role": "user", "content": "刷新 DNS"}],
         )
@@ -370,7 +370,7 @@ class MaintenanceToolSurfaceTests(unittest.TestCase):
             {"role": "assistant", "content": "体检完成"},
         ]
         worker = ai_client.ChatWorker(
-            {"ai": {"stream": False}, "agent": {"max_steps": 3, "max_actions_per_step": 2}},
+            {"ai": {"stream": False}, "agent": {"max_model_rounds": 3, "max_actions_per_step": 2}},
             [{"role": "user", "content": "只体检不修复"}],
         )
         actions_requested = []
