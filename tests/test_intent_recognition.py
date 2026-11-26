@@ -111,5 +111,51 @@ class LocalStopRoutingTests(unittest.TestCase):
             chat.deleteLater()
 
 
+class NaturalClarificationTests(unittest.TestCase):
+    """v0.40.0：说话快只说一半时，像正常人一样针对性反问，且不误伤「说清就干」。"""
+
+    def test_only_question_without_slots_still_triggers_clarification(self):
+        # 说话快时模型常只写自然 question 漏填 missing_slots，不能因此放行瞎猜。
+        value = intent.normalize_intent({
+            "kind": "clarify", "confidence": 0.9,
+            "needs_clarification": True, "missing_slots": [],
+            "question": "给媳妇儿发什么内容？",
+        })
+        self.assertTrue(intent.needs_clarification(value))
+        self.assertEqual(intent.clarification_question(value), "给媳妇儿发什么内容？")
+
+    def test_missing_file_slot_asks_which_file_naturally(self):
+        value = intent.normalize_intent({
+            "kind": "delegate", "confidence": 0.9,
+            "needs_clarification": True, "missing_slots": ["file"], "question": "",
+        })
+        self.assertTrue(intent.needs_clarification(value))
+        question = intent.clarification_question(value)
+        self.assertIn("文件", question)
+        self.assertIn("哪个", question)
+
+    def test_missing_recipient_slot_asks_whom_naturally(self):
+        value = intent.normalize_intent({
+            "kind": "delegate", "confidence": 0.9,
+            "needs_clarification": True, "missing_slots": ["recipient"], "question": "",
+        })
+        self.assertIn("发给谁", intent.clarification_question(value))
+
+    def test_fully_specified_request_does_not_clarify(self):
+        # 前几轮刚修的「说清就别问」不能被本轮改动误伤。
+        value = intent.normalize_intent({
+            "kind": "control", "confidence": 0.95,
+            "needs_clarification": False, "missing_slots": [], "question": "",
+        })
+        self.assertFalse(intent.needs_clarification(value))
+
+    def test_no_mechanical_prefix_in_emit_and_no_vague_fallback(self):
+        import inspect
+        src = inspect.getsource(ai_client.ChatWorker.run)
+        self.assertNotIn('"我先确认一个关键点："', src)
+        self.assertNotIn("你想让我具体做什么？", intent.INTENT_SYSTEM_PROMPT)
+        self.assertNotIn("你想让我具体做什么？", inspect.getsource(intent.clarification_question))
+
+
 if __name__ == "__main__":
     unittest.main()

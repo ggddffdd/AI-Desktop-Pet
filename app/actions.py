@@ -79,7 +79,7 @@ def _resolve_open_app(key):
 ACTION_NAMES = {
     "open_website", "browser_navigate", "browser_click", "browser_fill",
     "bsk_session_start", "bsk_session_stop", "bsk_navigate", "bsk_click", "bsk_fill",
-    "clipboard_write", "start_menu_open", "window_control", "media_control",
+    "clipboard_write", "clipboard_write_files", "start_menu_open", "window_control", "media_control",
     "open_app", "focus_app", "adjust_volume", "open_settings", "open_file",
     "type_text", "create_text_file", "clean_temp_files",
     "end_process", "toggle_startup", "rebuild_index", "network_repair",
@@ -97,7 +97,7 @@ HIGH_RISK_ACTIONS = {
     "open_file", "type_text", "create_text_file", "clean_temp_files",
     "browser_navigate", "browser_click", "browser_fill",
     "bsk_navigate", "bsk_click", "bsk_fill",
-    "clipboard_write", "start_menu_open",
+    "clipboard_write", "clipboard_write_files", "start_menu_open",
     "end_process", "toggle_startup", "network_repair",
     "send_hotkey", "ui_click", "ui_select", "ui_fill", "mouse_click",
     "append_text_file", "overwrite_text_file", "make_dir", "copy_file",

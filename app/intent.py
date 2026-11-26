@@ -17,7 +17,12 @@ INTENT_SYSTEM_PROMPT = (
     "confidence 是 0 到 1 的置信度。needs_clarification 仅在确有关键缺口时为 true。"
     "用户已说清动作、对象和内容（例如「用微信给媳妇儿发信息，问他吃饭了没」）时必须判 false，"
     "不要因为顺带说明「软件已打开/已登录」就当成缺槽追问；那只是补充信息，不是没说清。"
-    "question 在需要澄清时只问一个最关键的问题，不要盘问、不要替用户作决定。"
+    "语音输入或说话快容易只说一半：用户没说清目的、没说要发哪个文件、没说发给谁、只丢来一个指代"
+    "（如「发给媳妇儿」却不给内容、「把这个发出去」却不说哪个文件），都属于关键缺口，"
+    "判 needs_clarification=true，missing_slots 填最关键的缺项（file/content/recipient/target/scope/deliverable）。"
+    "question 要写成一句自然的、针对该缺项的追问，像正常人接话那样——"
+    "例如「给媳妇儿发什么内容？」「要发哪张图？」「你想让我做什么？」；"
+    "绝不写「你想让我具体做什么」这类空泛套话，不要一次问多个，不要替用户作决定。"
     "只输出 JSON 对象，字段为 kind,target,constraints,confidence,missing_slots,"
     "needs_clarification,question。"
 )
@@ -100,7 +105,11 @@ def needs_clarification(value):
         threshold = DEFAULT_CONFIDENCE_THRESHOLD
     if confidence < threshold:
         return True
-    return bool(value.get("needs_clarification") and value.get("missing_slots"))
+    # 模型标了需澄清，只要给出缺项或自然语言追问之一就拦下来问清楚；
+    # 说话快时模型常只写 question 漏填 slots，不能因此放行让它瞎猜着干。
+    return bool(value.get("needs_clarification")) and bool(
+        value.get("missing_slots") or value.get("question")
+    )
 
 
 def clarification_question(value):
@@ -114,10 +123,14 @@ def clarification_question(value):
         "agent": "你想点名派给哪个 Agent？",
         "scope": "这次要处理哪个范围？",
         "deliverable": "你希望最后交付什么？",
+        "file": "你想发送或处理哪个文件？请给我文件名或路径。",
+        "content": "你想发什么内容？把要说的文字告诉我。",
+        "recipient": "你想发给谁？给我联系人或会话名。",
+        "purpose": "你想让我做什么？",
     }
     if slots:
-        return labels.get(slots[0], "请补充最关键的一项信息。")
-    return "你想让我具体做什么？"
+        return labels.get(slots[0], "能再说清楚一点吗？你这次想让我做什么？")
+    return "能再说清楚一点吗？你这次想让我做什么？"
 
 
 def intent_context(value):

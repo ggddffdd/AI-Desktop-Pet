@@ -145,6 +145,22 @@ _ACTION_TOOL_SPECS = [
         ["text"],
     ),
     _tool(
+        "clipboard_write_files",
+        "Put references to existing files (images/docs/etc) into the Windows clipboard as CF_HDROP, "
+        "so chat apps (WeChat/QQ/...) can paste them with Ctrl+V. Use this when the user wants to send "
+        "a file or image into a chat: UIA often cannot see Qt-drawn chat apps, so pasting from the "
+        "clipboard is the reliable route instead of guessing coordinates. Only whitelisted, existing "
+        "files are accepted; file contents are never read or uploaded. The user still presses send.",
+        {
+            "paths": {
+                "type": "array",
+                "items": {"type": "string", "minLength": 1, "maxLength": 4096},
+                "minItems": 1, "maxItems": 20,
+            }
+        },
+        ["paths"],
+    ),
+    _tool(
         "start_menu_open",
         "Launch one app returned by the list_start_menu_apps read-only discovery tool. "
         "Pass only the returned app_id; never invent a path. The user gets a separate "
@@ -408,10 +424,12 @@ _ACTION_TOOL_SPECS = [
     ),
     _tool(
         "mouse_click",
-        "Trial-tier ONLY: click at an absolute screen coordinate in a bound window. "
-        "Disabled by default; enable 'coordinate click' in Settings before use. "
+        "click at an absolute screen coordinate in a bound window. "
+        "Availability depends on the user's 'coordinate click' permission (often already on); "
+        "if a call is denied by permission, tell the user honestly instead of claiming it is off by default. "
         "Coordinates are fragile across resolutions/themes and can hit the wrong target; "
-        "prefer ui_click. Requires an exact window title and a separate confirmation.",
+        "prefer ui_click. When the UI tree is incomplete (e.g. Qt/Electron apps), coordinates must come "
+        "from a real observe_screen screenshot, never guessed. Requires an exact window title and a separate confirmation.",
         {
             "title": {"type": "string", "minLength": 1, "maxLength": 300},
             "x": {"type": "integer", "minimum": 0},
@@ -611,6 +629,7 @@ _ACTION_META = {
     "bsk_click": ("high", "web", False),
     "bsk_fill": ("high", "web", False),
     "clipboard_write": ("high", "clipboard", False),
+    "clipboard_write_files": ("high", "clipboard", False),
     "start_menu_open": ("high", "app", False),
     "window_control": ("normal", "window", False),
     "media_control": ("normal", "media", False),
@@ -673,7 +692,9 @@ def _url_aware_label(name, label, value):
     if not url or site_registry.is_known_url(url):
         return label
     return f"{label}\n⚠ 该网址不在已核实站点表内（由模型提供，请核对）：{str(url)[:200]}"
-_SYSTEM_ACTIONS = frozenset({"clipboard_write", "start_menu_open", "window_control", "media_control"})
+_SYSTEM_ACTIONS = frozenset({
+    "clipboard_write", "clipboard_write_files", "start_menu_open", "window_control", "media_control",
+})
 _MAINTENANCE_ACTIONS = frozenset({
     "end_process", "toggle_startup", "rebuild_index", "network_repair",
 })
@@ -810,7 +831,7 @@ class PermissionPolicy:
             raise PermissionDenied("当前权限不允许操作浏览器")
         if name in _BROWSER_SKILL_ACTIONS and not self.allow_browser_skill:
             raise PermissionDenied("当前权限不允许使用已登录浏览器（BrowserSkill）")
-        if name == "clipboard_write" and not self.allow_clipboard:
+        if name in ("clipboard_write", "clipboard_write_files") and not self.allow_clipboard:
             raise PermissionDenied("当前权限不允许写入剪贴板")
         if name == "start_menu_open" and not self.allow_start_menu_apps:
             raise PermissionDenied("当前权限不允许启动开始菜单应用")
@@ -888,7 +909,7 @@ class PermissionPolicy:
                 raise PermissionDenied("当前权限不允许使用已登录浏览器（BrowserSkill）")
             if name == "bsk_navigate" and isinstance(value, dict):
                 self._check_web_url(value.get("url"))
-        elif name == "clipboard_write" and not self.allow_clipboard:
+        elif name in ("clipboard_write", "clipboard_write_files") and not self.allow_clipboard:
             raise PermissionDenied("当前权限不允许写入剪贴板")
         elif name == "start_menu_open" and not self.allow_start_menu_apps:
             raise PermissionDenied("当前权限不允许启动开始菜单应用")
@@ -1087,6 +1108,8 @@ class CapabilityRegistry:
                 return "input:notepad"
             if name == "clipboard_write":
                 return "clipboard:text"
+            if name == "clipboard_write_files":
+                return "clipboard:files"
             if name == "start_menu_open":
                 return "app:start-menu"
             if name == "window_control":

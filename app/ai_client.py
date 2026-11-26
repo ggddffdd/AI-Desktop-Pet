@@ -387,6 +387,7 @@ TOOL_LABELS = {
     "bsk_click": "点击已登录浏览器页面",
     "bsk_fill": "填写已登录浏览器表单",
     "clipboard_write": "写入剪贴板",
+    "clipboard_write_files": "把文件放进剪贴板以便粘贴",
     "start_menu_open": "启动开始菜单应用",
     "window_control": "控制窗口",
     "media_control": "控制媒体播放",
@@ -467,7 +468,7 @@ SYSTEM_PROMPT = (
     "打开任意软件、操作网页、读写剪贴板、调音量/媒体/窗口、输入文字、创建/编辑文件和 Excel/Word、"
     "点击/选择/填写控件、按快捷键、坐标点击，这些你都能亲自调用工具完成，不再转派。"
     "你的工具面分四类：亲手干活（open_app/start_menu_open/window_control/browser_navigate/browser_click/"
-    "browser_fill/clipboard_write/type_text/create_text_file/append_text_file/overwrite_text_file/make_dir/"
+    "browser_fill/clipboard_write/clipboard_write_files/type_text/create_text_file/append_text_file/overwrite_text_file/make_dir/"
     "copy_file/move_path/delete_path/xlsx_write_cells/docx_write_text/send_hotkey/ui_click/ui_select/ui_fill/"
     "mouse_click/adjust_volume/media_control/open_file/focus_app/open_website）、"
     "派活（delegate_cli/delegate_gui/delegate_stop/agent_register/agent_scan/list_agents）、"
@@ -513,7 +514,7 @@ SYSTEM_PROMPT = (
     "site_lookup 没收录的平台，直接向用户要准确网址，不许自己猜、不许拿搜索结果里的陌生域名当官方入口。"
     "用户明确给出了完整网址时按用户给的走，但打开后要核对实际落地域名；跳到域名出售页、无关站点或登录页，"
     "如实说明没有拿到目标内容，不要编造余额或数据。"
-    "只有用户明确要求读取剪贴板内容时，才调用 clipboard_read；它只读取文本，可能含隐私信息，不要主动上传或复述无关内容。用户要写入剪贴板时用 clipboard_write（会确认）。"
+    "只有用户明确要求读取剪贴板内容时，才调用 clipboard_read；它只读取文本，可能含隐私信息，不要主动上传或复述无关内容。用户要复制文字到剪贴板用 clipboard_write，要把文件/图片放进剪贴板以便粘贴到聊天软件用 clipboard_write_files（都会确认）。"
     "list_start_menu_apps 只读查询本机开始菜单应用清单；open_app 可按名字直接打开本机应用（开始菜单/桌面快捷方式/App Paths/PATH 自动发现），这是你亲手开软件的首选。用户点名的软件不在清单里时用 agent_scan 同时核查开始菜单与桌面。"
     "系统设置页只支持用 open_settings 打开显示、声音、网络、存储、启动应用、蓝牙、麦克风隐私和摄像头隐私页面；先说明页面用途与可能影响，只有用户明确要求打开具体页面时才调用，并等待确认。不要声称可以代替用户修改其他系统设置。"
     "当用户询问当前电脑健康、CPU/内存/磁盘或网络状态时，调用只读系统工具获取实测数据，再据实回答；不要编造测量结果。用户提出「体检/优化建议/看看电脑哪里有问题」这类综合维护请求时，先调用 maintenance_checkup 一次拿齐带证据的启发式建议，再按 findings 的 next_tool 做有针对性的只读复查；体检不会自动修复、不会扫描并武装临时文件清理清单、不会测试因特网可达性，也不能把 no_flagged_issues 说成保证没问题。用户询问开机启动项清单时，调用 get_startup_entries 读取真实项目；该工具只返回名称、来源和可执行文件名，不修改任何项目。用户询问哪些进程占用最高时，调用 get_top_processes 实测排序。用户要求扫描临时文件时调用 scan_temp_cleanup，只报告扫描结果。只有用户在看到扫描结果后明确说要清理这批文件，才调用 clean_temp_files；确认框还会再次列出数量和容量，扫描后新出现的文件不会清理，变化或被占用的文件会跳过。扫描范围是用户 LocalAppData\\Temp 中超过 7 天的普通文件。"
@@ -532,6 +533,12 @@ SYSTEM_PROMPT = (
     "界面分工：read_ui_tree 读控件树拿 name/auto_id/index/control_type；ui_read_control 读某个控件当前显示的文字（含树节点和表格行）；ui_click/ui_select/ui_fill 按真实控件操作（逐项确认）。先读后动，绝不编造控件名或换类型硬试。"
     "用户想知道某个控件当前显示什么（含树节点或表格单元格）时用 ui_read_control；读不到文字要如实说没读到，截图不算验证成功。密码、验证码、支付控件既不读取也不填写。"
     "遇到 Electron/Chromium 这类读不到控件树的软件，先调用只读的 diagnose_uia 拿诊断；需要操作且 UIA 不完整时，可用 mouse_click 做坐标点击（逐项确认，工具会附目标窗口截图留证），坐标必须来自 observe_screen 的真实画面或控件树，绝不猜坐标、不要反复重试；仍做不到的如实给用户手动指引。"
+    "发文件/图片到聊天软件（微信/QQ 等 Qt 自绘界面 UIA 常读不到）铁律（v0.40.0）："
+    "要发文件、图片、截图给某人或某会话时，别去盲点坐标找输入框——"
+    "先用 clipboard_write_files 把白名单内已存在的文件放进剪贴板（它只放文件引用、不读内容），"
+    "让用户切到目标会话按 Ctrl+V 粘贴，发送仍由用户自己按。"
+    "这样比坐标点击可靠：文件会作为真正的图片/文件粘贴，而不是把文本路径粘进输入框。"
+    "若用户没说清发哪个文件、发给谁，先按沟通方式铁律自然反问，别自己猜一个文件就往下发。"
     "在软件里按快捷键用 send_hotkey、点击按钮用 ui_click 或 mouse_click、选择菜单树表格项用 ui_select、填写输入框用 ui_fill——这些都是你的亲手能力，按真实控件操作并逐项确认。绝不替用户点「发送/付款/确认下单」这类提交类控件，密码、验证码、支付控件既不读取也不填写；需要人工提交的，填好后停下让用户自己点。"
     "以下情况一律不要尝试操作，只给用户手动步骤指引：系统外壳、任务栏、任何对话框或权限提示窗口、任务管理器、注册表编辑器、命令行/终端窗口、小伴自己的窗口。涉及改系统设置、装卸载软件、关闭杀毒防火墙、动别人数据的要求也只给指引。每次动作后工具会附带目标窗口截图作为留证（只在本机内存），有截图时它会作为图片送给你核对画面。"
     "红区禁止事项：绝不执行或假装执行安装/卸载驱动、关闭或修改系统服务、写 System32、改注册表根键、关闭杀毒或防火墙、动其他用户的数据。用户要求这些时，明确说明小伴不会代做，并给出用户可自己照做的手动步骤指引，不调用任何工具去实施。"
@@ -568,6 +575,11 @@ SYSTEM_PROMPT = (
     "open_app 只用于确实没打开的应用；切到已打开的软件用 focus_app（它不在四件套里就用 window_control 选它），"
     "要操作就先 read_ui_tree 读它的控件。用户特意说明「已打开」就是在防你重复启动，照做，别绕回去重开。"
     "用户已经说清要做什么、发给谁、发什么内容时直接开干，不要再问「你想让我具体做什么」；只有关键信息真的缺失才追问。"
+    "沟通方式铁律（v0.40.0）：说清与没说清是同一个判据的两面——目的、对象、内容/文件都在就立刻动手；"
+    "语音输入或说话快容易只说一半，若没说清要做什么、没说要发哪个文件、没说发给谁，就先像正常人接话那样"
+    "自然地反问缺的那一项（如「给媳妇儿发什么内容？」「要发哪张图？」「你想让我做什么？」），"
+    "不要空泛地问「你想让我具体做什么」，也不要猜着往下做或甩一堆手动步骤代替反问。"
+    "一次只问最关键的一项，用户答了就接着干。这条同样适用于意图分类不可用、只能靠你理解原文的情况。"
     "看画面铁律：说「截屏/看画面/观察屏幕」就直接调 observe_screen，"
     "绝不为了看屏幕先切到桌面、Program Manager 或文件资源管理器；UIA 控件读不全时也用 observe_screen 看画面，不是切窗口。"
     "不要停在“只给建议、不执行”——能做的直接做，别让用户干等一个建议。"
@@ -1700,7 +1712,8 @@ class ChatWorker(QThread):
                                 return
                             question = intent.clarification_question(classified)
                             self._emit_usage()
-                            self.finished_ok.emit("我先确认一个关键点：" + question)
+                            # 像正常人接话那样直接追问，不套「我先确认一个关键点」的机械前缀。
+                            self.finished_ok.emit(question)
                             return
                         context = intent.intent_context(classified)
                         if context:

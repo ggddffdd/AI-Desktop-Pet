@@ -2,7 +2,9 @@
 
 The functions here are deliberately narrow:
 
-* clipboard reads/writes text only, never files, images or HTML;
+* clipboard reads text only (never files/images/HTML); writes either exact text
+  (clipboard_write) or白名单内已存在文件的路径引用 as CF_HDROP (clipboard_write_files),
+  so chat apps can paste files/images without reading any file content;
 * Start-menu discovery resolves existing .lnk files under the two Start-menu
   roots plus registered packaged apps (UWP/MSIX) from Shell's AppsFolder;
   it never accepts an arbitrary path or AUMID from the model;
@@ -350,6 +352,68 @@ def write_clipboard(text):
     return "已把确认的文字写入剪贴板。"
 
 
+def _validate_clipboard_files(paths):
+    """校验要放进剪贴板的文件：白名单内、确实存在、是普通文件、数量受限。
+
+    只接受路径引用（CF_HDROP），绝不读取/上传文件内容。纯校验函数便于单测。
+    """
+    from . import file_ops
+
+    if not isinstance(paths, (list, tuple)) or not paths:
+        raise ValueError("请给出至少一个文件路径")
+    if len(paths) > 20:
+        raise ValueError("一次最多放 20 个文件到剪贴板")
+    clean = []
+    seen = set()
+    for raw in paths:
+        if not isinstance(raw, str) or not raw.strip() or len(raw) > 4096:
+            raise ValueError("文件路径无效")
+        path = file_ops.check_in_whitelist(raw)  # 越界即抛，白名单四根
+        if not os.path.isfile(path):
+            raise ValueError(f"不是已存在的文件：{os.path.basename(path)}")
+        if os.path.islink(path):
+            raise ValueError("拒绝操作链接文件")
+        key = os.path.normcase(os.path.normpath(path))
+        if key in seen:
+            continue
+        seen.add(key)
+        clean.append(os.path.abspath(path))
+    return clean
+
+
+def write_clipboard_files(paths):
+    """把文件以 CF_HDROP 放进剪贴板，聊天软件里 Ctrl+V 即可粘贴为文件/图片。
+
+    这是「发图片/文件到微信等聊天软件」的正确姿势：UIA 读不到 Qt 自绘界面时
+    不必盲点坐标，把文件放进剪贴板再由用户在会话里粘贴即可。只放路径引用，
+    不读取文件内容；路径必须落在白名单四根内且确实存在。
+    """
+    clean = _validate_clipboard_files(paths)
+    try:
+        import struct
+
+        import win32clipboard
+        import win32con
+    except Exception as exc:
+        raise SystemActionError(f"剪贴板接口不可用：{exc}") from exc
+
+    # DROPFILES 结构：pFiles 偏移(4) + pt(8) + fNC(4) + fWide(4) = 20 字节，
+    # 后接 UTF-16LE 的以 \0 分隔、双 \0 结尾的文件路径列表。
+    try:
+        payload = "\0".join(clean) + "\0"
+        data = struct.pack("<Iiiii", 20, 0, 0, 0, 1) + payload.encode("utf-16-le")
+        win32clipboard.OpenClipboard()
+        try:
+            win32clipboard.EmptyClipboard()
+            win32clipboard.SetClipboardData(win32con.CF_HDROP, data)
+        finally:
+            win32clipboard.CloseClipboard()
+    except Exception as exc:
+        raise SystemActionError(f"写入文件到剪贴板失败（可能被其他程序占用）：{exc}") from exc
+    names = "、".join(os.path.basename(p) for p in clean)
+    return f"已把 {len(clean)} 个文件放进剪贴板（{names}）。到聊天软件会话里按 Ctrl+V 粘贴即可，发送仍请你自己做。"
+
+
 def _window_info(target):
     import win32gui
 
@@ -443,6 +507,14 @@ def validate(name, arguments):
     if name == "clipboard_write":
         text = _validate_clipboard_text(arguments.get("text"))
         return "写入剪贴板（会覆盖当前剪贴板文本）", {"text": text}
+    if name == "clipboard_write_files":
+        clean = _validate_clipboard_files(arguments.get("paths"))
+        names = "、".join(os.path.basename(p) for p in clean)
+        return (
+            f"把 {len(clean)} 个文件放进剪贴板（{names}）：\n"
+            "只放文件引用，不读取内容；到聊天软件会话按 Ctrl+V 粘贴，发送请自己做。",
+            {"paths": clean},
+        )
     if name == "start_menu_open":
         app_id = arguments.get("app_id")
         app = _resolve_start_menu_app(app_id)
@@ -490,6 +562,10 @@ def revalidate(name, value):
         if not isinstance(value, dict):
             raise ValueError("剪贴板参数无效")
         return validate(name, {"text": value.get("text")})
+    if name == "clipboard_write_files":
+        if not isinstance(value, dict):
+            raise ValueError("剪贴板文件参数无效")
+        return validate(name, {"paths": value.get("paths")})
     if name == "start_menu_open":
         if not isinstance(value, dict):
             raise ValueError("开始菜单应用参数无效")
@@ -543,6 +619,10 @@ def execute(name, value):
         if not isinstance(value, dict):
             raise ValueError("剪贴板参数无效")
         return write_clipboard(value.get("text"))
+    if name == "clipboard_write_files":
+        if not isinstance(value, dict):
+            raise ValueError("剪贴板文件参数无效")
+        return write_clipboard_files(value.get("paths"))
     if name == "start_menu_open":
         if not isinstance(value, dict):
             raise ValueError("开始菜单应用参数无效")
@@ -594,6 +674,29 @@ def verify(name, value):
         if actual != expected:
             return False, "验证未通过：剪贴板读回内容与确认文字不一致。"
         return True, "验证：剪贴板文字与确认内容一致。"
+    if name == "clipboard_write_files":
+        expected = value.get("paths") if isinstance(value, dict) else None
+        try:
+            import win32clipboard
+            import win32con
+
+            win32clipboard.OpenClipboard()
+            try:
+                if not win32clipboard.IsClipboardFormatAvailable(win32con.CF_HDROP):
+                    return False, "验证未通过：剪贴板里没有文件列表。"
+                # pywin32 的 GetClipboardData(CF_HDROP) 直接返回文件路径元组，
+                # 内部已解析 DROPFILES；不再需要 GlobalLock。
+                raw = win32clipboard.GetClipboardData(win32con.CF_HDROP)
+                actual = list(raw) if isinstance(raw, (list, tuple)) else []
+            finally:
+                win32clipboard.CloseClipboard()
+        except Exception as exc:
+            return False, f"验证未完成：无法读回剪贴板文件列表（{exc}）。"
+        exp = {os.path.normcase(os.path.abspath(p)) for p in (expected or [])}
+        got = {os.path.normcase(os.path.abspath(str(p))) for p in actual}
+        if exp != got:
+            return False, "验证未通过：剪贴板文件列表与确认内容不一致。"
+        return True, "验证：剪贴板文件列表与确认内容一致。"
     if name == "window_control":
         if not isinstance(value, dict):
             return False, "验证未通过：窗口参数缺失。"

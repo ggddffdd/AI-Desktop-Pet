@@ -41,6 +41,8 @@ ALWAYS_ON = frozenset({
     "read_ui_tree", "diagnose_uia", "ui_read_control",
     # v0.34.0 BrowserSkill：新增 5 个写动作（只读 bsk_read 在 READONLY）。
     "bsk_session_start", "bsk_session_stop", "bsk_navigate", "bsk_click", "bsk_fill",
+    # v0.40.0：文件进剪贴板（发图片到聊天软件）。
+    "clipboard_write_files",
 })
 # 19 个只读感知/记忆/计划/名册工具。
 READONLY = frozenset({
@@ -65,7 +67,7 @@ class BrainSubsetTests(unittest.TestCase):
 
     def test_brain_action_names_is_full_registry(self):
         self.assertEqual(capabilities.brain_action_names(), capabilities.action_names())
-        self.assertEqual(len(capabilities.brain_action_names()), 45)
+        self.assertEqual(len(capabilities.brain_action_names()), 46)
 
     def test_brain_action_names_equals_registry_minus_empty(self):
         self.assertEqual(
@@ -74,8 +76,8 @@ class BrainSubsetTests(unittest.TestCase):
         )
 
     def test_unlocked_plus_always_on_partition_registry(self):
-        # 27 解封 + 18 常驻（含 v0.34.0 的 5 个 bsk 写动作）= 注册表 45，无交集、无遗漏。
-        self.assertEqual(len(capabilities.action_names()), 45)
+        # 27 解封 + 19 常驻（含 v0.40.0 的 clipboard_write_files）= 注册表 46，无交集、无遗漏。
+        self.assertEqual(len(capabilities.action_names()), 46)
         self.assertFalse(UNLOCKED & ALWAYS_ON)
         self.assertEqual(UNLOCKED | ALWAYS_ON, capabilities.action_names())
 
@@ -120,10 +122,10 @@ class BrainToolSurfaceTests(unittest.TestCase):
         self.assertTrue(ALWAYS_ON.issubset(names))
         self.assertTrue(READONLY.issubset(names))
 
-    def test_tools_count_is_66(self):
-        # 45 动作 + 21 只读 = 66（v0.35.0 加入 site_lookup 站点入口查询）。
-        self.assertEqual(len(ai_client.TOOLS), 66)
-        self.assertEqual(len(_tool_names(ai_client.TOOLS)), 66)
+    def test_tools_count_is_67(self):
+        # 46 动作 + 21 只读 = 67（v0.40.0 加入 clipboard_write_files 文件进剪贴板）。
+        self.assertEqual(len(ai_client.TOOLS), 67)
+        self.assertEqual(len(_tool_names(ai_client.TOOLS)), 67)
 
     def test_propose_plan_enum_is_full_actions(self):
         spec = next(

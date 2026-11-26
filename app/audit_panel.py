@@ -30,6 +30,7 @@ ACTION_LABELS = {
     "browser_click": "点击网页",
     "browser_fill": "填写网页",
     "clipboard_write": "写入剪贴板",
+    "clipboard_write_files": "把文件放进剪贴板",
     "start_menu_open": "启动开始菜单应用",
     "window_control": "控制窗口",
     "media_control": "控制媒体",
