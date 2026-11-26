@@ -66,6 +66,8 @@ hiddenimports = [
     "app.ui_actions",
     "app.workflow",
     "app.trust",
+    # v0.41.0 语音关键信息复核扫描器（chat_panel 静态 import，显式列出防漏收）
+    "app.critical_utterance",
     # v0.9.0 文件操作 + 办公文档引擎
     "app.file_ops",
     "app.office_ops",

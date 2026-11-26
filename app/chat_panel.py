@@ -208,6 +208,8 @@ class ChatPanel(QWidget):
         self.pending_ocr = None
         self.pending_ocr_source = ""
         self.voice_queue = []
+        # v0.41.0：语音关键信息复核提示，一次性消费，打字路径不置位。
+        self._pending_voice_hint = ""
         self.worker = None
         self.env_worker = None
         self.env_snapshot = ""          # 后台 EnvWorker 最新采到的系统快照，发消息时直接复用
@@ -646,11 +648,20 @@ class ChatPanel(QWidget):
             return
         self.send()
 
+    def _set_voice_review_hint(self, text):
+        """v0.41.0：语音转写命中关键信息时置一次性复核提示；打字路径不调用。"""
+        try:
+            from . import critical_utterance
+            self._pending_voice_hint = critical_utterance.build_review_hint(text)
+        except Exception:
+            self._pending_voice_hint = ""  # 扫描失败不影响正常发送
+
     def submit_transcript(self, text):
         """Send a voice transcript without opening the text chat window.
 
         停止与紧急刹车在本地即时分流；普通插话不取消后台任务，作为新请求排队。
         """
+        self._set_voice_review_hint(text)
         intent_kind = classify_voice_interrupt(text)
         if intent_kind == "emergency":
             self.voice_queue.clear()
@@ -668,6 +679,8 @@ class ChatPanel(QWidget):
             return
         if self._busy:
             self.voice_queue.append(text)
+            # 提示交给 _send_next_voice 补发时按排队文本重算，此处不留悬空提示。
+            self._pending_voice_hint = ""
             self.append_status(f"🎙 任务运行中，已排队为新请求：{text[:60]}")
             return
         self.input.setText(text)
@@ -675,7 +688,10 @@ class ChatPanel(QWidget):
 
     def _send_next_voice(self):
         if self.voice_queue and not self._busy:
-            self.input.setText(self.voice_queue.pop(0))
+            queued = self.voice_queue.pop(0)
+            # 排队期间可能有新的语音/打字覆盖提示，补发时按排队文本重算。
+            self._set_voice_review_hint(queued)
+            self.input.setText(queued)
             self.send()
 
     def add_files(self, paths):
@@ -867,6 +883,9 @@ class ChatPanel(QWidget):
         return True
 
     def send(self):
+        # v0.41.0：进入即取走语音复核提示并清空，任何提前返回分支都不留悬空提示。
+        voice_hint = self._pending_voice_hint
+        self._pending_voice_hint = ""
         # 每次发送前重新读配置，避免"运行中填了 Key / 改了开关却不生效"要重启的问题
         self.config = cfg.load()
         self._refresh_env_setting()
@@ -969,6 +988,9 @@ class ChatPanel(QWidget):
             self.config, user_content, history_for_prompt, env_text,
             image_url=image_url,
         )
+        # v0.41.0：语音关键信息复核提示注入 system 区；打字路径 voice_hint 为空。
+        if voice_hint:
+            messages.insert(1, {"role": "system", "content": voice_hint})
 
         if self.current_task_id:
             self._finish_task("cancelled")
