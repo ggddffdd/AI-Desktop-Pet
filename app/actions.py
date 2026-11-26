@@ -398,6 +398,64 @@ def _focus_window(hwnd):
     win32gui.SetForegroundWindow(hwnd)
 
 
+def find_running_app_window(title, launcher):
+    """v0.36.0 防重复打开：目标已有可见窗口就返回 (hwnd, 窗口标题)，否则 None。
+
+    open_app 执行前的护栏。用户说「已打开/已登录」时聚焦已有窗口而不是再启一份。
+    判据优先级：进程名（内置表 + 品牌别名 + 启动文件名）→ 窗口标题精确相等。
+    只认可见顶层窗口，排除对话框和小伴自己；任何异常都按「没找到」处理，
+    宁可多启动一次也不误聚焦到别的窗口。
+    """
+    try:
+        import psutil
+        import win32gui
+        import win32process
+    except ImportError:  # pragma: no cover - 非 Windows 测试环境
+        return None
+
+    wanted = set()
+    name = str(title or "")
+    low = name.lower()
+    for key, names in APP_PROCESS_NAMES.items():
+        if name == APPS.get(key, ("", ""))[0]:
+            wanted.update(names)
+    if "微信" in name or "weixin" in low or "wechat" in low:
+        wanted.update({"weixin.exe", "wechat.exe"})
+    base = os.path.splitext(os.path.basename(str(launcher or "")))[0]
+    if base:
+        wanted.add(base.lower() + ".exe")
+    if not wanted and not name:
+        return None
+
+    self_pid = os.getpid()
+    found = []
+
+    def collect(hwnd, _):
+        try:
+            if not win32gui.IsWindowVisible(hwnd):
+                return True
+            if win32gui.GetClassName(hwnd) == "#32770":
+                return True
+            window_title = win32gui.GetWindowText(hwnd).strip()
+            if not window_title:
+                return True
+            _tid, pid = win32process.GetWindowThreadProcessId(hwnd)
+            if pid == self_pid:
+                return True
+            process_name = psutil.Process(pid).name().lower()
+        except Exception:
+            return True
+        if process_name in wanted or (name and window_title == name):
+            found.append((hwnd, window_title))
+        return True
+
+    try:
+        win32gui.EnumWindows(collect, None)
+    except Exception:
+        return None
+    return found[0] if found else None
+
+
 def _send_unicode_text(text):
     """Type Unicode text into the foreground window without using the clipboard."""
     class KEYBDINPUT(ctypes.Structure):
@@ -670,6 +728,16 @@ def execute(name, value):
         return "已请求默认浏览器打开网页。"
     if name == "open_app":
         title, launcher = _resolve_open_app(value)
+        # v0.36.0：用户说「已打开/已登录」时不重复启动第二份，直接切到已有窗口。
+        # 检测本身失败按「没找到」处理，绝不因护栏卡住用户正常打开应用。
+        try:
+            existing = find_running_app_window(title, launcher)
+        except Exception:
+            existing = None
+        if existing is not None:
+            hwnd, _window_title = existing
+            _focus_window(hwnd)
+            return f"{title}已在运行，已切换到它的窗口（没有重复启动）。"
         if str(launcher).lower().endswith(".lnk"):
             # 快捷方式等价于双击启动（ShellExecute），Shell 不参与。
             os.startfile(launcher)

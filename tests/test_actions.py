@@ -54,7 +54,9 @@ class ActionValidationTests(unittest.TestCase):
             "微信", r"C:\Program Files\Tencent\WeChat\WeChat.exe",
         )
         try:
-            with patch("app.actions.subprocess.Popen") as popen:
+            # v0.36.0：护栏会检测已运行窗口，这里显式设为「没找到」以锁住启动分支。
+            with patch("app.actions.find_running_app_window", return_value=None), \
+                 patch("app.actions.subprocess.Popen") as popen:
                 self.assertEqual(actions.execute("open_app", "微信"), "已启动微信。")
             popen.assert_called_once_with(
                 [r"C:\Program Files\Tencent\WeChat\WeChat.exe"], close_fds=True
@@ -65,7 +67,8 @@ class ActionValidationTests(unittest.TestCase):
     def test_open_app_execute_discovered_lnk_uses_startfile(self):
         actions._DISCOVERED_APPS["某软件"] = ("某软件", r"C:\Users\x\Desktop\某软件.lnk")
         try:
-            with patch("app.actions.os.startfile") as startfile:
+            with patch("app.actions.find_running_app_window", return_value=None), \
+                 patch("app.actions.os.startfile") as startfile:
                 self.assertEqual(actions.execute("open_app", "某软件"), "已启动某软件。")
             startfile.assert_called_once_with(r"C:\Users\x\Desktop\某软件.lnk")
         finally:

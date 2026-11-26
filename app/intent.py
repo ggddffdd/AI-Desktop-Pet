@@ -15,6 +15,8 @@ INTENT_SYSTEM_PROMPT = (
     "target 填明确对象；没有就填空字符串。constraints 填范围、边界、期限、交付格式等关键约束。"
     "missing_slots 只填会改变执行结果的关键缺口，例如 target、deliverable、scope。"
     "confidence 是 0 到 1 的置信度。needs_clarification 仅在确有关键缺口时为 true。"
+    "用户已说清动作、对象和内容（例如「用微信给媳妇儿发信息，问他吃饭了没」）时必须判 false，"
+    "不要因为顺带说明「软件已打开/已登录」就当成缺槽追问；那只是补充信息，不是没说清。"
     "question 在需要澄清时只问一个最关键的问题，不要盘问、不要替用户作决定。"
     "只输出 JSON 对象，字段为 kind,target,constraints,confidence,missing_slots,"
     "needs_clarification,question。"
