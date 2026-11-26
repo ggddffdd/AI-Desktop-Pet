@@ -836,7 +836,9 @@ class SettingsPanel(QDialog):
         form.addRow("", self.allow_end_process_check)
         self.allow_toggle_startup_check = QCheckBox("允许禁用开机自启（仍需确认，可撤销恢复）")
         form.addRow("", self.allow_toggle_startup_check)
-        self.allow_network_repair_check = QCheckBox("允许修复网络：刷新 DNS / 重获 IP（仍需确认）")
+        self.allow_network_repair_check = QCheckBox(
+            "允许修复网络：刷新 DNS / 重获 IP（仍需确认；执行时 Windows 会弹管理员授权窗口）"
+        )
         form.addRow("", self.allow_network_repair_check)
         self.allow_rebuild_index_check = QCheckBox("允许重建文件搜索索引（只更新本机元数据）")
         form.addRow("", self.allow_rebuild_index_check)

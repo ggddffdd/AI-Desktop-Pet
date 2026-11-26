@@ -67,6 +67,7 @@ from app.fullscreen import FullscreenWatcher
 from app.single_instance import SingleInstance, build_payload
 from app import autostart
 from app import capabilities
+from app import elevation
 from app.action_result import normalize_action_result
 from app import workflow
 from app import batch_presentation
@@ -101,6 +102,8 @@ class ActionWorker(QThread):
     ok = Signal(str, str, str, bool, str, str)   # label, result, status, batch, image_url, undo_backup
     failed = Signal(str, str, bool, bool)     # label, message, permission_denied, batch
     target_changed = Signal(str, object)      # label, value（批量目标已变化，需重新确认）
+    # v0.49.0：用户在系统授权窗口点了「否」。动作没有执行，不是失败，不能重试。
+    declined = Signal(str, str, bool)         # label, message, batch
 
     def __init__(self, name, details, policy, executor, batch=False, parent=None):
         super().__init__(parent)
@@ -165,6 +168,9 @@ class ActionWorker(QThread):
                 label, str(result), status, self.batch,
                 str(image_url or ""), str(undo_backup or ""),
             )
+        except elevation.ElevationCancelled as exc:
+            # 系统授权被拒：没有任何副作用，按「未完成」记账而不是「失败」。
+            self.declined.emit(label, str(exc), self.batch)
         except Exception as exc:
             self.failed.emit(
                 label, str(exc), isinstance(exc, capabilities.PermissionDenied), self.batch
@@ -1252,8 +1258,21 @@ def main():
                 report_action(f"计划内目标已变化，需重新确认：{label}")
                 ask_confirmation()
 
+            def on_declined(label, message, was_batch):
+                # v0.49.0：系统授权窗口被拒。记「已取消」，大脑一侧看到的是
+                # 「没有执行」，不会当成失败去重试、再次弹授权窗口。
+                text = ("计划内操作未完成：" if was_batch else "未完成：") + str(message)
+                text += "，这项操作没有执行。"
+                chat.log_action(
+                    name, label, False, text, status="cancelled",
+                    action_id=action_id, plan_step=plan_step,
+                )
+                chat.resolve_action(request_id, False, text, status="cancelled")
+                voice_bar.show_status(text)
+
             worker.ok.connect(on_ok)
             worker.failed.connect(on_failed)
+            worker.declined.connect(on_declined)
             worker.target_changed.connect(on_target_changed)
             worker.finished.connect(
                 lambda w=worker: _active_action_workers.remove(w)
@@ -1337,10 +1356,16 @@ def main():
             # is still revalidated inside ActionWorker — a changed target is
             # sent back to the main thread for a fresh confirmation.
             all_once = bool(details.get("all_once"))
+            # v0.49.0：需要管理员权限的动作一律逐项确认——确认框里要先讲明
+            # 「系统会弹授权窗口」，不能在批量执行中途突然冒出一个系统弹窗。
+            needs_elevation = (
+                elevation.action_needs_elevation(name) and not elevation.is_elevated()
+            )
             if (
                 details.get("batch_approved")
                 and (details.get("risk") != "high" or all_once)
                 and (not capabilities.is_high_risk(name) or all_once)
+                and not needs_elevation
             ):
                 # 批量复核 + 执行全部放后台；目标变化由 worker 发回主线程重新确认
                 run_action_async(action_label, plan_step, batch_approved=True)
@@ -1374,6 +1399,13 @@ def main():
                     chat.eval.inc_confirm(chat.current_task_id)
             except Exception:
                 pass
+            elevation_hint = (
+                "\n\n⚠ 这一步需要管理员权限：确认后 Windows 会弹出授权窗口，请点「是」。"
+                if needs_elevation else ""
+            )
+            elevation_spoken = (
+                "这一步还需要管理员权限，请在系统弹窗里点「是」。" if needs_elevation else ""
+            )
             value = details.get("value")
             box_reason = ""
             if name == "type_text" and isinstance(value, dict):
@@ -1405,7 +1437,7 @@ def main():
                 box.setWindowTitle("确认电脑操作")
                 box.setText(
                     f"小伴请求执行：\n\n{action_label}{plan_note}\n\n确认后才会执行。"
-                    + _confirmation_hint()
+                    + elevation_hint + _confirmation_hint()
                 )
                 box.setStandardButtons(
                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
@@ -1427,6 +1459,7 @@ def main():
                 spoken = (
                     f"小伴请求执行：{action_label}。"
                     + ("这一步风险较高。" if high_risk_step else "")
+                    + elevation_spoken
                     + "可以说「可以」或「不行」。"
                 )
                 confirm_token = _arm_confirmation(box, spoken, False)
@@ -1558,4 +1591,8 @@ def main():
 
 
 if __name__ == "__main__":
+    # v0.49.0 提权通道：带 --elevated-job 启动的进程只执行白名单任务、写回结果后退出，
+    # 不进界面、不连单实例。放在 main() 之前，提权进程绝不变成主实例。
+    if elevation.handle_elevated_invocation(sys.argv[1:]):
+        sys.exit(0)
     main()

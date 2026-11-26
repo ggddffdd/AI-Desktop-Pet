@@ -90,25 +90,20 @@ ACTION_NAMES = {
     "delegate_cli", "delegate_stop", "delegate_gui", "agent_register",
 }
 
-# A plan may batch routine navigation/volume steps after one preview. These
-# actions still get their own confirmation because they write text, create a
-# file, delete files, open a local document or operate a browser page.
-HIGH_RISK_ACTIONS = {
-    "open_file", "type_text", "create_text_file", "clean_temp_files",
-    "browser_navigate", "browser_click", "browser_fill",
-    "bsk_navigate", "bsk_click", "bsk_fill",
-    "clipboard_write", "clipboard_write_files", "start_menu_open",
-    "end_process", "toggle_startup", "network_repair",
-    "send_hotkey", "ui_click", "ui_select", "ui_fill", "mouse_click",
-    "append_text_file", "overwrite_text_file", "make_dir", "copy_file",
-    "move_path", "delete_path", "xlsx_write_cells", "docx_write_text",
-    # v0.21.0 CLI 派单：外部进程动作，高风险且不可由雪糕撤销。
-    "delegate_cli",
-    # v0.25.0 GUI 半自动派单：打开应用 + 填输入框，高风险且不可由雪糕撤销。
-    "delegate_gui",
-    # v0.26.0 确认入册（G5）：授予派单授权，高风险逐项确认。
-    "agent_register",
-}
+# v0.49.0：高风险清单只保留一处——CapabilityRegistry（capabilities.high_risk_names()，
+# 即确认闸门实际查的那份）。以前这里另抄一份，两份各改各的迟早会漂移。
+# 旧名字 ``HIGH_RISK_ACTIONS`` 继续可用，只是改为从注册表取数。
+# capabilities 在导入时要用到本模块，所以这里等真正访问时再去取。
+def _high_risk_actions():
+    from . import capabilities
+
+    return frozenset(capabilities.high_risk_names())
+
+
+def __getattr__(name):
+    if name == "HIGH_RISK_ACTIONS":
+        return _high_risk_actions()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 UNDOABLE_ACTIONS = {
     "create_text_file", "append_text_file", "overwrite_text_file",
     "make_dir", "copy_file", "move_path", "xlsx_write_cells", "docx_write_text",
@@ -213,7 +208,7 @@ def _validate_open_path(path):
 
 
 def is_high_risk(name):
-    return name in HIGH_RISK_ACTIONS
+    return name in _high_risk_actions()
 
 
 def value_key(value):

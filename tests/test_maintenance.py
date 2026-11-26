@@ -11,6 +11,7 @@
 产品代码里的判定分支本身，不是 mock 的返回值。
 """
 import os
+import subprocess
 import unittest
 from unittest.mock import patch
 
@@ -21,7 +22,7 @@ try:
 except ImportError:  # pragma: no cover
     winreg = None
 
-from app import actions, capabilities, maintenance
+from app import actions, capabilities, elevation, maintenance
 
 
 FAKE_PUTC = {
@@ -255,10 +256,22 @@ class RealRegistryRoundTripTests(unittest.TestCase):
 
 class NetworkRepairTests(unittest.TestCase):
     def test_only_known_actions_accepted(self):
-        for bad in ("format_c:", "shutdown", "", None):
+        for bad in ("format_c:", "shutdown", "", None, {"x": 1}, ["flush_dns"], 1):
             with self.subTest(action=bad):
                 with self.assertRaises(ValueError):
                     maintenance.validate("network_repair", {"action": bad})
+
+    @staticmethod
+    def _completed(returncode):
+        return subprocess.CompletedProcess([], returncode, "", "")
+
+    def _run_fixed_commands(self, fake_run):
+        """v0.49.0 起命令经提权通道执行。这里按「已是管理员权限」走原地执行，
+        并把真正跑命令的那一步换成替身——测试绝不弹系统授权窗口。"""
+        return (
+            patch.object(elevation, "is_elevated", return_value=True),
+            patch.object(maintenance.subprocess, "run", side_effect=fake_run),
+        )
 
     def test_flush_dns_uses_fixed_command_no_shell(self):
         label, value = maintenance.validate("network_repair", {"action": "flush_dns"})
@@ -269,9 +282,10 @@ class NetworkRepairTests(unittest.TestCase):
         def fake_run(command, **kwargs):
             captured["command"] = command
             captured["kwargs"] = kwargs
-            return unittest.mock.Mock(returncode=0)
+            return self._completed(0)
 
-        with patch.object(maintenance.subprocess, "run", side_effect=fake_run):
+        no_prompt, stub = self._run_fixed_commands(fake_run)
+        with no_prompt, stub:
             result = maintenance.execute("network_repair", value)
         self.assertEqual(captured["command"], ["ipconfig", "/flushdns"])
         self.assertIs(captured["kwargs"]["shell"], False)
@@ -283,9 +297,10 @@ class NetworkRepairTests(unittest.TestCase):
 
         def fake_run(command, **kwargs):
             calls.append(command)
-            return unittest.mock.Mock(returncode=0)
+            return self._completed(0)
 
-        with patch.object(maintenance.subprocess, "run", side_effect=fake_run):
+        no_prompt, stub = self._run_fixed_commands(fake_run)
+        with no_prompt, stub:
             maintenance.execute("network_repair", value)
         self.assertEqual(
             calls, [["ipconfig", "/release"], ["ipconfig", "/renew"]]
@@ -293,8 +308,8 @@ class NetworkRepairTests(unittest.TestCase):
 
     def test_nonzero_returncode_raises(self):
         _label, value = maintenance.validate("network_repair", {"action": "flush_dns"})
-        with patch.object(maintenance.subprocess, "run",
-                          return_value=unittest.mock.Mock(returncode=1)):
+        no_prompt, stub = self._run_fixed_commands(lambda command, **kwargs: self._completed(1))
+        with no_prompt, stub:
             with self.assertRaises(RuntimeError):
                 maintenance.execute("network_repair", value)
 

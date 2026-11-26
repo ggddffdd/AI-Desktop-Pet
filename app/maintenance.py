@@ -17,7 +17,10 @@ execute / verify / undo 链路；确认、复核、审计、撤销都由主程�
    PID/创建时间绑定，确认后目标变化即拒绝；永不结束小伴自身或其启动进程。
 2. toggle_startup 只碰 HKCU\\...\\Run，绝不写 HKLM / RunOnce / 启动文件夹；
    禁用前读回原命令和类型，撤销时原样写回。
-3. network_repair 用固定参数列表调 ipconfig，shell=False，不接受任意命令。
+3. network_repair 只认「刷新 DNS / 重新获取 IP」两个任务名，命令写死在
+   elevation.ELEVATED_JOBS 里，shell=False，不接受任意命令。这两条命令 Windows 要求
+   管理员权限：v0.49.0 起经 elevation.run_elevated 执行——弹一次系统授权窗口，
+   用户点「是」才执行；点「否」记为「未完成」，不算失败。
 """
 import os
 import subprocess
@@ -35,7 +38,7 @@ except ImportError:  # pragma: no cover - 非 Windows 测试环境
     winreg = None
     _WIN = False
 
-from . import file_index
+from . import elevation, file_index
 
 # ---- end_process 护栏清单 ------------------------------------------------
 
@@ -72,10 +75,8 @@ NETWORK_ACTIONS = {
     "flush_dns": "刷新 DNS 解析缓存",
     "renew_ip": "重新获取 IP 地址（会短暂断网）",
 }
-_NETWORK_COMMANDS = {
-    "flush_dns": (["ipconfig", "/flushdns"],),
-    "renew_ip": (["ipconfig", "/release"], ["ipconfig", "/renew"]),
-}
+# 命令不在这里写：唯一来源是提权任务白名单。任务名必须两边一致（有测试守着）。
+_NETWORK_COMMANDS = elevation.ELEVATED_JOBS
 
 
 # ---- 内部工具 ------------------------------------------------------------
@@ -355,7 +356,9 @@ def _validate_network_repair(arguments):
     if not isinstance(arguments, dict):
         raise ValueError("网络修复的参数格式无效")
     action = arguments.get("action")
-    if action not in NETWORK_ACTIONS:
+    # v0.49.0：参数可能是字典 / 列表这类当不了键的东西（模型偶发乱传）。
+    # 以前会抛 TypeError，现在一律按「参数无效」拒绝，回给模型的话才有意义。
+    if not isinstance(action, str) or action not in NETWORK_ACTIONS:
         raise ValueError("网络修复只允许刷新 DNS 或重新获取 IP")
     return "网络修复：" + NETWORK_ACTIONS[action], action
 
@@ -367,18 +370,24 @@ def _revalidate_network_repair(value):
 def _execute_network_repair(value):
     if value not in NETWORK_ACTIONS:
         raise ValueError("网络修复参数无效")
-    outputs = []
-    for command in _NETWORK_COMMANDS[value]:
-        try:
-            proc = subprocess.run(
-                command, capture_output=True, text=True, timeout=30, shell=False,
-            )
-        except (OSError, subprocess.SubprocessError) as exc:
-            raise RuntimeError(f"网络修复命令执行失败：{exc}") from exc
-        if proc.returncode != 0:
-            raise RuntimeError(f"命令 {' '.join(command)} 执行失败（返回码 {proc.returncode}）")
-        outputs.append(" ".join(command))
-    return "已执行网络修复：" + "、".join(outputs) + "。"
+    try:
+        result = elevation.run_elevated(value)
+    except elevation.ElevationCancelled:
+        raise  # 用户拒绝授权：交给上层按「未完成」记账
+    except (elevation.ElevationError, OSError) as exc:
+        raise RuntimeError(f"网络修复没有执行：{exc}") from exc
+    steps = list(result.get("steps") or [])
+    if not result.get("ok"):
+        # 如实带回每一步的返回码和命令输出，不吞成一句「执行失败」。
+        failed = [s for s in steps if s.get("returncode") != 0]
+        detail = "；".join(
+            f"{s.get('command')}（返回码 {s.get('returncode')}）：{s.get('output')}"
+            for s in failed
+        ) or str(result.get("error") or "没有带回执行记录")
+        raise RuntimeError("网络修复命令没有成功：" + detail)
+    executed = "、".join(str(s.get("command")) for s in steps)
+    via = "管理员权限" if result.get("elevated") else "当前权限"
+    return f"已执行网络修复（{via}）：{executed}。"
 
 
 def _verify_network_repair(value):
