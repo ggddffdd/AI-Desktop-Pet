@@ -50,6 +50,9 @@ STALL_REPLIES = [
     # v0.38.0 实录原文：用「我会先」+「定位/发送/确认」绕过旧词表。
     "我会先在微信里定位“文件传输助手”会话，再确认下载文件夹里的第一张图片，然后给你发送确认。",
     "我会先找一下下载文件夹里的第一张图，然后发送到文件传输助手。",
+    # v0.50.1 实录原文：无「我」字的祈使式计划句绕过旧词表（audit 表证实零工具调用）。
+    "好，按你说的用 BrowserSkill 走已登录浏览器通道。先开一个隔离会话（不碰你日常标签页），然后导航到知乎主页。",
+    "好，打开你默认的浏览器。",
 ]
 
 # 正常最终回答（长周报/代码块/带路径交付/裸下一步/如实声明）——目标 0 误伤。
@@ -65,6 +68,9 @@ NORMAL_REPLIES = [
     "确认一下：文件传输助手要发哪张图？",
     "发送前我需要你确认收件人。",
     "我会尽力帮你，但这需要更多上下文。",
+    # v0.50.1 防误伤对照：「开一个」是向用户提问/陈述，不是空转计划。
+    "开一个新会话需要先点左上角的加号。",
+    "浏览器开一个标签页就够了，不用开两个。",
     "我来" * 200,  # 超长文本（>400）即便含承诺词也放行
     ai_client._HOLLOW_FALLBACK_TEXT,  # 硬兜底如实文本本身不得再被判为空转
 ]
@@ -216,6 +222,53 @@ class HollowV038RegressionTests(unittest.TestCase):
         worker = ai_client.ChatWorker(
             {"ai": {"stream": False}, "agent": {"max_model_rounds": 8}},
             [{"role": "user", "content": "用文件传输助手发下载文件夹第一张图"}],
+        )
+        ok, errors = [], []
+        worker.finished_ok.connect(ok.append)
+        worker.finished_err.connect(errors.append)
+        worker.run()
+        self.assertEqual(errors, [])
+        self.assertEqual(ok, ["我没有发起任何操作。"], errors)
+        self.assertEqual(mock_api.call_count, 2, "实录空转必须催办一次")
+        self.assertTrue(worker._hollow_nudge_used)
+
+
+class HollowV0501RegressionTests(unittest.TestCase):
+    """v0.50.1 实录：祈使式计划句（无「我」字）空转的回归锁（改坏必红）。
+
+    实录坐实（audit 表 01:05~01:06 窗口 0 条工具记录）：模型回
+    「先开一个隔离会话…然后导航到知乎主页」「好，打开你默认的浏览器。」
+    一个工具没调。旧词表要求承诺词∧动作词，缺「我先/我会」就漏。
+    """
+
+    REAL_STALLS = (
+        "好，按你说的用 BrowserSkill 走已登录浏览器通道。先开一个隔离会话"
+        "（不碰你日常标签页），然后导航到知乎主页。",
+        "好，打开你默认的浏览器。",
+    )
+
+    def test_real_imperative_stalls_detected(self):
+        for text in self.REAL_STALLS:
+            self.assertTrue(
+                ai_client._looks_like_hollow_promise(text),
+                f"实录空转漏判（假阴性）：{text!r}",
+            )
+
+    def test_imperative_words_present(self):
+        self.assertIn("先开", ai_client._HOLLOW_PROMISE_WORDS)
+        self.assertIn("好，打开", ai_client._HOLLOW_PROMISE_WORDS)
+        self.assertIn("导航", ai_client._HOLLOW_ACTION_WORDS)
+        self.assertIn("开一个", ai_client._HOLLOW_ACTION_WORDS)
+
+    @patch("app.ai_client.call_api")
+    def test_real_stall_text_triggers_nudge(self, mock_api):
+        mock_api.side_effect = [
+            {"role": "assistant", "content": self.REAL_STALLS[0]},
+            {"role": "assistant", "content": "我没有发起任何操作。"},
+        ]
+        worker = ai_client.ChatWorker(
+            {"ai": {"stream": False}, "agent": {"max_model_rounds": 8}},
+            [{"role": "user", "content": "用 BrowserSkill 打开知乎主页"}],
         )
         ok, errors = [], []
         worker.finished_ok.connect(ok.append)

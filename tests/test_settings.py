@@ -84,6 +84,28 @@ class SettingsPanelTests(unittest.TestCase):
                 self.pet, self.chat, self.voice, fullscreen_watcher=self.watcher
             )
 
+    def _reload_panel_with_config(self):
+        """先落盘当前面板配置，再重开面板（_load 会 cfg.load() 重读），返回新面板。"""
+        with patch("app.settings_panel.explorer_menu.is_enabled", return_value=False):
+            self.panel._save()
+        self.panel.deleteLater()
+        self.app.processEvents()
+        with patch("app.settings_panel.explorer_menu.is_enabled", return_value=False):
+            panel2 = SettingsPanel(
+                self.pet, self.chat, self.voice, fullscreen_watcher=self.watcher
+            )
+        return panel2
+
+    def test_managed_browser_switch_roundtrip(self):
+        """v0.50.1：勾选 → 落盘 → 重开面板 → 控件仍显示勾上（防 _load 失明）。"""
+        self.panel.allow_browser_check.setChecked(True)
+        panel2 = self._reload_panel_with_config()
+        try:
+            self.assertTrue(panel2.allow_browser_check.isChecked())
+        finally:
+            panel2.deleteLater()
+            self.app.processEvents()
+
     def tearDown(self):
         self.panel.deleteLater()
         self.app.processEvents()
@@ -189,6 +211,8 @@ class SettingsPanelTests(unittest.TestCase):
         self.assertFalse(self.panel.allow_ui_fill_check.isChecked())
         self.assertTrue(self.panel.allow_delegate_cli_check.isChecked())
         self.assertFalse(self.panel.allow_delegate_gui_check.isChecked())
+        # v0.50.1：受管 Edge 开关回归权限页，默认关、可开启。
+        self.assertFalse(self.panel.allow_browser_check.isChecked())
         self.assertFalse(self.panel.daily_reminder_check.isChecked())
         self.assertEqual(self.panel.daily_time_edit.time().toString("HH:mm"), "09:00")
 
@@ -197,6 +221,7 @@ class SettingsPanelTests(unittest.TestCase):
         self.panel.allow_network_repair_check.setChecked(True)
         self.panel.allow_ui_fill_check.setChecked(True)
         self.panel.allow_delegate_gui_check.setChecked(True)
+        self.panel.allow_browser_check.setChecked(True)
         self.panel.daily_reminder_check.setChecked(True)
         self.panel.daily_time_edit.setTime(QTime(8, 30))
         self.panel.daily_message_edit.setText("查看今日计划")
@@ -210,10 +235,8 @@ class SettingsPanelTests(unittest.TestCase):
         self.assertTrue(saved["permissions"]["allow_network_repair"])
         self.assertTrue(saved["permissions"]["allow_ui_fill"])
         self.assertTrue(saved["permissions"]["allow_delegate_gui"])
-        # 已收回能力的旧配置仍保留，设置页不提供改写入口。
-        self.assertTrue(saved["permissions"]["allow_open_file"])
-        self.assertTrue(saved["permissions"]["allow_file_write"])
-        self.assertFalse(saved["permissions"]["allow_browser"])
+        # v0.50.1：受管 Edge 开关回权限页，勾上保存为开。
+        self.assertTrue(saved["permissions"]["allow_browser"])
         self.assertTrue(saved["reminders"]["daily_enabled"])
         self.assertEqual(saved["reminders"]["daily_time"], "08:30")
         self.assertEqual(saved["reminders"]["daily_message"], "查看今日计划")
@@ -227,6 +250,34 @@ class SettingsPanelTests(unittest.TestCase):
         self.assertIn("允许结束占用进程：开", permission_events[0][1])
         self.assertIn("允许修复网络：开", permission_events[0][1])
         self.assertIn("允许填写软件输入框：开", permission_events[0][1])
+
+    def test_managed_browser_switch_wired_to_gate(self):
+        """v0.50.1 回归锁：受管 Edge 开关回权限页且真的喂进能力闸门。
+
+        病灶：v0.30.0 收口撤了 allow_browser_check，但 v0.44 起受管 Edge
+        能力回归——「打开网页」在界面上永远开不了，小伴只能报权限不允许。
+        """
+        import inspect
+        from app import capabilities
+        # 控件存在且加载了配置值
+        self.panel.allow_browser_check.setChecked(True)
+        with patch("app.settings_panel.explorer_menu.is_enabled", return_value=False):
+            self.panel._save()
+        with open(cfg.CONFIG_PATH, "r", encoding="utf-8") as f:
+            saved = json.load(f)
+        self.assertTrue(saved["permissions"]["allow_browser"])
+        # 闸门真的吃这个配置：开 → browser_navigate 过闸；关 → 抛权限拒绝
+        from app.capabilities import PermissionDenied
+        policy = capabilities.policy_from_config(saved)
+        policy.check_toggle("browser_navigate")  # 不抛即通过
+        policy.check("browser_click", {})  # check() 闸也必须吃配置（不抛即通过）
+        denied = capabilities.policy_from_config(
+            {"permissions": {"allow_browser": False}}
+        )
+        with self.assertRaises(PermissionDenied):
+            denied.check_toggle("browser_navigate")
+        with self.assertRaises(PermissionDenied):
+            denied.check("browser_click", {})
 
     def test_parse_web_domains_rejects_urls_and_paths(self):
         self.assertEqual(

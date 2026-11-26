@@ -59,7 +59,8 @@ class _Voice:
 RETIRED_WIDGET_NAMES = (
     "app_checks",
     "web_domains_edit",
-    "allow_browser_check",
+    # v0.50.1：allow_browser_check 已随受管 Edge 能力回归补回权限页，
+    # 不再属于退休名单（受管 Edge 窗口通道默认关、逐项确认）。
     "allow_clipboard_check",
     "allow_start_menu_apps_check",
     "allow_window_control_check",
@@ -74,7 +75,8 @@ RETIRED_WIDGET_NAMES = (
 RETIRED_UI_TEXT = (
     "允许打开/切换的应用",
     "允许的网站",
-    "独立 Edge 浏览器",
+    # v0.50.1：「独立 Edge 浏览器」旧文案已随受管 Edge 开关回归更新，
+    # 新文案见权限页「受管浏览器（独立 Edge 窗口）」段。
     "允许读写剪贴板文本",
     "允许查找并启动开始菜单应用",
     "允许最小化/最大化/贴边当前窗口",

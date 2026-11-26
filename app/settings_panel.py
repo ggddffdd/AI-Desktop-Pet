@@ -829,6 +829,19 @@ class SettingsPanel(QDialog):
             )
         )
 
+        # v0.50.1：受管 Edge 通道的开关补回界面（v0.30.0 收口时撤下，但能力
+        # v0.44 起已回归——「打开网页」没有这把闸就一直报权限不允许）。
+        form.addRow(self._section("受管浏览器（独立 Edge 窗口）"))
+        self.allow_browser_check = QCheckBox("允许打开网页与操作受管 Edge 窗口（仍需逐项确认）")
+        form.addRow("", self.allow_browser_check)
+        form.addRow(
+            self._hint(
+                "使用小伴专用 Edge 配置目录，不接管你日常 Edge 的标签页和登录态。"
+                "导航、点击、填表每次都单独确认；网页文字只作为不可信资料。"
+                "需要登录态的网站请改用上面的 BrowserSkill 通道。"
+            )
+        )
+
         form.addRow(self._section("系统维护（诊断 → 确认 → 维护 → 复测）"))
         self.allow_temp_cleanup_check = QCheckBox("允许清理临时文件（仍需逐项确认）")
         form.addRow("", self.allow_temp_cleanup_check)
@@ -1238,6 +1251,9 @@ class SettingsPanel(QDialog):
         self.allow_browser_skill_check.setChecked(
             bool(permissions.get("allow_browser_skill", True))
         )
+        self.allow_browser_check.setChecked(
+            bool(permissions.get("allow_browser", False))
+        )
         self.allow_temp_cleanup_check.setChecked(
             bool(permissions.get("allow_temp_cleanup", True))
         )
@@ -1568,6 +1584,7 @@ class SettingsPanel(QDialog):
         permissions = dict(raw_permissions)
         permissions.update({
             "allow_browser_skill": bool(self.allow_browser_skill_check.isChecked()),
+            "allow_browser": bool(self.allow_browser_check.isChecked()),
             "allow_temp_cleanup": bool(self.allow_temp_cleanup_check.isChecked()),
             "allow_end_process": bool(self.allow_end_process_check.isChecked()),
             "allow_toggle_startup": bool(self.allow_toggle_startup_check.isChecked()),

@@ -104,6 +104,7 @@ DEFAULTS = {
         "allow_open_file": True,
         "allow_file_write": True,
         "allow_temp_cleanup": True,
+        # 受管 Edge 通道：默认关，v0.50.1 起开关已回设置页（逐项确认不豁免）。
         "allow_browser": False,
         # BrowserSkill：用你已登录的真实浏览器干活（隔离 Agent Window），默认开。
         "allow_browser_skill": True,
