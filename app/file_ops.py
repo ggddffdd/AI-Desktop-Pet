@@ -87,12 +87,22 @@ def check_in_whitelist(path):
         raise ValueError("文件路径无效")
     path = os.path.abspath(os.path.expanduser(path.strip()))
     real = _real(path)
-    roots = [_real(root) for root in whitelist_roots()]
+    raw_roots = whitelist_roots()
+    roots = [_real(root) for root in raw_roots]
     for root in roots:
         if real == root or real.startswith(root + os.sep):
             # 再拒绝落在根目录本身之外的 Windows 目录穿越（.. 已被 normpath 消解）
             return path
-    raise ValueError("只允许操作 Desktop、Documents、Downloads、小伴输出 中的文件")
+    # v0.42.0：拒绝信息带真实根目录。模型常把用户名拼错（如 xyb -> t1460）后
+    # 拿这句笼统报错去瞎搜、甚至重建索引；给出真实路径让它一眼看出拼错在哪，
+    # 并指向 search_files 这个唯一可信路径来源。
+    allowed = "、".join(raw_roots)
+    raise ValueError(
+        "只允许操作 Desktop、Documents、Downloads、小伴输出 中的文件；"
+        f"当前允许的真实目录是：{allowed}。"
+        "若路径的用户名或目录写错，请改用 search_files 返回的真实路径原样操作，"
+        "不要自己拼用户名；不要用重建索引来掩盖路径写错。"
+    )
 
 
 def _check_not_reparse(path, info=None):
