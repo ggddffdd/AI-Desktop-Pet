@@ -94,6 +94,28 @@ def by_id(preset_id):
     return None
 
 
+def resolve_model_name(value):
+    """把下拉显示名（label）还原成真模型名；已是模型名或自定义名则原样返回。
+
+    v0.39.0：设置页曾把 currentText()（如「DeepSeek 官方 · deepseek-flash（主力，收费）」）
+    直接存进 ai.model，请求时当模型 ID 发出去 → API 400。这里做纯字符串兜底：
+    只精确匹配 PRESETS 的 label，绝不猜、不改自定义模型名。
+    """
+    text = str(value or "").strip()
+    if not text:
+        return text
+    def _normalize(s):
+        return (s.replace("（", "(").replace("）", ")")
+                 .replace("，", ",").replace(" ", ""))
+
+    normalized = _normalize(text)
+    for item in PRESETS:
+        label = str(item["label"] or "")
+        if text == label or (label and normalized == _normalize(label)):
+            return item["model"]
+    return text
+
+
 def find_for(provider, model, base_url=""):
     """按 provider+model 找回对应预设（用于设置页回显）。"""
     model = str(model or "").strip()

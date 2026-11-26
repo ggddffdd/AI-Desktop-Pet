@@ -17,7 +17,7 @@ import uuid
 
 from PySide6.QtCore import QThread, Signal
 
-from . import capabilities, delegate_gui, intent, maintenance_health, net, usage as usage_utils, workflow
+from . import capabilities, delegate_gui, intent, maintenance_health, net, providers, usage as usage_utils, workflow
 from .agent_runtime import AgentRuntime
 from .action_result import normalize_action_result
 from .provider_adapter import ProviderAdapter
@@ -787,7 +787,9 @@ def _request_parts(config, messages, model_override=None, stream=False, include_
     if not api_key or "在这里填" in str(api_key):
         raise ValueError("还没配置 API Key：请运行 set_key.py，或设置环境变量 DEEPSEEK_API_KEY")
     base_url = str(ai.get("base_url", "https://api.deepseek.com/v1")).rstrip("/")
-    model = model_override or ai.get("model", "deepseek-chat")
+    # v0.39.0：配置里的 model 可能被旧版设置页写成下拉显示名（中文 label），
+    # 直接发出去会 400。发送前统一还原成真模型名；自定义名原样保留。
+    model = providers.resolve_model_name(model_override or ai.get("model", "deepseek-chat"))
     timeout = float(ai.get("timeout", 60) or 60)
     payload = {
         "model": model,

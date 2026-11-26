@@ -1414,7 +1414,9 @@ class SettingsPanel(QDialog):
             on_failed(str(exc))
 
     def _save(self):
-        model = self.model_combo.currentText().strip()
+        # v0.39.0：currentText() 可能是下拉预设的显示名（如「DeepSeek 官方 ·
+        # deepseek-flash（主力，收费）」），须还原成真模型名再存，否则请求 400。
+        model = providers.resolve_model_name(self.model_combo.currentText().strip())
         if not model:
             QMessageBox.warning(self, "模型", "模型名不能为空。")
             return

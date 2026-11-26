@@ -1,5 +1,22 @@
 # 更新日志
 
+## v0.39.0 — 2026-11-26 — 设置页不再把模型显示名当 API 模型 ID
+
+大哥实录：切到 DeepSeek 官方通道后，主对话和意图分类同时报
+HTTP 400，错误明确写着「想要 deepseek-flash / deepseek-v4-pro，
+但你传的是 DeepSeek 官方 · deepseek-flash（主力，收费）」。
+
+- **根因**：设置页 `_save()` 把下拉框 `currentText()`（预设的**显示名**，带中文
+  说明）直接存进 `ai.model`；而 provider 用 `_current_preset()` 转正了，两者不一致。
+  这个显示名被原样发给 API → 400。
+- **源头修复**（`app/settings_panel.py`）：保存时用 `providers.resolve_model_name()`
+  把显示名还原成真模型 ID 再存。
+- **兜底修复**（`app/providers.py` + `app/ai_client.py`）：新增纯函数
+  `resolve_model_name()`（精确匹配预设 label→model，全角/半角括号逗号归一化，
+  绝不猜、不改自定义模型名）；所有请求统一入口 `_request_parts()` 发送前净化，
+  已存坏的配置（如大哥当前 dist）也能正常发。意图分类走同一入口，一并修好。
+- 验收：1341/1341 全绿（新增 13 条）；变异 4/4（累计 119 轮）。
+
 ## v0.38.0 — 2026-11-26 — 「我会先…再…」只说不做不再漏检
 
 大哥实录：让小伴用文件传输助手把下载文件夹第一张图发进去，小伴只回一句
