@@ -96,8 +96,9 @@ class NewSessionStoreTests(unittest.TestCase):
     def test_custom_threshold(self):
         cfg = {"permissions": {"trust_threshold": 2}}
         store = trust.new_session_store(cfg)
-        self.assertFalse(store.record("open_app", True))
-        self.assertTrue(store.record("open_app", True))
+        # v0.53.0：open_app 已是高风险，信任记账判据用 normal 的 focus_app。
+        self.assertFalse(store.record("focus_app", True))
+        self.assertTrue(store.record("focus_app", True))
 
     def test_threshold_clamped_to_range(self):
         cfg = {"permissions": {"trust_threshold": 0}}

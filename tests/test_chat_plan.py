@@ -68,13 +68,14 @@ class ChatPlanTests(unittest.TestCase):
         self.chat.action_proposed.connect(
             lambda request_id, name, details: proposed.append((request_id, name, details))
         )
+        # v0.53.0：open_app 已进高风险清单，低风险批量判据改用仍为 normal 的音量动作。
         self.chat._on_action_batch_info("action-1", {
             "batch_approved": True,
             "risk": "normal",
-            "plan_title": "打开记事本",
-            "value_key": value_key("notepad"),
+            "plan_title": "调高音量",
+            "value_key": value_key("up"),
         })
-        self.chat._on_action_requested("action-1", "open_app", {"app": "notepad"})
+        self.chat._on_action_requested("action-1", "adjust_volume", {"direction": "up"})
 
         self.assertEqual(len(proposed), 1)
         self.assertTrue(proposed[0][2]["batch_approved"])
@@ -89,10 +90,10 @@ class ChatPlanTests(unittest.TestCase):
         self.chat._on_action_batch_info("action-changed", {
             "batch_approved": True,
             "risk": "normal",
-            "plan_title": "打开应用",
-            "value_key": value_key("calculator"),
+            "plan_title": "调整音量",
+            "value_key": value_key("up"),
         })
-        self.chat._on_action_requested("action-changed", "open_app", {"app": "notepad"})
+        self.chat._on_action_requested("action-changed", "adjust_volume", {"direction": "down"})
 
         self.assertEqual(len(proposed), 1)
         self.assertFalse(proposed[0][2]["batch_approved"])

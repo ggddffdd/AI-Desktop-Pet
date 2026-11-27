@@ -68,13 +68,15 @@ def _resolve_open_app(key):
     """Resolve a previously validated open_app value to (title, launcher)."""
     if key in APPS:
         return APPS[key]
+    from . import app_discovery
     hit = _DISCOVERED_APPS.get(key)
     if hit is None:
-        from . import app_discovery
         hit = app_discovery.find_app(key)
         if hit is None:
             raise ValueError("找不到这个应用，启动已取消")
-    return hit
+    # v0.53.0（B9）：执行前再复核一次启动目标，缓存/注册表被改也不能
+    # 把确认过的普通名字换成命令宿主。
+    return app_discovery.require_safe_launcher(key, hit)
 
 ACTION_NAMES = {
     "open_website", "browser_navigate", "browser_click", "browser_fill",

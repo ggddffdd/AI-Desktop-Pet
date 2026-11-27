@@ -17,10 +17,84 @@
 结果按进程缓存，refresh() 清空（设置页/诊断可手动刷新）。
 """
 import os
+import re
 import shutil
 import threading
 
 _UNINSTALL_MARKS = ("uninstall", "卸载")
+
+# v0.53.0（B9）：命令/脚本宿主不能靠「按名字找软件」启动。发现层此前会把
+# cmd/PowerShell/wsl/python/node 等解析成可启动目标，模型一句话就能开壳。
+# 这里是唯一名单：判定函数、find_app 入口、解析结果复核三处都读它。
+_DANGEROUS_EXACT = frozenset({
+    # shell / 终端
+    "cmd", "cmdexe", "commandprompt", "powershell", "powershellise", "pwsh",
+    "windowspowershell", "windowspowershellise", "powershell7", "windowsterminal",
+    "terminal", "wt", "conhost", "cmder", "命令提示符", "终端", "运行",
+    # 脚本宿主 / 系统配置
+    "wscript", "cscript", "mshta", "rundll32", "regsvr32", "regedit", "reg",
+    "注册表编辑器", "schtasks", "taskkill", "bcdedit", "diskpart", "cipher",
+    "certutil", "bitsadmin", "shutdown", "format",
+    # 解释器 / 包管理器（能执行任意命令）
+    "wsl", "bash", "gitbash", "python", "pythonw", "python3", "node", "nodejs",
+    "npm", "npx", "pip", "pip3", "conda", "anacondaprompt",
+})
+# 长 token 出现在名字里就算（Windows PowerShell / Anaconda Prompt / Python 3.12）；
+# 短 token 要求独立单词，避免把正常软件名误伤（cmd markdown editor 仍会被挡，属保守）。
+_DANGEROUS_LONG_TOKENS = (
+    "powershell", "python", "wscript", "cscript", "mshta", "rundll32",
+    "regsvr32", "regedit", "diskpart", "certutil", "bitsadmin", "taskkill",
+    "schtasks", "bcdedit", "cipher", "terminal", "nodejs", "cmder",
+)
+_DANGEROUS_SHORT_TOKENS = ("cmd", "wsl", "bash", "node", "npm", "npx", "pip", "reg", "wt")
+_SHORT_TOKEN_RES = tuple(
+    (token, re.compile(r"(?<![a-z0-9])" + re.escape(token) + r"(?![a-z0-9])"))
+    for token in _DANGEROUS_SHORT_TOKENS
+)
+
+
+class DangerousAppError(ValueError):
+    """点名要打开的是命令/脚本宿主，发现层直接拒绝。"""
+
+
+def _safe_stem(value):
+    """只看名字本身：路径目录和 .cmd 扩展名不算危险 token（dsh.cmd 不能误伤）。"""
+    text = str(value or "").strip()
+    return os.path.splitext(os.path.basename(text))[0] or text
+
+
+def _has_dangerous_token(raw):
+    lower = str(raw or "").lower()
+    if any(token in lower for token in _DANGEROUS_LONG_TOKENS):
+        return True
+    return any(pattern.search(lower) for _token, pattern in _SHORT_TOKEN_RES)
+
+
+def is_dangerous_app(name, launcher=None):
+    """按名字（可选启动目标）判断是不是命令/脚本宿主。"""
+    for item in (name, launcher):
+        if not str(item or "").strip():
+            continue
+        shown = _safe_stem(item)
+        if _normalize(shown) in _DANGEROUS_EXACT:
+            return True
+        if _has_dangerous_token(shown):
+            return True
+    return False
+
+
+def _reject(name):
+    raise DangerousAppError(
+        f"出于安全考虑，不允许通过小伴打开「{name}」这类命令或脚本程序"
+        "（cmd / PowerShell / 终端 / 解释器）；请手动打开"
+    )
+
+
+def require_safe_launcher(name, hit):
+    """解析结果复核：快捷方式/注册表指向 shell 宿主时同样拒绝。"""
+    if hit is not None and is_dangerous_app(name, hit[1] if len(hit) > 1 else None):
+        _reject(name)
+    return hit
 
 _CACHE = {}
 _LOCK = threading.Lock()
@@ -142,10 +216,12 @@ def find_app(name):
     norm = _normalize(name)
     if not norm:
         return None
+    if is_dangerous_app(name):
+        _reject(name)  # 先拒绝，不搜系统路径、不进缓存
     with _LOCK:
         if norm in _CACHE:
-            return _CACHE[norm]
-    hit = _search(norm)
+            return require_safe_launcher(name, _CACHE[norm])
+    hit = require_safe_launcher(name, _search(norm))
     with _LOCK:
         _CACHE[norm] = hit
         return hit

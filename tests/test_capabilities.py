@@ -53,7 +53,8 @@ class CapabilityRegistryTests(unittest.TestCase):
     def test_risk_and_undo_metadata_are_centralized(self):
         self.assertTrue(capabilities.is_high_risk("create_text_file"))
         self.assertTrue(capabilities.is_high_risk("browser_click"))
-        self.assertFalse(capabilities.is_high_risk("open_website"))
+        # v0.53.0（B9）：打开网页/软件/设置都进高风险清单。
+        self.assertTrue(capabilities.is_high_risk("open_website"))
         self.assertTrue(capabilities.has_undo("create_text_file"))
         self.assertFalse(capabilities.has_undo("open_file"))
         self.assertIn(

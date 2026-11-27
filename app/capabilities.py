@@ -17,7 +17,7 @@ import urllib.parse
 from dataclasses import dataclass
 from typing import Callable
 
-from . import actions, agent_register, browser, browser_skill, delegate_cli, delegate_gui, file_ops, maintenance, office_ops, site_registry, system_actions, ui_actions
+from . import actions, agent_register, browser, browser_skill, confirm_detail, delegate_cli, delegate_gui, file_ops, maintenance, office_ops, site_registry, system_actions, ui_actions
 
 
 def _tool(name, description, properties=None, required=None):
@@ -196,7 +196,8 @@ _ACTION_TOOL_SPECS = [
         "from Start Menu shortcuts, desktop shortcuts, registry App Paths "
         "and PATH). Chinese or English names both work, e.g. 微信, WeChat, "
         "Chrome. The user will confirm before it opens; if not found, "
-        "report honestly instead of guessing.",
+        "report honestly instead of guessing. Never pass cmd, PowerShell, "
+        "Terminal, wsl, python or node: launching shells is blocked.",
         {"app": {"type": "string", "description": "应用名称，如 微信 / WeChat / Chrome"}},
         ["app"],
     ),
@@ -650,7 +651,9 @@ class Capability:
 
 
 _ACTION_META = {
-    "open_website": ("normal", "web", False),
+    # v0.53.0（B9）：打开网页/软件/设置都进高风险清单（确认闸门唯一来源），
+    # auto 档也不豁免——把外部程序或页面带到前台是有副作用的动作。
+    "open_website": ("high", "web", False),
     "browser_navigate": ("high", "web", False),
     "browser_click": ("high", "web", False),
     "browser_fill": ("high", "web", False),
@@ -666,10 +669,10 @@ _ACTION_META = {
     "start_menu_open": ("high", "app", False),
     "window_control": ("normal", "window", False),
     "media_control": ("normal", "media", False),
-    "open_app": ("normal", "app", False),
+    "open_app": ("high", "app", False),
     "focus_app": ("normal", "app", False),
     "adjust_volume": ("normal", "system", False),
-    "open_settings": ("normal", "settings", False),
+    "open_settings": ("high", "settings", False),
     "open_file": ("high", "file", False),
     "type_text": ("high", "input", False),
     "create_text_file": ("high", "file", True),
@@ -930,7 +933,7 @@ class PermissionPolicy:
             app = value.get("app") if isinstance(value, dict) else value
             key = str(app or "").lower()
             # v0.22.0：内置四件套仍按设置页勾选闸门；按名字发现的本机应用
-            # 放行（open_app 仍是 normal 风险、照常确认+审计，找不到会如实报错）。
+            # 放行（v0.53.0 起 open_app 是高风险、照常确认+审计，危险 shell 在发现层拒绝）。
             if name == "focus_app" or key in actions.APPS:
                 if key not in self.allowed_apps:
                     raise PermissionDenied("该应用不在当前权限范围内")
@@ -1067,7 +1070,10 @@ class CapabilityRegistry:
         label, value = capability.validate(name, arguments)
         if policy is not None:
             policy.check(name, value)
-        return _url_aware_label(name, label, value), value
+        # v0.53.0（B10）：写入内容在确认框里可见，单一来源覆盖所有写入类动作。
+        return confirm_detail.augment_label(
+            name, _url_aware_label(name, label, value), value
+        ), value
 
     def revalidate(self, name, value, policy=None):
         capability = self.get(name)
@@ -1086,7 +1092,9 @@ class CapabilityRegistry:
                     label = f"{label}\n当前页面：{url[:300]}"
             except Exception:
                 pass
-        return _url_aware_label(name, label, current), current
+        return confirm_detail.augment_label(
+            name, _url_aware_label(name, label, current), current
+        ), current
 
     def execute(self, name, value):
         return self.get(name).execute(name, value)

@@ -1,5 +1,22 @@
 # 更新日志
 
+## v0.53.0 — 2026-11-27 — 安全配套（B9 危险程序黑名单 + B10 确认框显示写入内容）
+
+按 `docs/SELF-AUDIT-20261126.md` 挂账的 B9 / B10 补齐「启动边界」和「确认前知情权」。
+
+- **B9 危险程序黑名单（`app/app_discovery.py`）**：单一来源名单 + token 判定，cmd / PowerShell /
+  终端 / wsl / python / node / regedit / wscript 等命令与脚本宿主按名字发现时**先拒绝、再搜系统路径**，
+  不写入缓存；快捷方式名字正常但启动目标指向 shell 的，在解析结果复核处同样拦下（`dsh.cmd`
+  的扩展名不再误伤）。内置四件套不受影响；模型侧 `open_app` 工具说明也写明禁止打开 shell。
+- **高风险清单收紧**：`open_website` / `open_app` / `open_settings` 由 normal 升为 high
+  （仍只有 `_ACTION_META` 一处来源），auto 档不豁免；高风险动作数 33→36。
+  测试快照与批量/信任判据同步（低风险批量判据改用仍为 normal 的音量动作）。
+- **B10 确认文案显示写入内容（新增 `app/confirm_detail.py`）**：validate / revalidate 两条路径
+  统一附加实际写入内容——追加/覆盖/创建文件、表格单元格、文档段落、CLI/GUI 派单任务；
+  多行折叠、超长截断且标明总长，疑似 API key / token 自动脱敏；非写入动作文案不变。
+- **验证**：新增 `tests/test_v053_safety.py`（17 条）；全量 1787 绿（3 skip）；
+  变异 `tools/mutation_check_v053.py` 12/12 全红全绿（脚本自行还原，无 git restore）。
+
 ## v0.52.0 — 2026-11-27 — 微信三病灶修复（会话自动滚动 + 切窗口路由 + 置前台兜底）
 
 大哥真机反馈「微信里找到媳妇」：小伴先调 focus_app 切错到资源管理器（Program Manager），
