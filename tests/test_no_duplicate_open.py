@@ -95,5 +95,45 @@ class PromptIronLawTests(unittest.TestCase):
         self.assertIn("必须判 false", intent.INTENT_SYSTEM_PROMPT)
 
 
+class ProcessNameAliasTests(unittest.TestCase):
+    """v0.55.0 自检 B7：发现层应用的进程名别名（显示名 ≠ 进程名）。"""
+
+    def test_edge_shortcut_maps_to_msedge(self):
+        names = actions.expected_process_names(
+            "Microsoft Edge", r"C:\Users\x\Desktop\Microsoft Edge.lnk"
+        )
+        self.assertIn("msedge.exe", names)
+        self.assertNotIn("microsoft edge.exe", names)
+
+    def test_chrome_alias(self):
+        names = actions.expected_process_names("Google Chrome", "Chrome.lnk")
+        self.assertIn("chrome.exe", names)
+
+    def test_chinese_aliases(self):
+        self.assertIn("dingtalk.exe", actions.expected_process_names("钉钉", None))
+        self.assertIn("et.exe", actions.expected_process_names("WPS", None))
+
+    def test_builtin_four_still_work(self):
+        self.assertIn("notepad.exe", actions.expected_process_names("记事本", None))
+        self.assertIn("calc.exe", actions.expected_process_names("计算器", None))
+
+    def test_unknown_app_falls_back_to_launcher_stem(self):
+        names = actions.expected_process_names("某软件", r"C:\Program Files\Foo\FooBar.exe")
+        self.assertIn("foobar.exe", names)
+
+    def test_pure_function_no_system_call(self):
+        # 不碰 win32gui/psutil：注入 ImportError 也不影响纯函数。
+        real_import = __builtins__["__import__"] if isinstance(__builtins__, dict) \
+            else __builtins__.__import__
+
+        def fake_import(name, *args, **kwargs):
+            if name in ("win32gui", "win32process", "psutil"):
+                raise ImportError("n/a")
+            return real_import(name, *args, **kwargs)
+
+        with patch("builtins.__import__", side_effect=fake_import):
+            self.assertIn("msedge.exe", actions.expected_process_names("Edge", None))
+
+
 if __name__ == "__main__":
     unittest.main()

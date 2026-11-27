@@ -97,6 +97,11 @@ DEFAULTS = {
         "explorer_context_menu": False,
         # 画面文字定位用哪个识别引擎：rapid（默认，离线开源，中文界面召回好）/ windows
         "ocr_engine": "rapid",
+        # v0.55.0（自检 B8）动作级超时护栏：单个动作超过多少秒就停止等待、
+        # 解除 AI 等待并恢复界面（动作可能仍在后台跑，不谎报取消/回滚）。
+        # 0 = 关闭护栏；个别长动作可在 action_timeout_overrides 里单独放宽。
+        "action_timeout_seconds": 120,
+        "action_timeout_overrides": {},
     },
     "permissions": {
         "apps": ["notepad", "calculator", "explorer", "paint"],

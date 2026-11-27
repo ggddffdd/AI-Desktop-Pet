@@ -77,6 +77,7 @@ from app.voice import VoiceBar
 from app import voice_control
 from app.selection import SelectionBar
 from app import proactive as proactive_mod
+from app import action_timeout
 
 # 拖文件后浮条上两个按钮各自发给模型的提示语
 FILE_PROMPTS = {
@@ -104,8 +105,12 @@ class ActionWorker(QThread):
     target_changed = Signal(str, object)      # label, value（批量目标已变化，需重新确认）
     # v0.49.0：用户在系统授权窗口点了「否」。动作没有执行，不是失败，不能重试。
     declined = Signal(str, str, bool)         # label, message, batch
+    # v0.55.0（自检 B8）：动作执行超时。UI 收到后立即解除等待、恢复响应；
+    # 动作本身可能仍在后台跑，绝不谎报已取消/已回滚。
+    timed_out = Signal(str, int, bool)        # label, seconds, batch
 
-    def __init__(self, name, details, policy, executor, batch=False, parent=None):
+    def __init__(self, name, details, policy, executor, batch=False, parent=None,
+                 timeout_seconds=0):
         super().__init__(parent)
         self.name = name
         self.details = dict(details or {})
@@ -113,12 +118,39 @@ class ActionWorker(QThread):
         self.executor = executor
         self.batch = bool(batch)
         self._cancelled = False
+        # v0.55.0（自检 B8）：动作级看门狗。timeout_seconds<=0 表示禁用。
+        self._watchdog = action_timeout.Watchdog(timeout_seconds)
+        self._timed_out = False
+        self._finished = False
         # 派单结构化回执暂存（execute 写回 value 后取出），供 on_ok 落账本。
         # 不改 ok 信号签名——on_ok 闭包持有本 worker 引用，直接读 self._receipt。
         self._receipt = None
         # v0.44.0：验证结论（verified/unverifiable/failed），供 on_ok 区分
         # 「执行了但没法验证」与「验证没通过」。
         self._verification = ""
+
+    def start_timeout(self):
+        """主线程在 worker.start() 时启动看门狗计时。"""
+        if self._watchdog.timeout_seconds:
+            self._watchdog.start()
+
+    def check_timeout(self):
+        """主线程定时轮询：到期发一次 timed_out 信号。
+
+        不 interrupt 线程、不 cancel 标志——Python 无法安全强杀执行中的
+        线程，强杀会把「副作用已发生」谎报成「已取消」，文件/办公写入尤其
+        危险。这里只解除等待 + 如实告知，动作自己返回时照常记账。
+        """
+        if self._finished:
+            return False
+        fired = self._watchdog.check()
+        if fired and not self._timed_out:
+            self._timed_out = True
+            label = str(self.details.get("label") or self.name)
+            self.timed_out.emit(
+                label, int(self._watchdog.timeout_seconds), self.batch
+            )
+        return fired
 
     def cancel(self):
         """P2-16：协作取消。置标志后 run 在 execute 前检查并拦下。
@@ -175,6 +207,10 @@ class ActionWorker(QThread):
             self.failed.emit(
                 label, str(exc), isinstance(exc, capabilities.PermissionDenied), self.batch
             )
+        finally:
+            # v0.55.0（自检 B8）：无论成功/失败/授权拒绝，都停止看门狗轮询。
+            # 超时后 executor 才返回时 ok 照常 emit（如实记账），这里只停计时。
+            self._finished = True
 
 
 def _confirmation_exempt(name):
@@ -1173,8 +1209,14 @@ def main():
             安全边界不放宽：同一套 revalidate / value_key 目标复核 / execute /
             verify 都在 worker 里跑；目标变化会回到主线程重新弹确认框。
             """
+            # v0.55.0（自检 B8）：动作级超时护栏。看门狗只解除等待、如实告知，
+            # 不强杀线程（强杀会把副作用已发生谎报成已取消）。
+            action_timeout_seconds = action_timeout.effective_timeout(
+                conf.get("system", {}), name
+            )
             worker = ActionWorker(
-                name, details, policy, execute_verified, batch=batch_approved
+                name, details, policy, execute_verified, batch=batch_approved,
+                timeout_seconds=action_timeout_seconds,
             )
             # v0.48.0（自检 B14）：把「工具名#参数指纹」一起落盘，续跑按「工具 + 参数」封禁。
             action_id = chat.begin_action(
@@ -1270,17 +1312,55 @@ def main():
                 chat.resolve_action(request_id, False, text, status="cancelled")
                 voice_bar.show_status(text)
 
+            def on_timeout(label, seconds, was_batch):
+                # v0.55.0（自检 B8）：动作卡住不永久挂起整轮。解除 AI 等待 +
+                # 恢复界面 + 如实记账。动作可能仍在后台跑，绝不谎报已取消/回滚。
+                text = action_timeout.timeout_message(label, seconds)
+                chat.log_audit_event(
+                    "action_timeout", f"{name}: 执行超过 {seconds} 秒未返回",
+                    False, "动作超时护栏",
+                )
+                chat.log_action(
+                    name, label, True, text, status="timeout",
+                    action_id=action_id, plan_step=plan_step,
+                )
+                chat.resolve_action(request_id, False, text, status="timeout")
+                voice_bar.show_status(text)
+                tray.showMessage("小伴", f"「{label}」执行超时，已恢复响应", msecs=5000)
+
             worker.ok.connect(on_ok)
             worker.failed.connect(on_failed)
             worker.declined.connect(on_declined)
             worker.target_changed.connect(on_target_changed)
-            worker.finished.connect(
-                lambda w=worker: _active_action_workers.remove(w)
-                if w in _active_action_workers else None
-            )
+            worker.timed_out.connect(on_timeout)
+
+            # 主线程 QTimer 轮询 worker 看门狗（QThread 里 executor 同步阻塞时
+            # 自身事件循环转不动，必须由主线程检查）。到期只发一次信号。
+            watchdog_timer = QTimer(chat)
+            watchdog_timer.setInterval(500)
+
+            def _poll_timeout():
+                try:
+                    if worker.check_timeout():
+                        watchdog_timer.stop()
+                except Exception:
+                    watchdog_timer.stop()
+
+            watchdog_timer.timeout.connect(_poll_timeout)
+
+            def _on_worker_finished(w=worker):
+                watchdog_timer.stop()
+                watchdog_timer.deleteLater()
+                if w in _active_action_workers:
+                    _active_action_workers.remove(w)
+
+            worker.finished.connect(_on_worker_finished)
             _active_action_workers.append(worker)
             report_action(f"正在执行：{action_label}…")
+            if action_timeout_seconds:
+                watchdog_timer.start()
             worker.start()
+            worker.start_timeout()
 
         def confirm_text_entry(action_label, text, title, instruction, confirm_label):
             dialog = QDialog(None if voice_bar.listening_mode else chat)

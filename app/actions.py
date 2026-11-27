@@ -27,6 +27,62 @@ APP_PROCESS_NAMES = {
     "paint": {"mspaint.exe", "paintstudio.view.exe"},
 }
 
+# v0.55.0（自检 B7）：发现层应用的「显示名/快捷方式名 → 真实进程名」别名表。
+# 根因：此前只拿启动文件名 stem+".exe" 猜进程名，Edge 快捷方式叫
+# "Microsoft Edge.lnk" 猜出 "microsoft edge.exe"，真实是 msedge.exe → 漏判重复打开。
+# 这里只放「名字与进程名不一致」的常见软件；名字一致的走启动文件名兜底。
+APP_PROCESS_ALIASES = {
+    "microsoft edge": {"msedge.exe"},
+    "edge": {"msedge.exe"},
+    "google chrome": {"chrome.exe"},
+    "chrome": {"chrome.exe"},
+    "qq": {"qq.exe"},
+    "tim": {"tim.exe"},
+    "wechat": {"wechat.exe", "weixin.exe"},
+    "微信": {"wechat.exe", "weixin.exe"},
+    "dingtalk": {"dingtalk.exe"},
+    "钉钉": {"dingtalk.exe"},
+    "wps": {"wps.exe", "et.exe", "wpp.exe"},
+    "知乎": {"zhihu.exe"},
+    "notepad++": {"notepad++.exe"},
+    "visual studio code": {"code.exe"},
+    "code": {"code.exe"},
+    "spotify": {"spotify.exe"},
+    "telegram": {"telegram.exe"},
+    "firefox": {"firefox.exe"},
+}
+
+
+def expected_process_names(title=None, launcher=None):
+    """纯函数：按显示名 + 启动文件名推断目标进程名集合（小写 .exe）。
+
+    供 find_running_app_window 复用，便于单测；不碰任何系统 API。
+    结果宁可多放别名（可能多匹配到一个进程），也不漏——但调用方的
+    窗口标题精确相等兜底保证不会误聚焦到无关窗口。
+    """
+    wanted = set()
+    name = str(title or "").strip()
+    low = name.lower()
+    for key, names in APP_PROCESS_NAMES.items():
+        if name == APPS.get(key, ("", ""))[0]:
+            wanted.update(names)
+    # 品牌别名：标题整名或启动文件名 stem 命中。
+    stem = os.path.splitext(os.path.basename(str(launcher or "")))[0].strip().lower()
+    stem_has_alias = False
+    for alias, names in APP_PROCESS_ALIASES.items():
+        if low == alias or stem == alias:
+            wanted.update(names)
+            if stem == alias:
+                stem_has_alias = True
+    # 微信特殊中文关键词（历史行为保留）。
+    if "微信" in name or "weixin" in low or "wechat" in low:
+        wanted.update({"weixin.exe", "wechat.exe"})
+    # 兜底：启动文件名 stem + .exe（名字与进程名一致的多数软件）。
+    # 已命中别名表的 stem 不再加猜测名（如 microsoft edge.exe 并不存在）。
+    if stem and not stem_has_alias:
+        wanted.add(stem + ".exe")
+    return wanted
+
 # v0.22.0 open_app 任意应用：validate 解析到的本机应用缓存（名字小写 ->
 # (标题, 启动目标)）。execute/revalidate 优先复用缓存，miss 时重新发现，
 # 应用被卸载时会如实报错而不是带着旧路径硬启。
@@ -431,17 +487,10 @@ def find_running_app_window(title, launcher):
     except ImportError:  # pragma: no cover - 非 Windows 测试环境
         return None
 
-    wanted = set()
     name = str(title or "")
-    low = name.lower()
-    for key, names in APP_PROCESS_NAMES.items():
-        if name == APPS.get(key, ("", ""))[0]:
-            wanted.update(names)
-    if "微信" in name or "weixin" in low or "wechat" in low:
-        wanted.update({"weixin.exe", "wechat.exe"})
-    base = os.path.splitext(os.path.basename(str(launcher or "")))[0]
-    if base:
-        wanted.add(base.lower() + ".exe")
+    # v0.55.0（自检 B7）：统一走纯函数（内置表 + 品牌别名 + 启动文件名兜底），
+    # 修掉 Edge 等「显示名 ≠ 进程名」的软件漏判重复打开。
+    wanted = expected_process_names(title, launcher)
     if not wanted and not name:
         return None
 

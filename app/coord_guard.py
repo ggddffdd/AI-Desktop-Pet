@@ -26,6 +26,8 @@ import json
 import math
 
 _GEOMETRY_FIELDS = ("screen", "dpi", "work_area", "window_rect", "monitor")
+# v0.55.0（自检 B5）：多显示器虚拟桌面边界，可选字段（旧快照没有也不 fail）。
+_OPTIONAL_FIELDS = ("virtual_screen",)
 
 
 class GeometryUnavailable(RuntimeError):
@@ -56,6 +58,12 @@ def win32_probe(hwnd):
         user32 = ctypes.windll.user32
         # 进程默认 DPI 感知下 GetSystemMetrics 返回主屏物理像素。
         screen = (int(user32.GetSystemMetrics(0)), int(user32.GetSystemMetrics(1)))
+        # v0.55.0（自检 B5）：虚拟桌面四边界（左上角 + 宽高），覆盖所有副屏。
+        # SM_XVIRTUALSCREEN=76 / Y=77 / CXVIRTUALSCREEN=78 / CYVIRTUALSCREEN=79。
+        virtual_screen = (
+            int(user32.GetSystemMetrics(76)), int(user32.GetSystemMetrics(77)),
+            int(user32.GetSystemMetrics(78)), int(user32.GetSystemMetrics(79)),
+        )
         work = RECT()
         # SPI_GETWORKAREA = 0x0030
         if not user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(work), 0):
@@ -84,6 +92,7 @@ def win32_probe(hwnd):
         "work_area": list(work_area),
         "window_rect": list(window_rect),
         "monitor": monitors,
+        "virtual_screen": list(virtual_screen),
     }
 
 
@@ -98,7 +107,12 @@ def collect(hwnd, probe=None):
         raise GeometryUnavailable(f"几何探针异常：{exc}") from exc
     if not isinstance(data, dict) or any(f not in data for f in _GEOMETRY_FIELDS):
         raise GeometryUnavailable("几何快照字段不完整")
-    return {key: _norm(data[key]) for key in _GEOMETRY_FIELDS}
+    result = {key: _norm(data[key]) for key in _GEOMETRY_FIELDS}
+    # v0.55.0：可选字段有就归一收录；旧快照没有也不 fail（保持向后兼容）。
+    for key in _OPTIONAL_FIELDS:
+        if key in data and data[key] is not None:
+            result[key] = _norm(data[key])
+    return result
 
 
 def _norm(value):
@@ -118,19 +132,26 @@ def geometry_key(geometry):
     """稳定序列化的几何指纹；字段顺序固定，供逐字段审计。"""
     if not isinstance(geometry, dict):
         raise GeometryUnavailable("几何数据损坏")
-    return json.dumps(
-        {field: geometry.get(field) for field in _GEOMETRY_FIELDS},
-        sort_keys=True, ensure_ascii=False,
-    )
+    fingerprint = {field: geometry.get(field) for field in _GEOMETRY_FIELDS}
+    # v0.55.0：有虚拟桌面字段就纳入指纹（副屏接入/移出必须触发复核）。
+    for field in _OPTIONAL_FIELDS:
+        if field in geometry:
+            fingerprint[field] = geometry.get(field)
+    return json.dumps(fingerprint, sort_keys=True, ensure_ascii=False)
 
 
 def still_valid(baseline, current):
     """复核：几何任一关键字段变化即返回 False（fail closed）。"""
     if not isinstance(baseline, dict) or not isinstance(current, dict):
         return False
-    for field in ("screen", "dpi", "work_area", "window_rect", "monitor"):
+    for field in _GEOMETRY_FIELDS:
         if _norm(baseline.get(field)) != _norm(current.get(field)):
             return False
+    # v0.55.0：虚拟桌面边界也参与比对；任一侧有该字段就必须一致。
+    for field in _OPTIONAL_FIELDS:
+        if field in baseline or field in current:
+            if _norm(baseline.get(field)) != _norm(current.get(field)):
+                return False
     return True
 
 
@@ -144,6 +165,10 @@ def changed_fields(baseline, current):
     for field, label in labels.items():
         if _norm((baseline or {}).get(field)) != _norm((current or {}).get(field)):
             out.append(label)
+    if "virtual_screen" in (baseline or {}) or "virtual_screen" in (current or {}):
+        if _norm((baseline or {}).get("virtual_screen")) != _norm(
+                (current or {}).get("virtual_screen")):
+            out.append("虚拟桌面边界（多屏布局）")
     return out
 
 
@@ -162,16 +187,36 @@ def point_in_red_zone(x, y, geometry):
     """坐标是否命中红区：屏幕外 / 任务栏（工作区外）/ 显示器之外。
 
     返回 None 表示安全；否则返回中文原因（供确认/拒绝直接展示）。
+
+    v0.55.0（自检 B5）多显示器：屏幕外判定优先用虚拟桌面四边界
+    ``virtual_screen=[left, top, width, height]``，覆盖主屏 + 所有副屏；
+    没有该字段时回退到旧主屏逻辑（0,0,sw,sh）。work_area 只描述主屏，
+    对落在副屏的坐标不适用，跳过任务栏判定（副屏任务栏由窗口矩形约束兜底）。
     """
     if not isinstance(geometry, dict):
         return "几何数据缺失，无法确认点击落点"
     screen = geometry.get("screen") or []
     work = geometry.get("work_area") or []
-    if len(screen) == 2:
-        sw, sh = (_norm(screen[0]), _norm(screen[1]))
-        if not (0 <= x < sw and 0 <= y < sh):
-            return "坐标落在屏幕之外"
-    if len(work) == 4:
+    virtual = geometry.get("virtual_screen") or []
+
+    if len(virtual) == 4:
+        vl, vt, vw, vh = (_norm(v) for v in virtual)
+        if not (vl <= x < vl + vw and vt <= y < vt + vh):
+            return "坐标落在所有显示器之外"
+        on_primary = (
+            len(screen) == 2 and
+            0 <= x < _norm(screen[0]) and 0 <= y < _norm(screen[1])
+        )
+    else:
+        if len(screen) == 2:
+            sw, sh = (_norm(screen[0]), _norm(screen[1]))
+            if not (0 <= x < sw and 0 <= y < sh):
+                return "坐标落在屏幕之外"
+        on_primary = True
+
+    # 任务栏判定只对主屏有效：副屏没有 work_area 数据，不能用主屏工作区误杀
+    # 副屏的合法坐标（B5 根因：副屏 x > 主屏宽时被误判任务栏）。
+    if len(work) == 4 and on_primary:
         wl, wt, wr, wb = (_norm(v) for v in work)
         if not (wl <= x < wr and wt <= y < wb):
             return "坐标落在任务栏或工作区之外"

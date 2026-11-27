@@ -142,5 +142,71 @@ class StabilityTests(unittest.TestCase):
         self.assertFalse(coord_guard.tier_recommendation(stats)["allow_default"])
 
 
+class MultiMonitorTests(unittest.TestCase):
+    """v0.55.0 自检 B5：副屏坐标不再被主屏范围误杀。"""
+
+    def setUp(self):
+        # 主屏 1920x1080（任务栏到底 1040）+ 右侧副屏 x=1920..3840。
+        self.geo_2mon = {
+            "screen": [1920, 1080], "dpi": 96, "work_area": [0, 0, 1920, 1040],
+            "window_rect": [2100, 100, 2500, 400], "monitor": 2,
+            "virtual_screen": [0, 0, 3840, 1080],
+        }
+
+    def test_secondary_screen_point_not_rejected_as_outside(self):
+        # 副屏坐标 x=2200 超出主屏宽，但在虚拟桌面内 → 不判屏幕外。
+        self.assertIsNone(coord_guard.guard_point(2200, 250, self.geo_2mon))
+
+    def test_secondary_screen_taskbar_not_false_positive(self):
+        # 副屏 y=1060 越过主屏 work_area 底，但不是主屏 → 不判任务栏。
+        geo = dict(self.geo_2mon, window_rect=[2100, 1000, 2500, 1070])
+        self.assertIsNone(coord_guard.guard_point(2200, 1060, geo))
+
+    def test_primary_screen_taskbar_still_enforced(self):
+        # 主屏任务栏仍要拦（多屏不能把主屏护栏一起放宽）。
+        geo = dict(self.geo_2mon, window_rect=[100, 1000, 500, 1075])
+        self.assertIn("任务栏", coord_guard.guard_point(300, 1060, geo))
+
+    def test_point_outside_all_monitors_rejected(self):
+        self.assertIn(
+            "显示器之外", coord_guard.guard_point(5000, 250, self.geo_2mon)
+        )
+
+    def test_virtual_screen_change_invalidates_baseline(self):
+        base = _geometry()
+        base["virtual_screen"] = [0, 0, 3840, 1080]
+        current = _geometry()
+        current["virtual_screen"] = [0, 0, 1920, 1080]  # 副屏被拔掉
+        self.assertFalse(coord_guard.still_valid(base, current))
+        self.assertIn("多屏", "".join(coord_guard.changed_fields(base, current)))
+
+    def test_geometry_key_includes_virtual_screen(self):
+        base = _geometry()
+        base["virtual_screen"] = [0, 0, 3840, 1080]
+        current = _geometry()
+        current["virtual_screen"] = [0, 0, 5120, 1440]
+        self.assertNotEqual(
+            coord_guard.geometry_key(base), coord_guard.geometry_key(current)
+        )
+
+    def test_collect_keeps_optional_virtual_screen(self):
+        raw = _geometry()
+        raw["virtual_screen"] = [0, 0, 3840, 1080]
+        snap = coord_guard.collect(1, probe=_probe(raw))
+        self.assertEqual(snap["virtual_screen"], [0, 0, 3840, 1080])
+
+    def test_old_snapshot_without_optional_field_still_valid(self):
+        # 向后兼容：旧快照没有 virtual_screen，与同样旧的当前快照比对仍有效。
+        self.assertTrue(coord_guard.still_valid(_geometry(), _geometry()))
+
+    def test_negative_origin_virtual_screen(self):
+        # 副屏在主屏左侧（虚拟桌面左边界为负）也要能点。
+        geo = dict(
+            self.geo_2mon, window_rect=[-1800, 100, -1400, 400],
+            virtual_screen=[-1920, 0, 3840, 1080],
+        )
+        self.assertIsNone(coord_guard.guard_point(-1600, 250, geo))
+
+
 if __name__ == "__main__":
     unittest.main()
