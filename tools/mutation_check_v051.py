@@ -7,6 +7,9 @@
 import shutil
 import subprocess
 import sys
+
+sys.path.insert(0, str(__import__('pathlib').Path(__file__).resolve().parent))
+from _mutation_locate import resolve_mutation_path  # noqa: E402
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -109,7 +112,7 @@ def run(module):
 def main():
     failures = []
     for rel, bak, old, new, target, label in MUTATIONS:
-        path = ROOT / rel
+        path = Path(resolve_mutation_path(ROOT, rel, old))
         backup = path.with_suffix(path.suffix + bak)
         shutil.copy2(path, backup)
         text = path.read_text(encoding="utf-8")

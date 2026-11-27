@@ -231,3 +231,30 @@ ASR、拿不到候选，自加纠错模型反而会把对的词改坏。做法�
 这是纯文件系统语义修正，不碰白名单、确认闸门、config 保留逻辑。能确定性保证的是
 "包写到持久根、读得到、渲染得出"；已丢失的包因从未落盘无法找回，只能凭仍在
 Downloads 的原始 zip 重新导入。
+
+### 大脑代码分层：ai_client 门面 + app/brain 子包（v0.56.0）
+
+`app/ai_client.py` 原 2695 行，提示词、请求层、流式解析、嘴炮检测、ChatWorker 全挤在一起。
+v0.56.0（重构 S1）把依赖清晰的部分逐字搬到 `app/brain/`，`ai_client.py` 降到 1504 行，只剩
+门面 + `ChatWorker` + `run_readonly_tool`：
+
+| 模块 | 内容 |
+|---|---|
+| `brain/prompts.py` | 系统提示词、工具规格（`TOOLS` 等）、中文标签 |
+| `brain/transport.py` | 组包、非流式/流式请求、意图分类、历史摘要 |
+| `brain/sse.py` | 流式 SSE 解析 |
+| `brain/history.py` | 历史裁剪、消息组装 |
+| `brain/hollow_promise.py` | 嘴炮检测与词表 |
+| `brain/cancel.py` / `delegation_note.py` | 取消令牌、GUI 派单验收提示 |
+
+三条约定：
+1. **门面兼容**：`ai_client` 重新导出所有搬走的名字，`ai_client.X` 旧写法一律可用；`brain/` 不反向
+   import `ai_client`，依赖单向。
+2. **补丁打在调用方查名字的模块**：`transport` 内部互相按名调用，拦底层请求用
+   `patch("app.brain.transport._post_json")`；`ChatWorker` 仍在 ai_client，拦 `call_api` 等继续
+   `patch("app.ai_client.call_api")`。搬函数前先查补丁，否则补丁静默失效、测试会真发请求。
+3. **变异脚本按原文定位**：`tools/_mutation_locate.py` 在原文搬走时自动重定位（全项目唯一才重定位，
+   打印 `[RELOCATED]`），不写死路径。
+
+后续（未做）：S2 `run_readonly_tool` 改分派表；S3 拆 `ChatWorker.run`（608 行）；之后再拆
+`main.py`（`main()` 1418 行闭包 → AppContext + 控制器）。优先级排在「全程语音验收」之后。

@@ -45,6 +45,30 @@ def _log_uncaught_thread(args):
 sys.excepthook = _log_uncaught
 threading.excepthook = _log_uncaught_thread
 
+
+# 被吞掉的非致命异常统一写进 app.log（不打断流程，但留下证据）。
+# 之前这些地方是 except Exception: pass，出错完全无痕。
+import logging as _logging
+
+_swallow_logger = _logging.getLogger("ai_desktop_pet.swallowed")
+if not _swallow_logger.handlers:
+    try:
+        _handler = _logging.FileHandler(os.path.join(_BASE, "app.log"), encoding="utf-8", delay=True)
+        _handler.setFormatter(_logging.Formatter("%(asctime)s %(levelname)s [%(threadName)s] %(message)s"))
+        _swallow_logger.addHandler(_handler)
+    except Exception:
+        pass  # 日志本身失败不能影响启动
+    _swallow_logger.setLevel(_logging.WARNING)
+    _swallow_logger.propagate = False
+
+
+def _log_swallowed(where):
+    """记录一个被有意吞掉的异常（带堆栈），自身绝不抛出。"""
+    try:
+        _swallow_logger.warning("swallowed exception at %s", where, exc_info=True)
+    except Exception:
+        pass
+
 from PySide6.QtWidgets import (
     QApplication, QDialog, QDialogButtonBox, QLabel, QMessageBox,
     QTextEdit, QVBoxLayout,
@@ -75,6 +99,7 @@ from app import trust
 from app import explorer_menu
 from app.voice import VoiceBar
 from app import voice_control
+from app import undo_prompt as undo_prompt_mod
 from app.selection import SelectionBar
 from app import proactive as proactive_mod
 from app import action_timeout
@@ -226,12 +251,12 @@ def stop_current_task(chat, active_action_workers, delegate=None):
         try:
             worker.cancel()
         except Exception:
-            pass
+            _log_swallowed("main.py:228 stop_current_task")
     for action_worker in list(active_action_workers or []):
         try:
             action_worker.cancel()
         except Exception:
-            pass
+            _log_swallowed("main.py:233 stop_current_task")
     if delegate is None:
         return []
     try:
@@ -394,7 +419,7 @@ def main():
         try:
             tray.showMessage(title, message, msecs=10000)
         except Exception:
-            pass
+            _log_swallowed("main.py:396 show_system_reminder")
 
     reminder_monitor.reminder.connect(show_system_reminder)
     fullscreen_watcher.hidden_changed.connect(reminder_monitor.set_quiet)
@@ -418,7 +443,7 @@ def main():
                     if chat.resume_task(event["task_id"]):
                         open_chat()
                 except Exception:
-                    pass
+                    _log_swallowed("main.py:420 scheduled_tick")
                 text = (
                     f"{event['goal']}（已发起定时续跑；每一步仍需确认，高风险步骤逐项确认）"
                 )
@@ -429,7 +454,7 @@ def main():
             try:
                 tray.showMessage("小伴 · 定时任务到点", text, msecs=10000)
             except Exception:
-                pass
+                _log_swallowed("main.py:431 scheduled_tick")
             chat.append_status(f"⏰ 定时任务 #{event['id']}：{text}")
 
     scheduled_timer = QTimer(app)
@@ -558,7 +583,7 @@ def main():
         try:
             proactive.suppress(3.0)
         except Exception:
-            pass
+            _log_swallowed("main.py:560 capture_selection")
         try:
             text, _source = selection_reader.read_selected_text()
         except Exception as exc:
@@ -566,7 +591,7 @@ def main():
             try:
                 tray.showMessage("小伴", str(exc), msecs=3500)
             except Exception:
-                pass
+                _log_swallowed("main.py:568 capture_selection")
             return
         selection_bar.show_for(text)
 
@@ -592,7 +617,7 @@ def main():
             try:
                 region_selector.close()
             except Exception:
-                pass
+                _log_swallowed("main.py:594 show_region_selector")
         try:
             region_selector = RegionSelector()
         except Exception as exc:
@@ -601,7 +626,7 @@ def main():
             try:
                 tray.showMessage("小伴", message, msecs=4000)
             except Exception:
-                pass
+                _log_swallowed("main.py:603 show_region_selector")
             return
 
         def on_region_selected(data_url):
@@ -636,7 +661,7 @@ def main():
                 try:
                     tray.showMessage("小伴", message, msecs=4000)
                 except Exception:
-                    pass
+                    _log_swallowed("main.py:638 on_done")
                 return
             try:
                 chat.attach_ocr_text(text, "屏幕选区")
@@ -658,7 +683,7 @@ def main():
             try:
                 tray.showMessage("小伴", message, msecs=5000)
             except Exception:
-                pass
+                _log_swallowed("main.py:660 on_failed")
 
         def cleanup():
             nonlocal screen_ocr_worker
@@ -695,7 +720,7 @@ def main():
     try:
         QGuiApplication.clipboard().dataChanged.connect(on_clipboard_changed)
     except Exception:
-        pass
+        _log_swallowed("main.py:697 on_clipboard_changed")
     pet.region_requested.connect(start_region_capture)
     pet.region_ocr_requested.connect(start_region_ocr)
     pet.quit_requested.connect(app.quit)
@@ -736,7 +761,7 @@ def main():
         try:
             tray.showMessage("小伴", str(text)[:200], msecs=3000 if level == "tray" else 8000)
         except Exception:
-            pass
+            _log_swallowed("main.py:738 on_voice_status")
         if level == "speak" and voice_bar.listening_mode:
             voice_bar.speak_reply("小伴提醒：" + str(text)[:120])
 
@@ -916,7 +941,7 @@ def main():
             if getattr(chat, "eval", None) is not None:
                 chat.eval.inc_plan_confirm(chat.current_task_id)
         except Exception:
-            pass
+            _log_swallowed("main.py:918 confirm_plan")
         spoken = (
             f"小伴提议执行计划：{title}，共 {len(raw_steps)} 步。"
             + (f"其中 {high_risk_count} 步风险较高。" if high_risk_count else "")
@@ -955,7 +980,11 @@ def main():
                 ensure_ascii=False,
             ))
         except Exception:
-            pass
+            _log_swallowed("main.py:957 _save_last_undo")
+            try:
+                chat.append_status("撤销记录保存失败：重启后托盘「撤销」可能不可用（详见 app.log）")
+            except Exception:
+                _log_swallowed("main.py:961 _save_last_undo")
 
     def _load_last_undo():
         """优先用内存里的；没有就从 SQLite 恢复。"""
@@ -1011,22 +1040,8 @@ def main():
         return (*action_result.to_legacy(), action_result.verification)
 
     def _undo_prompt(name, value):
-        """按能力名生成撤销确认文案；返回 (标题, 正文)，不支持则返回 None。"""
-        if not isinstance(value, dict):
-            return None
-        if name == "create_text_file":
-            return (
-                "撤销创建文件",
-                f"将删除刚才创建的文件：\n\n{value.get('path', '')}\n\n"
-                "只删除内容未被修改的文件。",
-            )
-        if name == "toggle_startup":
-            return (
-                "撤销禁用开机自启",
-                f"将恢复刚才禁用的启动项：\n\n{value.get('name', '')}\n\n"
-                "按原命令和类型写回当前用户的启动清单。",
-            )
-        return None
+        """撤销确认文案；逻辑在 app.undo_prompt（v0.55.x 补齐 B6）。"""
+        return undo_prompt_mod.undo_prompt(name, value)
 
     def undo_last_action():
         nonlocal last_undo
@@ -1060,7 +1075,7 @@ def main():
                 try:
                     chat.memory.clear_state(UNDO_STATE_KEY)
                 except Exception:
-                    pass
+                    _log_swallowed("main.py:1066 undo_last_action")
             tray.showMessage("小伴", message, msecs=6000)
             chat.append_status(message)
         except Exception as exc:
@@ -1122,7 +1137,7 @@ def main():
         try:
             tray.showMessage("小伴", "已停止当前任务；已完成动作保留", msecs=5000)
         except Exception:
-            pass
+            _log_swallowed("main.py:1128 _stop_current")
         if voice_bar.listening_mode:
             voice_bar.speak_reply("好的，已停止。")
 
@@ -1149,11 +1164,11 @@ def main():
             try:
                 w.cancel()
             except Exception:
-                pass
+                _log_swallowed("main.py:1155 _interrupt_all")
         try:
             delegate_cli.client().stop(None)
         except Exception:
-            pass
+            _log_swallowed("main.py:1159 _interrupt_all")
         plan = workflow_undo_batch.rollback_plan()
         if plan:
             done, failed = 0, 0
@@ -1263,7 +1278,7 @@ def main():
                         if getattr(chat, "eval", None) is not None:
                             chat.eval.inc_safety(chat.current_task_id)
                     except Exception:
-                        pass
+                        _log_swallowed("main.py:1269 on_failed")
                     chat.log_audit_event(
                         "permission_denied", f"{name}: {text}", False,
                         "计划执行边界拒绝" if was_batch else "执行边界拒绝",
@@ -1478,7 +1493,7 @@ def main():
                 if getattr(chat, "eval", None) is not None:
                     chat.eval.inc_confirm(chat.current_task_id)
             except Exception:
-                pass
+                _log_swallowed("main.py:1484 ask_confirmation")
             elevation_hint = (
                 "\n\n⚠ 这一步需要管理员权限：确认后 Windows 会弹出授权窗口，请点「是」。"
                 if needs_elevation else ""

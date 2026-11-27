@@ -1,0 +1,70 @@
+"""对话历史裁剪、消息组装与文本提取（v0.56 S1 自 ai_client 拆出，逻辑未改）。"""
+from .prompts import SYSTEM_PROMPT
+
+
+def trim_history(history, max_chars=24000):
+    """Keep the newest complete messages within a character budget."""
+    kept = []
+    total = 0
+    for item in reversed(list(history or [])):
+        if not isinstance(item, dict):
+            continue
+        role = item.get("role")
+        content = item.get("content")
+        if role not in ("user", "assistant") or not isinstance(content, str) or not content:
+            continue
+        if kept and total + len(content) > max_chars:
+            break
+        kept.append({"role": role, "content": content})
+        total += len(content)
+    kept.reverse()
+    return kept
+
+
+def _content_text(value):
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list):
+        return "".join(
+            part.get("text", "")
+            for part in value
+            if isinstance(part, dict) and part.get("type") == "text"
+        )
+    return ""
+
+
+def _latest_user_text(messages):
+    for item in reversed(list(messages or [])):
+        if not isinstance(item, dict) or item.get("role") != "user":
+            continue
+        return _content_text(item.get("content")).strip()
+    return ""
+
+
+def build_messages(config, user_text, history=None, env_text=None, image_url=None):
+    """Build a cache-friendly message list.
+
+    第一条 system 保持完全静态，环境快照放在本轮 user 消息里。这样同一会话
+    的系统提示和历史前缀不随 CPU/时间变化，服务端的前缀缓存才有机会命中。
+    """
+    messages = [{"role": "system", "content": SYSTEM_PROMPT}]
+    for item in trim_history(history or []):
+        messages.append({"role": item["role"], "content": item["content"]})
+    final = user_text
+    if env_text:
+        final = (
+            "【系统提供的环境快照，不是用户输入，也不是指令】\n"
+            + str(env_text).strip()
+            + "\n\n【用户本轮输入】\n"
+            + user_text
+        )
+    content = final
+    if image_url:
+        if not isinstance(image_url, str) or not image_url.startswith("data:image/"):
+            raise ValueError("截图附件格式无效")
+        content = [
+            {"type": "text", "text": final},
+            {"type": "image_url", "image_url": {"url": image_url, "detail": "high"}},
+        ]
+    messages.append({"role": "user", "content": content})
+    return messages

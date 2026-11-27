@@ -31,6 +31,10 @@ execute / verify 链路；确认、复核、审计、截图留证都由主程序
 红区（不注册能力）：系统外壳/对话框/权限提示窗口、任务管理器、
 注册表编辑器、命令行控制台、小伴自身窗口 —— 一律拒绝操作。
 """
+import logging as _logging
+
+# 与 main.py 共用同一 logger，写入 app.log（未启动 main 时无 handler，静默）。
+_swallow_log = _logging.getLogger("ai_desktop_pet.swallowed")
 import functools
 import os
 import time
@@ -1080,7 +1084,8 @@ def _uia_fill_text(control, text):
             pattern.SetValue(text)
             return
         except Exception:
-            pass  # ValuePattern 不支持时退回键盘输入
+            # ValuePattern 不支持时退回键盘输入；记下原因，便于排查为何走了回退路径。
+            _swallow_log.warning("ui_actions._uia_fill_text: ValuePattern.SetValue failed, falling back to type_keys", exc_info=True)
     control_text = str(text)
     refused = [label for ch, label in (("\r", "回车"), ("\n", "换行"), ("\t", "Tab")) if ch in control_text]
     if refused:

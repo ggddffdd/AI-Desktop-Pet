@@ -97,7 +97,7 @@ class ChatIntentWorkerTests(unittest.TestCase):
         worker.finished_ok.connect(lambda text: result.update(ok=text))
         with patch.object(ai_client, "classify_user_intent", side_effect=RuntimeError("offline")), \
              patch.object(ai_client, "call_api", return_value={"content": "你好呀"}), \
-             patch.object(worker, "status_message") if hasattr(worker, "status_message") else patch.object(ai_client, "_post_json"):
+             patch.object(worker, "status_message") if hasattr(worker, "status_message") else patch("app.brain.transport._post_json"):
             worker.start()
             worker.wait(5000)
             self.app.processEvents()

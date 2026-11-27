@@ -13,6 +13,9 @@ import os
 import subprocess
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _mutation_locate import resolve_mutation_path  # noqa: E402
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PY = sys.executable
 
@@ -292,7 +295,7 @@ def main():
         print("没有匹配的变异：", only)
         return 1
     for mutation in selected:
-        path = os.path.join(ROOT, mutation["file"])
+        path = resolve_mutation_path(ROOT, mutation["file"], mutation["old"])
         with open(path, "rb") as fh:
             original = fh.read()
         before = hashlib.sha256(original).hexdigest()

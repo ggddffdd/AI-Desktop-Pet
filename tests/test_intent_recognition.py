@@ -77,7 +77,7 @@ class StructuredIntentRequestTests(unittest.TestCase):
             })}}]}
 
         config = {"ai": {"api_key": "test", "provider": "deepseek"}}
-        with patch.object(ai_client, "_post_json", side_effect=fake_post):
+        with patch("app.brain.transport._post_json", side_effect=fake_post):
             result = ai_client.classify_user_intent(config, "你好", [])
         self.assertEqual(result["kind"], "chat")
         self.assertNotIn("tools", captured)

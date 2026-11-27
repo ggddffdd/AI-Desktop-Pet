@@ -7,6 +7,9 @@ import os
 import subprocess
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _mutation_locate import resolve_mutation_path  # noqa: E402
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PY = sys.executable
 
@@ -59,7 +62,7 @@ def run_test(target):
 def main():
     failed = []
     for mutation in MUTATIONS:
-        path = os.path.join(ROOT, mutation["file"])
+        path = resolve_mutation_path(ROOT, mutation["file"], mutation["old"])
         with open(path, "r", encoding="utf-8") as fh:
             original = fh.read()
         count = original.count(mutation["old"])

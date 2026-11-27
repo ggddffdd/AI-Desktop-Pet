@@ -78,6 +78,16 @@ hiddenimports = [
     # v0.9.0 文件操作 + 办公文档引擎
     "app.file_ops",
     "app.office_ops",
+    # v0.56 S1：ai_client 拆出的 app/brain 子包 + v0.55.1 托盘撤销文案（均为静态 import，显式列出防漏收）
+    "app.brain",
+    "app.brain.cancel",
+    "app.brain.history",
+    "app.brain.sse",
+    "app.brain.prompts",
+    "app.brain.hollow_promise",
+    "app.brain.transport",
+    "app.brain.delegation_note",
+    "app.undo_prompt",
     "openpyxl",
     "openpyxl.utils.cell",
     "docx",

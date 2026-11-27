@@ -469,8 +469,14 @@ def undo(name, value):
     if name == "copy_file":
         dst = value.get("dst")
         if dst and os.path.isfile(dst):
-            os.remove(dst)
-            return f"已撤销复制（删除副本）：{dst}"
+            # 副本移入回收站而非 os.remove 直删：复制后用户可能编辑过副本，
+            # 直删会连同这些改动永久丢失，与「删除一律走回收站」原则不一致。
+            if send2trash is None:
+                raise RuntimeError("回收站组件不可用，已取消撤销（副本保留）")
+            send2trash.send2trash(dst)
+            if os.path.exists(dst):
+                raise RuntimeError("副本移入回收站失败，未删除")
+            return f"已撤销复制（副本已移入回收站）：{dst}"
         raise ValueError("副本不存在，无需撤销")
 
     if name == "move_path":

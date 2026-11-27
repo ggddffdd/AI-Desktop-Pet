@@ -15,7 +15,7 @@ CONFIG = {
 
 
 class SummaryTests(unittest.TestCase):
-    @patch("app.ai_client._post_json")
+    @patch("app.brain.transport._post_json")
     def test_summary_request_has_no_tools_and_keeps_context(self, mock_post):
         mock_post.return_value = {
             "choices": [{"message": {"role": "assistant", "content": " 更新后的摘要 "}}]
@@ -38,7 +38,7 @@ class SummaryTests(unittest.TestCase):
         self.assertIn("旧摘要", prompt)
         self.assertIn("称呼我老张", prompt)
 
-    @patch("app.ai_client._post_json")
+    @patch("app.brain.transport._post_json")
     def test_summary_is_bounded_by_max_chars(self, mock_post):
         mock_post.return_value = {
             "choices": [{"message": {"role": "assistant", "content": "x" * 500}}]
@@ -48,7 +48,7 @@ class SummaryTests(unittest.TestCase):
         )
         self.assertEqual(len(result), 200)
 
-    @patch("app.ai_client._post_json")
+    @patch("app.brain.transport._post_json")
     def test_pre_cancelled_summary_does_not_call_network(self, mock_post):
         token = ai_client.CancelToken()
         token.cancel()

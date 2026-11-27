@@ -243,6 +243,60 @@ class DirMoveCopyTests(unittest.TestCase):
                     file_ops.validate("move_path", {"src": src, "dst": src})
 
 
+class UndoCopyTests(unittest.TestCase):
+    """撤销复制必须把副本移入回收站，绝不 os.remove 直删（改坏必红判据）。"""
+
+    def _copied(self, folder):
+        src = os.path.join(folder, "src.txt")
+        with open(src, "w", encoding="utf-8-sig") as handle:
+            handle.write("payload")
+        dst = os.path.join(folder, "dst.txt")
+        _label, value = file_ops.validate("copy_file", {"src": src, "dst": dst})
+        file_ops.revalidate("copy_file", value)
+        file_ops.execute("copy_file", value)
+        return src, dst, value
+
+    def test_undo_copy_uses_recycle_bin_not_permanent(self):
+        with tempfile.TemporaryDirectory() as folder:
+            with patch("app.file_ops.whitelist_roots", return_value=[folder]):
+                src, dst, value = self._copied(folder)
+                # 模拟用户复制后编辑过副本：撤销也不能让这些改动永久丢失
+                with open(dst, "a", encoding="utf-8") as handle:
+                    handle.write(" edited")
+
+                def fake_trash(path):
+                    os.replace(path, path + ".trashed")  # 模拟进回收站：文件离开原位
+
+                with patch("app.file_ops.send2trash.send2trash", side_effect=fake_trash) as trash, \
+                     patch("app.file_ops.os.remove") as remove:
+                    msg = file_ops.undo("copy_file", value)
+                trash.assert_called_once_with(dst)
+                remove.assert_not_called()
+                self.assertIn("回收站", msg)
+                self.assertFalse(os.path.exists(dst))
+                self.assertTrue(os.path.isfile(src))  # 源文件不受影响
+
+    def test_undo_copy_fail_closed_when_send2trash_missing(self):
+        with tempfile.TemporaryDirectory() as folder:
+            with patch("app.file_ops.whitelist_roots", return_value=[folder]):
+                _src, dst, value = self._copied(folder)
+                with patch("app.file_ops.send2trash", None), \
+                     patch("app.file_ops.os.remove") as remove:
+                    with self.assertRaises(RuntimeError):
+                        file_ops.undo("copy_file", value)
+                remove.assert_not_called()
+                self.assertTrue(os.path.isfile(dst))  # 不退回直删，副本保留
+
+    def test_undo_copy_reports_failure_if_file_still_there(self):
+        with tempfile.TemporaryDirectory() as folder:
+            with patch("app.file_ops.whitelist_roots", return_value=[folder]):
+                _src, dst, value = self._copied(folder)
+                with patch("app.file_ops.send2trash.send2trash"):  # 什么也没移走
+                    with self.assertRaises(RuntimeError):
+                        file_ops.undo("copy_file", value)
+                self.assertTrue(os.path.isfile(dst))
+
+
 class DeleteTests(unittest.TestCase):
     def test_delete_uses_recycle_bin_not_permanent(self):
         """删除必须走 send2trash，绝不 os.remove（改坏必红判据）。"""

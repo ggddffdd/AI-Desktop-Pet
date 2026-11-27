@@ -1,5 +1,78 @@
 # 更新日志
 
+## v0.56.0 — 2026-11-28 — 重构 S1：ai_client.py 拆出 app/brain/ 子包
+
+按 `拆分方案-main-ai_client.md` 的 S1 阶段，把 `app/ai_client.py` 中依赖清晰的部分搬到
+新子包 `app/brain/`。**只搬代码不改逻辑**（逐字复制）；`ai_client.py` 作为门面重新导出全部
+搬走的名字，`chat_panel.py`、tests、tools 中 `ai_client.X` 的旧写法不受影响。
+
+- **规模**：`ai_client.py` 2695 → 1553 行（−1142，−42%）。
+- **新模块**（`app/brain/`）：
+  - `cancel.py`：`CancelToken`、`RequestCancelled`、`_is_retryable_readonly_error`
+  - `history.py`：`trim_history`、`_content_text`、`_latest_user_text`
+  - `sse.py`：`_is_complete_tool_call`、`_consume_sse`
+  - `prompts.py`：`SYSTEM_PROMPT`、`SUMMARY_SYSTEM_PROMPT`、`_READONLY_TOOLS`、`TOOLS`、
+    `SIDE_EFFECT_TOOLS`、`TOOL_LABELS`、`tool_label`
+  - `hollow_promise.py`：`_looks_like_hollow_promise` 与 5 个 `_HOLLOW_*` 词表
+  - `transport.py`：`_post_json`、`_request_parts`、`call_api`、`call_api_stream`、
+    `classify_user_intent`、`summarize_history`
+- **测试打补丁迁移**：补丁必须打在「调用方查名字的模块」上。`_post_json` 由 transport 内部调用，
+  7 处 `patch("app.ai_client._post_json")` 改为 `patch("app.brain.transport._post_json")`
+  （test_chat_intent_worker / test_intent_recognition / test_model_name_resolution /
+  test_summary / test_usage）。`call_api` / `call_api_stream` / `classify_user_intent` 由仍在
+  ai_client 的 `ChatWorker` 调用，原补丁路径保持有效，未改。
+- **变异脚本定位改造**：新增 `tools/_mutation_locate.py`（`resolve_mutation_path`）——原文在登记
+  文件恰好 1 处则照旧；否则全项目恰好 1 个文件 1 处才重定位并打印 `[RELOCATED]`；其余交回原有
+  计数检查报错，绝不猜测。29 个 `mutation_check_*.py` 改用它（v049 / v050 / v055 定位方式不同且不
+  涉及搬迁，未改）。
+- **静态核对**：33 个变异脚本共 321 个变异点，28 个自动重定位到 `app/brain/`，无新增失效。
+  早已失效的 3 个（与本次无关，待修）：v015 `app/voice.py` 命中 2 处、v018 `app/coord_guard.py`
+  命中 0 处（v0.55 加 `virtual_screen` 后原文变化）、v037 `app/capabilities.py` 命中 2 处。
+
+验证：
+- 已做：每步 AST 解析通过；门面导出名集合搬迁前后一致（无名字丢失）；新模块无未解析名字；
+  变异点逐条静态核对。
+- **全量 pytest：大哥本机实跑全部通过**（2026-11-28 00:13）。
+- 打包：`packaging/AI-Desktop-Pet.spec` hiddenimports 已补 `app.brain` 及 7 个子模块 + `app.undo_prompt`；
+  `build.ps1` 版本 0.55.0 → 0.56.0。重打包 / secret scan / release gate 待大哥点头后执行。
+- 未单独实跑：变异脚本与 e2e（以全量 pytest 通过为准；语音链路待真机全程语音验收）。
+
+S1 收尾（已完成）：`build_messages` 并入 `history.py`，`gui_acceptance_note` 拆到 `delegation_note.py`；
+删除 ai_client 中已无用的 `import re` / `import urllib.error` / `import urllib.request`（全项目无 `ai_client.re` /
+`ai_client.urllib` 用法）。`ai_client.py` 最终 2695 → 1504 行（−44%）。`build_messages` 的 3 处补丁仍打在
+`app.ai_client`：chat_panel 按 `ai_client.build_messages` 属性调用，补丁照常生效，未改。S2：`run_readonly_tool` 改分派表（先迁 15 处补丁）。S3：`ChatWorker`。
+
+## v0.55.1 — 2026-11-27 — 审核修补：撤销复制走回收站 + 静默异常留痕 + 托盘撤销补齐（B6）
+
+外部代码审核后的小修补包，全是防护性改动，不改变模型可见的工具面，也不放宽任何权限。
+
+- **撤销复制改走回收站（`app/file_ops.py`）**：`undo("copy_file")` 此前用 `os.remove`
+  直删副本——复制后若编辑过副本，改动会永久丢失，与「删除一律走回收站」原则不一致。
+  现改为 `send2trash`；回收站组件不可用时抛错取消（fail closed，副本保留，不退回直删）；
+  移入后副本仍在原位则报失败，不谎报成功。提示文案改为「副本已移入回收站」。
+- **静默异常留痕（`main.py`、`app/ui_actions.py`）**：`main.py` 22 处
+  `except Exception: pass` 改为 `_log_swallowed(位置)`，带堆栈写入项目目录 `app.log`
+  （logger `ai_desktop_pet.swallowed`，`*.log` 已在 .gitignore）；流程不变、不打断。
+  撤销记录写 SQLite 失败时额外在聊天面板提示「重启后托盘撤销可能不可用」。
+  保留 3 处有意的 `pass`：crash.log 兜底本身、日志函数内部两处（防日志自身抛错）。
+  `ui_actions._uia_fill_text` 中 ValuePattern 写入失败退回键盘输入时也记一条警告（A6 回退路径可追溯）。
+- **B6 托盘撤销补齐（新增 `app/undo_prompt.py`）**：托盘「撤销」此前只给创建文件 /
+  开机自启生成确认文案，文件引擎与办公引擎已实现的撤销在托盘里一律显示「暂不支持」。
+  确认文案抽成纯函数，覆盖 `UNDOABLE_ACTIONS` 全部 8 类（追加/覆盖/写表格/写文档提示
+  「写入后的其他修改也会被还原」；复制提示进回收站；移动提示原位置有同名会拒绝）；
+  撤销所需信息不全（如缺备份路径）返回 None，不弹注定失败的确认框。`main.py` 的
+  `_undo_prompt` 改为委托调用，`undo_last_action` 执行链不变。
+- **文档**：`docs/SELF-AUDIT-20261126.md` 2.1 / 2.2 节表格新增「状态」列，21 条逐条标注
+  修复版本；A1 / A2 / B1 / B2 / B6 标「待真机验收」。
+
+验证：
+- 新增判据 8 条：`tests/test_file_ops.py::UndoCopyTests` 3 条（进回收站且不 os.remove、
+  组件缺失 fail closed、移入失败不谎报）+ `tests/test_undo_prompt.py` 5 条（遍历
+  `UNDOABLE_ACTIONS` 必须都有文案——新增可撤销动作忘写文案即红）。
+- 已做：全部改动文件语法解析通过；`undo_prompt` 纯函数样例手工核对。
+- **全量 pytest：随 v0.56.0 一并实跑全部通过**（2026-11-28）。真机验收（托盘撤销一次追加写入、
+  一次复制）待做；本版不单独打包，随 v0.56.0 发布。
+
 ## v0.55.0 — 2026-11-27 — 稳定性收尾：动作超时护栏 + 多屏坐标 + 通用防重复打开
 
 清掉 SELF-AUDIT 阶段 0/1/2 遗留的三条会使任务失败/偏离的缺陷，全是防护性改动，

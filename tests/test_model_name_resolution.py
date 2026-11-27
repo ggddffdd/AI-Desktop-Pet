@@ -79,7 +79,7 @@ class RequestPartsSanitizationTests(unittest.TestCase):
         _url, payload, _key, _timeout = ai_client._request_parts(cfg, [])
         self.assertEqual(payload["model"], "my-custom-model-2026")
 
-    @patch("app.ai_client._post_json")
+    @patch("app.brain.transport._post_json")
     def test_intent_classification_sanitized(self, mock_post):
         # 意图分类走 _request_parts，坏显示名同样不得漏到 payload。
         mock_post.return_value = {

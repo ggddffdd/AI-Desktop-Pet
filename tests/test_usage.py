@@ -55,7 +55,7 @@ class UsageTests(unittest.TestCase):
                                                     "input_cache_miss": 0,
                                                     "output": 0}))
 
-    @patch("app.ai_client._post_json")
+    @patch("app.brain.transport._post_json")
     def test_call_api_attaches_usage(self, mock_post):
         mock_post.return_value = {
             "choices": [{"message": {"role": "assistant", "content": "ok"}}],
