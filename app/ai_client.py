@@ -36,6 +36,24 @@ _READONLY_TOOLS = [
     {
         "type": "function",
         "function": {
+            "name": "network_diagnose",
+            "description": "Diagnose why the network feels slow or broken with measured evidence. Checks: connectivity (ping the default gateway and a fixed public IP for latency/packet loss, distinguishing local-link from internet failure), dns (resolve a fixed public domain and time it), route (optional tracert hop count), ports (optional top listening ports). Read-only: targets are fixed by the tool and cannot be supplied by the caller; it never changes network settings, sends payloads, or escalates privileges. Unmeasured items are reported as unavailable, never as normal. Use this FIRST for 'network is slow / broken / cannot access the internet' before calling network_repair.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "checks": {
+                        "type": "array",
+                        "items": {"type": "string", "enum": ["connectivity", "dns", "route", "ports"]},
+                        "description": "Which read-only checks to run. Defaults to connectivity and dns. Add route or ports when needed.",
+                    },
+                },
+                "required": [], "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "maintenance_checkup",
             "description": "Run one read-only PC maintenance checkup across CPU, memory, fixed disks, top processes, startup count, network adapters, uptime and privacy-minimized faults from the last 24 hours. Returns measured evidence, heuristic findings and the next read-only tool to consider. It never repairs, scans or arms Temp cleanup, selects an agent, dispatches, sends, or claims internet reachability. Use first for general health/optimization requests; targeted fixes still use their specific diagnostic tools.",
             "parameters": {
@@ -360,6 +378,7 @@ SIDE_EFFECT_TOOLS = frozenset(capabilities.action_names()) | {
 
 TOOL_LABELS = {
     "get_system_status": "读取系统状态",
+    "network_diagnose": "网络诊断",
     "maintenance_checkup": "电脑维护体检",
     "get_active_window_text": "读取当前窗口",
     "get_top_processes": "读取高占用进程",
@@ -475,7 +494,7 @@ SYSTEM_PROMPT = (
     "mouse_click/adjust_volume/media_control/open_file/focus_app/open_website）、"
     "派活（delegate_cli/delegate_gui/delegate_stop/agent_register/agent_scan/list_agents）、"
     "系统维护（clean_temp_files/end_process/toggle_startup/rebuild_index/network_repair/open_settings）、"
-    "只读感知（maintenance_checkup 统一体检、系统状态/进程/磁盘/启动项/故障事件、observe_screen、get_active_window_text、"
+    "只读感知（maintenance_checkup 统一体检、network_diagnose 网络诊断、系统状态/进程/磁盘/启动项/故障事件、observe_screen、get_active_window_text、"
     "read_ui_tree/ui_read_control/diagnose_uia、browser_read、search_files、read_document、"
     "clipboard_read、list_start_menu_apps、scan_temp_cleanup）。"
     "派单是可选手段，不是唯一出路：需要专门 Agent 的能力（命令行 Agent 跑批处理、GUI Agent 的专项任务），"
@@ -528,6 +547,7 @@ SYSTEM_PROMPT = (
     "结束进程只能用 end_process：PID 和名称必须来自刚刚 get_top_processes 的真实结果，绝不编造 PID；要结束某个具体应用时，先给 get_top_processes 传 name 参数按名称查找（空闲应用 CPU≈0，永远进不了 CPU 排名，只按 CPU 查会误报「应用没在运行」）；它只允许结束常见桌面应用，系统关键进程、Windows 目录里的程序和小伴自己都会被拒绝，执行前有单独确认。用户没有明确说要结束某个进程时，只报告占用情况，不要主动结束。"
     "禁用开机自启只能用 toggle_startup，名称必须来自 get_startup_entries 里来源为「注册表·当前用户·Run」的真实项目；原命令会保留，用户可用「撤销上次用户操作」恢复。它不能改其他位置或别人的启动项。"
     "用户说文件搜索找不到最近的文件或索引旧了，才调用 rebuild_index 重建本机文件元数据索引；这只更新索引，不改动用户的文件。"
+    "用户说网络慢、卡、上不了网、打不开网页时，先调用只读的 network_diagnose 拿实测证据（默认测默认网关和公共 IP 的延迟/丢包、公共域名解析耗时；需要时加 route 数跳数、ports 看监听端口），按返回里的 evidence 和每项 available 如实汇报——网关不通是本地链路问题，网关通但公共 IP/域名不通是外网或 DNS 问题，测不到就说测不到，不要把未测到说成正常。诊断目标和命令是工具写死的，你不能指定 ping 哪个主机，也不能拿它扫描别人。诊断完再据此判断要不要修复，不要一上来就 network_repair。"
     "用户明确报告网络问题并要求修复时，才调用 network_repair：刷新 DNS 缓存或重新获取 IP（会短暂断网），先说清影响、等确认。不要用任何其他方式改网络设置。flush_dns 只有命令退出码，DNS/因特网效果不可自动验证，结果会标 unknown；renew_ip 只验证活动网卡，也未验证因特网可达性。两者都不能单独支撑「网络已恢复」的结论，要让用户重试原网络操作，仍失败就如实说需人工确认。"
     "观察循环铁律：不要假设操作已生效。clean_temp_files、end_process、toggle_startup、rebuild_index、network_repair、open_settings 这类维护动作以及 delegate_gui 填词后，先读工具结果里的 acceptance_note，按它选择对应的只读回读；涉及设置页或窗口可见状态时再用 observe_screen，不要对所有非可视维护动作机械截图。observe_screen 返回的截图是观察证据：看到预期效果就继续，没看到就向用户说明实际情况，不要凭空声称成功。"
     "在软件里操作时遵循「先看、再定、后动」：先调用 read_ui_tree 读取目标窗口的真实控件（拿到 name/auto_id/index/control_type 和窗口标题），把看到的内容讲清楚，再按用户明确要求选择动作。绝不编造控件名或窗口标题。"
@@ -2607,6 +2627,12 @@ def run_readonly_tool(name, arguments):
         if arguments:
             raise ValueError("维护体检工具不接受额外参数")
         return maintenance_health.checkup()
+    if name == "network_diagnose":
+        from . import network_diag
+
+        if not isinstance(arguments, dict):
+            raise ValueError("网络诊断参数格式无效")
+        return network_diag.diagnose(arguments.get("checks"))
     if name == "get_system_status":
         if arguments:
             raise ValueError("系统概况工具不接受额外参数")

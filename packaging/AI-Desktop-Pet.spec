@@ -55,6 +55,8 @@ hiddenimports = [
     "edge_tts",
     # send2trash 由 actions._trash_file 延迟导入，静态扫描扫不到，显式收录
     "send2trash",
+    # v0.54.0 network_diag.listening_ports 内延迟导入，显式收录确保进包
+    "psutil",
     "aiohttp",
     # v0.50.0 画面文字定位默认引擎（离线开源 RapidOCR）
     "cv2",
