@@ -1217,6 +1217,43 @@ def _execute_find_text(value):
     return {"summary": _find_text_summary(found, value["text"]), **result}
 
 
+# v0.52.0：会话列表自动滚动查找的上限（防止 OCR 偶发漏读时无限滚）。每格代表
+# 一次「滚动 + 重扫」，不是一次点击；滚完仍找不到就如实报错，不猜、不硬点。
+_CHAT_LIST_SCROLL_MAX = 12
+
+
+def _scroll_chat_list(coords, wheel_dist):
+    """滚动会话列表视图一格（只读视图操作，不点击、不输入、不改数据）。"""
+    from pywinauto.mouse import scroll
+    scroll(coords=coords, wheel_dist=wheel_dist)
+
+
+def _locate_chat_with_scroll(hwnd, name, bounds, first_scan):
+    """在会话列找会话名；当前可见区没有就回顶后逐格往下滚，直到找到或到上限。
+
+    返回 (scan, found, steps)：steps 为实际滚动次数（0 表示第一屏就命中）。
+    滚动只改变列表视图，不点击、不输入、不修改任何数据；滚动坐标取自会话列
+    矩形中心，不用模型给的点、不猜坐标。出现多处相似（ambiguous）立即停手，
+    滚动解决不了同名歧义。
+    """
+    region = screen_text.relative_region(bounds, "chat-list")
+    sx = region[0] + region[2] // 2
+    sy = region[1] + region[3] // 2
+    scan = first_scan
+    found = screen_text.locate(scan, name, region=region)
+    steps = 0
+    while not found["found"] and not found["ambiguous"] and steps < _CHAT_LIST_SCROLL_MAX:
+        if not _WIN:
+            break  # 非 Windows 测试环境没有真实窗口可滚，直接如实报找不到
+        # 第一滚先回顶部统一起点（会话常被滚到下方），之后每次往下滚一格。
+        _scroll_chat_list((sx, sy), 60 if steps == 0 else -2)
+        time.sleep(0.35)
+        scan = _scan_window(hwnd)
+        found = screen_text.locate(scan, name, region=region)
+        steps += 1
+    return scan, found, steps
+
+
 def _execute_open_chat_conversation(value):
     """v0.51.0：现场扫描会话列 → 唯一命中 → 几何护栏 → 点击 → 标题栏验收。
 
@@ -1228,18 +1265,22 @@ def _execute_open_chat_conversation(value):
     fp = _check_fingerprint(value)
     if _WIN and win32gui.GetForegroundWindow() != fp["hwnd"]:
         _ensure_foreground(fp["hwnd"])
-    scan = _scan_window(fp["hwnd"])
-    bounds = scan["bounds"]
-    region = screen_text.relative_region(bounds, "chat-list")
-    found = screen_text.locate(scan, value["name"], region=region)
+    initial = _scan_window(fp["hwnd"])
+    scan, found, scrolled = _locate_chat_with_scroll(
+        fp["hwnd"], value["name"], initial["bounds"], initial
+    )
     if found["ambiguous"]:
         raise ValueError(
             f"会话列里有不止一处像「{value['name']}」的名字，分不清要打开哪个；没有点击任何东西"
         )
     if not found["found"]:
+        # v0.52.0：已经自动回顶 + 逐格滚完整个列表，把画面里认到的相近名字给用户核对。
+        seen = "、".join(c["text"] for c in found.get("candidates", [])[:5] if c.get("text"))
+        detail = f"画面里认到的相近名字是：{seen}。" if seen else "画面里没读到相近文字。"
         raise ValueError(
-            f"左侧会话列里没找到「{value['name']}」——它可能被滚到列表下方了（请让用户把会话列表"
-            f"滚动到它可见，再重试），也可能字太小或名称不一致；没有点击任何东西"
+            f"会话列从顶到底滚了 {scrolled} 格也没找到「{value['name']}」。{detail}"
+            f"可能名称不一致（比如你记的是备注名、列表里显示的是昵称），"
+            f"或字太小认不出；没有点击任何东西"
         )
     best = found["best"]
     x, y = int(best["cx"]), int(best["cy"])
@@ -1275,11 +1316,14 @@ def _execute_open_chat_conversation(value):
     except Exception as exc:
         title_note = f"已点击会话列，但标题栏复核失败：{exc}"
 
+    scroll_note = f"自动滚了 {scrolled} 格才找到。" if scrolled else ""
     summary = (f"已在【{fp['title']}】的会话列点开「{value['name']}」"
-               f"（识别读作「{best['text']}」，坐标 ({x}, {y})，{found['votes']} 个倍数一致）。{title_note}")
+               f"（识别读作「{best['text']}」，坐标 ({x}, {y})，{found['votes']} 个倍数一致）。"
+               f"{scroll_note}{title_note}")
     return {
         "summary": summary,
         "opened": bool(opened),
+        "scrolled": scrolled,
         "name": value["name"],
         "seen_text": best["text"],
         "center": {"x": x, "y": y},

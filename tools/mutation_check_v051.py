@@ -69,15 +69,16 @@ MUTATIONS = [
         raise ValueError(f"会话位置被几何护栏拒绝：{reason}；没有点击任何东西")''',
      '''    reason = None''',
      "tests.test_v051_open_chat", "C3 几何护栏拿掉"),
-    # C3b: 找不到时的滚动引导删掉（实测会话常被滚到下方）→ 提示测试红
+    # C3b: v0.52.0 找不到时列出相近名字的提示删掉 → 判据测试红
     ("app/ui_actions.py", ".bak-v051c3b",
-     '——它可能被滚到列表下方了（请让用户把会话列表"\n            f"滚动到它可见，再重试），也可能字太小或名称不一致',
-     '（可能不在当前可见列表或字太小）',
-     "tests.test_v051_open_chat", "C3b 找不到时删掉滚动引导"),
+     '        detail = f"画面里认到的相近名字是：{seen}。" if seen else "画面里没读到相近文字。"',
+     '        detail = ""',
+     "tests.test_v052_wechat_routing", "C3b 删掉相近名字提示"),
     # C4: 找字区域从 chat-list 改成 full（正文同名会干扰）→ happy path 区域断言红
+    # v0.52.0 helper 里有同形态代码，定位串带 initial 前缀精确命中执行体那一处。
     ("app/ui_actions.py", ".bak-v051c4",
-     '    region = screen_text.relative_region(bounds, "chat-list")\n    found = screen_text.locate(scan, value["name"], region=region)',
-     '    region = None\n    found = screen_text.locate(scan, value["name"], region=region)',
+     '    initial = _scan_window(fp["hwnd"])\n    scan, found, scrolled = _locate_chat_with_scroll(\n        fp["hwnd"], value["name"], initial["bounds"], initial\n    )',
+     '    initial = _scan_window(fp["hwnd"])\n    found = screen_text.locate(initial, value["name"], region=None)\n    scrolled = 0\n    scan = initial',
      "tests.test_v051_open_chat", "C4 查找范围放到整窗"),
     # C5: 标题栏验收改成「默认就算成功」→ 未确认测试红（3 次都没认出也不报失败）
     ("app/ui_actions.py", ".bak-v051c5",

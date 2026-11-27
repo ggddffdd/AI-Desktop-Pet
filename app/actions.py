@@ -384,13 +384,34 @@ def revalidate(name, value):
 
 
 def _focus_window(hwnd):
+    """把已确认的窗口切到前台；撞 Windows 前台锁时给可读提示，不裸抛原始错误。
+
+    v0.52.0：实测微信已打开时 open_app 识别到已有窗口，却在 SetForegroundWindow
+    抛 (0, 'SetForegroundWindow', 'No error message is available')——Windows 不允许
+    后台进程强行抢前台。这里先照常尝试，失败再复核一次是否已在前台，仍不行就给出
+    用户能照做的提示（请手动点一下窗口），绝不反复重试或改去切别的窗口。
+    """
     import win32gui
 
     if not win32gui.IsWindow(hwnd):
         raise RuntimeError("目标窗口已关闭")
     if win32gui.IsIconic(hwnd):
         win32gui.ShowWindow(hwnd, 9)  # SW_RESTORE
-    win32gui.SetForegroundWindow(hwnd)
+    try:
+        win32gui.SetForegroundWindow(hwnd)
+        return
+    except Exception:
+        pass  # 前台锁：后台进程不能强行抢前台，下面先复核再给可读退路
+    try:
+        if win32gui.GetForegroundWindow() == hwnd:
+            return  # 抛了错但窗口其实已在最前，视为成功
+    except Exception:
+        pass
+    raise RuntimeError(
+        "窗口已在运行，但 Windows 不允许小伴把它切到最前面（系统前台限制）。"
+        "请你在任务栏手动点一下那个窗口，再跟我说一声，我接着做；"
+        "我没有重复启动它，也没有改动里面的任何内容。"
+    )
 
 
 def find_running_app_window(title, launcher):

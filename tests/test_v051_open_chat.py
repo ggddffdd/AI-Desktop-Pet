@@ -184,8 +184,8 @@ class ExecuteTests(unittest.TestCase):
                 ui_actions.execute("open_chat_conversation", dict(self.VALUE))
         click.assert_not_called()
 
-    def test_not_found_hints_scroll(self):
-        """找不到时提示用户滚动列表（实测：会话常被滚到下方），而不是干巴巴报错。"""
+    def test_not_found_reports_full_scan_and_candidates(self):
+        """v0.52.0：动作自己从顶滚到底后仍找不到 → 报已滚格数 + 相近名字给用户核对。"""
         hit = {"found": False, "ambiguous": False, "score": 0.1, "votes": 0,
                "best": None, "candidates": []}
         with mock.patch.object(ui_actions, "_check_fingerprint", return_value=dict(FP)), \
@@ -193,7 +193,7 @@ class ExecuteTests(unittest.TestCase):
                 mock.patch.object(ui_actions, "_scan_window", return_value=_scan()), \
                 mock.patch.object(screen_text, "locate", return_value=hit), \
                 mock.patch("pywinauto.mouse.click") as click:
-            with self.assertRaisesRegex(ValueError, "滚动到它可见"):
+            with self.assertRaisesRegex(ValueError, "滚了.*格也没找到"):
                 ui_actions.execute("open_chat_conversation", dict(self.VALUE))
         click.assert_not_called()
 
