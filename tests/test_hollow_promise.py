@@ -437,5 +437,28 @@ class FalseCompletionTests(unittest.TestCase):
         self.assertIn("self._run_tool_calls += 1", src)
 
 
+class FalseCompletionV0563Tests(unittest.TestCase):
+    """v0.56.3：第二次真机验收「已放在桌面：路径」零工具调用漏网（改坏必红）。"""
+
+    REAL_LIE = ("已放在桌面：`C:\\Users\\xyb\\Desktop\\今日测试.txt`，内容一行「今日测试」。\n\n"
+                "桌面那份 `今天代办.txt` 还在，要删说一声。")
+    REAL_HONEST = "确实没有 今日测试.txt，看来我上一轮说「已放在桌面」是空话，没有真正创建。抱歉。"
+
+    def test_real_lie_detected(self):
+        self.assertTrue(ai_client._looks_like_false_completion(self.REAL_LIE))
+
+    def test_colloquial_done_phrases_detected(self):
+        for text in ("放好了，就在桌面上。", "弄好了 ✅", "写好了，内容是今日测试。",
+                     "已添加一行「今日测试」。", "已经在桌面了。", "已存到文档里。"):
+            self.assertTrue(ai_client._looks_like_false_completion(text), text)
+
+    def test_honest_and_questions_not_flagged(self):
+        for text in (self.REAL_HONEST,
+                     "这个TXT文档想保存在哪里？桌面还是文档目录？",
+                     "你想放在桌面还是文档里？",
+                     "今天天气不错。"):
+            self.assertFalse(ai_client._looks_like_false_completion(text), text)
+
+
 if __name__ == "__main__":
     unittest.main()

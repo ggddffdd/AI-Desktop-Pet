@@ -1277,7 +1277,7 @@ class VoiceBar(QWidget):
             self.status_message.emit("已忽略打断前的旧语音识别结果")
             return
         wake_prefix = re.match(
-            r"^\s*(?:(?:嘿|喂)\s*)?(?:小伴|小胖|小班)[\s,，、]*(?:小伴|小胖|小班)(?:[\s,，、:：。.!！]*)",
+            r"^\s*(?:(?:嘿|喂)\s*)?(?:小伴|小胖|小班|小半|小范)[\s,，、]*(?:小伴|小胖|小班|小半|小范)(?:[\s,，、:：。.!！]*)",
             text,
         )
         if wake_prefix:

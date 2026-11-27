@@ -128,6 +128,16 @@ _FALSE_DONE_DENIALS = (
 )
 
 
+# v0.56.3：2026-11-28 第二次真机验收实录「已放在桌面：C:\\...\\今日测试.txt」零工具调用漏网——
+# 「放/弄/做/写/加/改/存 + 好了」这类口语完成说法不在原表里。单独成表，原表一字不动。
+_FALSE_DONE_WORDS_V0563 = (
+    "已放在", "已放到", "已经放在", "已经放到", "放好了", "弄好了", "搞好了", "办好了",
+    "做好了", "写好了", "加好了", "改好了", "存好了", "已添加", "已追加", "已加上",
+    "已经加上", "已写好", "已改好", "已修改", "已重命名", "已存好", "已存到",
+    "已经在桌面", "已经在你的桌面",
+)
+
+
 def _looks_like_false_completion(text):
     """「完成口吻」判定（纯函数）。调用方负责保证整轮零工具调用。"""
     t = (text or "").strip()
@@ -135,4 +145,4 @@ def _looks_like_false_completion(text):
         return False
     if any(d in t for d in _FALSE_DONE_DENIALS):
         return False
-    return any(w in t for w in _FALSE_DONE_WORDS)
+    return any(w in t for w in _FALSE_DONE_WORDS + _FALSE_DONE_WORDS_V0563)
