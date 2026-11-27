@@ -1,0 +1,142 @@
+# -*- coding: utf-8 -*-
+"""v0.51.0 变异必红：open_chat_conversation 专用动作。
+
+用完即删。每条变异：改源码 → 目标测试必须红 → 还原 → 断言还原后全绿。
+覆盖：会话列区域、注册档位、权限闸、唯一命中、几何护栏、标题栏验收。
+"""
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+PY = sys.executable
+
+TESTS = ["tests.test_v051_open_chat", "tests.test_brain_only_cut"]
+
+# (变异文件, 备份后缀, 旧串, 新串, 必红测试, 说明)
+MUTATIONS = [
+    # A1: chat-list 区域宽度从 38% 改成 95%（把聊天正文也圈进来）→ 区域判据红
+    ("app/screen_text.py", ".bak-v051a1",
+     '        return (x, top, max(1, int(w * 0.38)), max(1, h - (top - y)))',
+     '        return (x, top, max(1, int(w * 0.95)), max(1, h - (top - y)))',
+     "tests.test_v051_open_chat", "A1 会话列宽度放到 95%（含正文）"),
+    # A2: chat-list 起始 y 从 12% 改成 0（搜索框也圈进来）→ 区域判据红
+    ("app/screen_text.py", ".bak-v051a2",
+     '        top = y + max(1, int(h * 0.12))',
+     '        top = y + max(1, int(h * 0.00))',
+     "tests.test_v051_open_chat", "A2 会话列从顶部起（含搜索框）"),
+    # B1: 注册从 high 改成 normal（去掉逐项确认）→ 注册判据红
+    ("app/capabilities.py", ".bak-v051b1",
+     '    "open_chat_conversation": ("high", "input", False),',
+     '    "open_chat_conversation": ("normal", "window", False),',
+     "tests.test_v051_open_chat", "B1 风险档从 high 降到 normal"),
+    # B2: 从 UI 动作集合移除（绕过 ui_mode=off 闸）→ 注册判据红
+    ("app/capabilities.py", ".bak-v051b2",
+     '"ui_click", "ui_select", "ui_fill", "mouse_click", "open_chat_conversation",',
+     '"ui_click", "ui_select", "ui_fill", "mouse_click",',
+     "tests.test_v051_open_chat", "B2 移出 UI 动作集合"),
+    # B3: 权限闸失明（不再吃 allow_mouse_click）→ 闸门测试红
+    ("app/capabilities.py", ".bak-v051b3",
+     '            "open_chat_conversation": self.allow_mouse_click,',
+     '            "open_chat_conversation": True,',
+     "tests.test_v051_open_chat", "B3 权限闸失明"),
+    # B4: 工具规格改成不写「不发送」承诺 → 规格判据红
+    ("app/capabilities.py", ".bak-v051b4",
+     'never types or sends',
+     'can also send a short message',
+     "tests.test_v051_open_chat", "B4 规格删掉「不发送」承诺"),
+    # C1: 确认框文案删掉「不发送」→ 文案判据红
+    ("app/ui_actions.py", ".bak-v051c1",
+     '        f"（只在会话列找、唯一命中才点开；只打开会话，不输入、不发送任何消息）",',
+     '        f"（只在会话列找、唯一命中才点开）",',
+     "tests.test_v051_open_chat", "C1 确认框删「不发送」承诺"),
+    # C2: 唯一命中判据反了（歧义也放行）→ 歧义测试红
+    ("app/ui_actions.py", ".bak-v051c2",
+     '''    if found["ambiguous"]:
+        raise ValueError(
+            f"会话列里有不止一处像「{value['name']}」的名字，分不清要打开哪个；没有点击任何东西"
+        )''',
+     '''    if False:
+        raise ValueError(
+            f"会话列里有不止一处像「{value['name']}」的名字，分不清要打开哪个；没有点击任何东西"
+        )''',
+     "tests.test_v051_open_chat", "C2 歧义也放行"),
+    # C3: 几何护栏拿掉（直接点）→ 护栏测试红
+    ("app/ui_actions.py", ".bak-v051c3",
+     '''    reason = coord_guard.guard_point(x, y, geometry)
+    if reason:
+        raise ValueError(f"会话位置被几何护栏拒绝：{reason}；没有点击任何东西")''',
+     '''    reason = None''',
+     "tests.test_v051_open_chat", "C3 几何护栏拿掉"),
+    # C3b: 找不到时的滚动引导删掉（实测会话常被滚到下方）→ 提示测试红
+    ("app/ui_actions.py", ".bak-v051c3b",
+     '——它可能被滚到列表下方了（请让用户把会话列表"\n            f"滚动到它可见，再重试），也可能字太小或名称不一致',
+     '（可能不在当前可见列表或字太小）',
+     "tests.test_v051_open_chat", "C3b 找不到时删掉滚动引导"),
+    # C4: 找字区域从 chat-list 改成 full（正文同名会干扰）→ happy path 区域断言红
+    ("app/ui_actions.py", ".bak-v051c4",
+     '    region = screen_text.relative_region(bounds, "chat-list")\n    found = screen_text.locate(scan, value["name"], region=region)',
+     '    region = None\n    found = screen_text.locate(scan, value["name"], region=region)',
+     "tests.test_v051_open_chat", "C4 查找范围放到整窗"),
+    # C5: 标题栏验收改成「默认就算成功」→ 未确认测试红（3 次都没认出也不报失败）
+    ("app/ui_actions.py", ".bak-v051c5",
+     '    opened, title_note = False, ""',
+     '    opened, title_note = True, ""',
+     "tests.test_v051_open_chat", "C5 标题栏验收默认报成功"),
+    # C6: 标题栏验收从「重试 3 次」改成只扫 1 次 → 单次漏读恢复测试红
+    ("app/ui_actions.py", ".bak-v051c6",
+     '        for attempt in range(3):',
+     '        for attempt in range(1):',
+     "tests.test_v051_open_chat", "C6 标题栏验收不重试"),
+    # D1: 判据文件把动作从只读分区反向塞回（模拟少接线）→ brain_only 计数红
+    ("tests/test_brain_only_cut.py", ".bak-v051d1",
+     '    "open_chat_conversation",  # v0.51.0：打开会话（写类：会点开）\n',
+     '',
+     "tests.test_brain_only_cut", "D1 分区漏登记 open_chat_conversation"),
+]
+
+
+def run(module):
+    r = subprocess.run(
+        [PY, "-m", "unittest", module],
+        cwd=ROOT, capture_output=True, text=True, timeout=600,
+    )
+    return r.returncode
+
+
+def main():
+    failures = []
+    for rel, bak, old, new, target, label in MUTATIONS:
+        path = ROOT / rel
+        backup = path.with_suffix(path.suffix + bak)
+        shutil.copy2(path, backup)
+        text = path.read_text(encoding="utf-8")
+        count = text.count(old)
+        if count != 1:
+            backup.unlink(missing_ok=True)
+            failures.append(f"{label}: 定位串命中 {count} 次（期望 1），脚本有误")
+            continue
+        path.write_text(text.replace(old, new), encoding="utf-8")
+        try:
+            rc = run(target)
+            if rc == 0:
+                failures.append(f"{label}: 变异后 {target} 仍全绿 → 假绿，判据失效！")
+            else:
+                print(f"[PASS] {label}: {target} 变红")
+        finally:
+            shutil.copy2(backup, path)
+            backup.unlink(missing_ok=True)
+        if run(target) != 0:
+            failures.append(f"{label}: 还原后 {target} 仍红 → 还原失败！")
+    print()
+    if failures:
+        print("=== 变异检查失败 ===")
+        for f in failures:
+            print(" -", f)
+        sys.exit(1)
+    print(f"=== 变异检查全部通过：{len(MUTATIONS)}/{len(MUTATIONS)} 全红全绿 ===")
+
+
+if __name__ == "__main__":
+    main()

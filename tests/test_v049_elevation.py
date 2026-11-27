@@ -31,6 +31,7 @@ _HIGH_RISK_SNAPSHOT = frozenset({
     "clipboard_write", "clipboard_write_files", "start_menu_open",
     "end_process", "toggle_startup", "network_repair",
     "send_hotkey", "ui_click", "ui_select", "ui_fill", "mouse_click",
+    "open_chat_conversation",  # v0.51.0：打开会话（会点开，高危逐项确认）
     "append_text_file", "overwrite_text_file", "make_dir", "copy_file",
     "move_path", "delete_path", "xlsx_write_cells", "docx_write_text",
     "delegate_cli", "delegate_gui", "agent_register",
@@ -468,8 +469,9 @@ class HighRiskSingleSourceTests(unittest.TestCase):
         self.assertEqual(actions.is_high_risk("network_repair"), capabilities.is_high_risk("network_repair"))
         self.assertEqual(actions.is_high_risk("rebuild_index"), capabilities.is_high_risk("rebuild_index"))
 
-    def test_registry_high_risk_set_is_the_known_32(self):
+    def test_registry_high_risk_set_is_the_known_33(self):
         # 快照：谁从注册表里去掉一个高风险动作，或悄悄加一个新的，这里立刻变红。
+        # v0.51.0：新增 open_chat_conversation，32→33。
         self.assertEqual(frozenset(capabilities.high_risk_names()), _HIGH_RISK_SNAPSHOT)
 
     def test_actions_module_no_longer_keeps_its_own_copy(self):

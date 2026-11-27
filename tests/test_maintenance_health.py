@@ -344,11 +344,12 @@ class MaintenanceToolSurfaceTests(unittest.TestCase):
         self.assertEqual(ai_client.tool_label("maintenance_checkup"), "电脑维护体检")
         self.assertNotIn("maintenance_checkup", ai_client.SIDE_EFFECT_TOOLS)
 
-    def test_brain_surface_count_evolves_to_68_with_all_actions(self):
-        # v0.50.0：47 动作（含 clipboard_write_files、find_text_on_screen）+ 21 只读（含 site_lookup）= 68。
+    def test_brain_surface_count_evolves_to_69_with_all_actions(self):
+        # v0.51.0：48 动作（含 clipboard_write_files、find_text_on_screen、open_chat_conversation）
+        # + 21 只读（含 site_lookup）= 69。
         names = {spec["function"]["name"] for spec in ai_client.TOOLS}
-        self.assertEqual(len(ai_client.TOOLS), 68)
-        self.assertEqual(len(names), 68)
+        self.assertEqual(len(ai_client.TOOLS), 69)
+        self.assertEqual(len(names), 69)
         self.assertIn("maintenance_checkup", names)
 
     def test_dispatcher_rejects_extra_arguments(self):

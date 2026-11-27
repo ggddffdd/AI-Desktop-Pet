@@ -32,6 +32,7 @@ UNLOCKED = frozenset({
     "create_text_file", "append_text_file", "overwrite_text_file", "make_dir",
     "copy_file", "move_path", "delete_path", "xlsx_write_cells", "docx_write_text",
     "send_hotkey", "ui_click", "ui_select", "ui_fill", "mouse_click",
+    "open_chat_conversation",  # v0.51.0：打开会话（写类：会点开）
 })
 # 12 个派活 + 系统维护 + 只读界面动作（一直没被收回）。
 ALWAYS_ON = frozenset({
@@ -68,7 +69,7 @@ class BrainSubsetTests(unittest.TestCase):
 
     def test_brain_action_names_is_full_registry(self):
         self.assertEqual(capabilities.brain_action_names(), capabilities.action_names())
-        self.assertEqual(len(capabilities.brain_action_names()), 47)
+        self.assertEqual(len(capabilities.brain_action_names()), 48)
 
     def test_brain_action_names_equals_registry_minus_empty(self):
         self.assertEqual(
@@ -78,8 +79,8 @@ class BrainSubsetTests(unittest.TestCase):
 
     def test_unlocked_plus_always_on_partition_registry(self):
         # 27 解封 + 20 常驻（含 v0.40.0 的 clipboard_write_files、v0.50.0 的 find_text_on_screen）
-        # = 注册表 47，无交集、无遗漏。
-        self.assertEqual(len(capabilities.action_names()), 47)
+        # + v0.51.0 的 open_chat_conversation（解封）= 注册表 48，无交集、无遗漏。
+        self.assertEqual(len(capabilities.action_names()), 48)
         self.assertFalse(UNLOCKED & ALWAYS_ON)
         self.assertEqual(UNLOCKED | ALWAYS_ON, capabilities.action_names())
 
@@ -124,11 +125,11 @@ class BrainToolSurfaceTests(unittest.TestCase):
         self.assertTrue(ALWAYS_ON.issubset(names))
         self.assertTrue(READONLY.issubset(names))
 
-    def test_tools_count_is_68(self):
-        # 47 动作 + 21 只读 = 68（v0.40.0 加入 clipboard_write_files 文件进剪贴板，
-        # v0.50.0 加入 find_text_on_screen 画面文字定位）。
-        self.assertEqual(len(ai_client.TOOLS), 68)
-        self.assertEqual(len(_tool_names(ai_client.TOOLS)), 68)
+    def test_tools_count_is_69(self):
+        # 48 动作 + 21 只读 = 69（v0.40.0 加入 clipboard_write_files 文件进剪贴板，
+        # v0.50.0 加入 find_text_on_screen 画面文字定位，v0.51.0 加入 open_chat_conversation）。
+        self.assertEqual(len(ai_client.TOOLS), 69)
+        self.assertEqual(len(_tool_names(ai_client.TOOLS)), 69)
 
     def test_propose_plan_enum_is_full_actions(self):
         spec = next(

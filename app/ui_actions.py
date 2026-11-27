@@ -611,6 +611,28 @@ def _validate_find_text(arguments):
     )
 
 
+def _validate_open_chat_conversation(arguments):
+    """v0.51.0：打开 IM 里的某个会话。会话名从左侧会话列找，唯一命中才点。
+
+    坐标在 execute 阶段现场扫描得出（确认→执行间画面可能变），这里只绑窗口与名称。
+    只打开会话，不输入、不发送——确认框把这一点写明。
+    """
+    args = arguments if isinstance(arguments, dict) else {}
+    title = str(args.get("title") or "").strip()
+    if not title:
+        raise ValueError("必须指定目标窗口标题（先用 read_ui_tree 或读前台窗口确认）")
+    hwnd = _find_window_by_title(title)
+    if not hwnd:
+        raise ValueError("找不到标题匹配的窗口，请先确认目标应用已打开")
+    fp = _window_fingerprint(hwnd)
+    name = screen_text.validate_target_name(args.get("name"))
+    return (
+        f"在窗口【{fp['title']}]({fp['process']}) 的左侧会话列表里找到并打开「{name}」"
+        f"（只在会话列找、唯一命中才点开；只打开会话，不输入、不发送任何消息）",
+        {**fp, "name": name},
+    )
+
+
 def _validate_ui_read_control(arguments):
     args = arguments or {}
     locator = args.get("locator")
@@ -746,6 +768,7 @@ _VALIDATORS = {
     "read_ui_tree": _validate_read_ui_tree,
     "diagnose_uia": _validate_diagnose_uia,
     "find_text_on_screen": _validate_find_text,
+    "open_chat_conversation": _validate_open_chat_conversation,
     "ui_read_control": _validate_ui_read_control,
     "ui_click": _validate_ui_click,
     "ui_select": _validate_ui_select,
@@ -825,6 +848,7 @@ _REVALIDATORS = {
     "read_ui_tree": _revalidate_window,
     "diagnose_uia": _revalidate_window,
     "find_text_on_screen": _revalidate_window,
+    "open_chat_conversation": _revalidate_window,
     "ui_read_control": _revalidate_ui_read_control,
     "ui_click": _revalidate_ui_click,
     "ui_select": _revalidate_ui_select,
@@ -1193,11 +1217,84 @@ def _execute_find_text(value):
     return {"summary": _find_text_summary(found, value["text"]), **result}
 
 
+def _execute_open_chat_conversation(value):
+    """v0.51.0：现场扫描会话列 → 唯一命中 → 几何护栏 → 点击 → 标题栏验收。
+
+    与「找字 + 裸坐标点击」两步的区别（也是这个专用动作存在的理由）：
+    1. 坐标来自本次现场扫描，不经过模型，模型只给会话名；
+    2. 只在左侧会话列找，聊天正文里的同名文字不会造成歧义；
+    3. 命中不唯一 / 找不到 / 几何复核失败 → 一律不点，直接报错。
+    """
+    fp = _check_fingerprint(value)
+    if _WIN and win32gui.GetForegroundWindow() != fp["hwnd"]:
+        _ensure_foreground(fp["hwnd"])
+    scan = _scan_window(fp["hwnd"])
+    bounds = scan["bounds"]
+    region = screen_text.relative_region(bounds, "chat-list")
+    found = screen_text.locate(scan, value["name"], region=region)
+    if found["ambiguous"]:
+        raise ValueError(
+            f"会话列里有不止一处像「{value['name']}」的名字，分不清要打开哪个；没有点击任何东西"
+        )
+    if not found["found"]:
+        raise ValueError(
+            f"左侧会话列里没找到「{value['name']}」——它可能被滚到列表下方了（请让用户把会话列表"
+            f"滚动到它可见，再重试），也可能字太小或名称不一致；没有点击任何东西"
+        )
+    best = found["best"]
+    x, y = int(best["cx"]), int(best["cy"])
+    geometry = _collect_geometry(fp["hwnd"])
+    if geometry is None:
+        raise ValueError("无法采集屏幕几何，拒绝坐标点击（不猜坐标）")
+    reason = coord_guard.guard_point(x, y, geometry)
+    if reason:
+        raise ValueError(f"会话位置被几何护栏拒绝：{reason}；没有点击任何东西")
+    from pywinauto.mouse import click
+
+    click(coords=(x, y))
+
+    # 点开后复扫「画面顶部会话标题带」（客户区上 18% 全宽）：微信把当前会话名显示在
+    # 聊天区顶部（x 约 45%，在会话列之外），所以左列同名不会干扰这里。实测 OCR 偶尔
+    # 单次读不出，最多复扫 3 次（间隔 0.5s）再判未确认——不无限重试、不谎报成功。
+    opened, title_note = False, ""
+    try:
+        time.sleep(0.8)
+        for attempt in range(3):
+            after = _scan_window(fp["hwnd"])
+            top_region = screen_text.relative_region(after["bounds"], "top")
+            title_hit = screen_text.locate(after, value["name"], region=top_region)
+            if title_hit["found"]:
+                opened = True
+                break
+            if attempt < 2:
+                time.sleep(0.5)
+        title_note = (
+            f"标题栏已出现「{value['name']}」，会话确认打开" if opened
+            else "已点击会话列，但标题带 3 次都没认出该名字，请核对画面"
+        )
+    except Exception as exc:
+        title_note = f"已点击会话列，但标题栏复核失败：{exc}"
+
+    summary = (f"已在【{fp['title']}】的会话列点开「{value['name']}」"
+               f"（识别读作「{best['text']}」，坐标 ({x}, {y})，{found['votes']} 个倍数一致）。{title_note}")
+    return {
+        "summary": summary,
+        "opened": bool(opened),
+        "name": value["name"],
+        "seen_text": best["text"],
+        "center": {"x": x, "y": y},
+        "window": fp,
+        "evidence": _capture_evidence(fp["hwnd"]),
+        "title_note": title_note,
+    }
+
+
 _EXECUTORS = {
     "send_hotkey": _execute_send_hotkey,
     "read_ui_tree": _execute_read_ui_tree,
     "diagnose_uia": _execute_diagnose_uia,
     "find_text_on_screen": _execute_find_text,
+    "open_chat_conversation": _execute_open_chat_conversation,
     "ui_read_control": _execute_ui_read_control,
     "ui_click": _execute_ui_click,
     "ui_select": _execute_ui_select,
@@ -1241,11 +1338,25 @@ def _verify_ui_fill(value):
         return False, f"复核失败：{exc}"
 
 
+def _verify_open_chat_conversation(value):
+    """后验：窗口仍在 + 执行时记下的标题栏验收结论（现场读回，不重扫）。
+
+    执行阶段已把点击后的标题带识别结果写进返回的 opened/title_note。这里只复核
+    窗口没丢，并如实转述那次读回——不重扫画面，避免"验收时又被别的操作切走"造成假失败。
+    """
+    try:
+        fp = _check_fingerprint(value)
+    except Exception as exc:
+        return False, f"复核失败：{exc}"
+    return True, f"目标窗口【{fp['title']}】仍在；会话打开状态以执行时标题栏读回为准"
+
+
 _VERIFIERS = {
     "send_hotkey": _verify_hotkey,
     "read_ui_tree": _verify_window_still_there,
     "diagnose_uia": _verify_window_still_there,
     "find_text_on_screen": _verify_window_still_there,
+    "open_chat_conversation": _verify_open_chat_conversation,
     "ui_read_control": _verify_window_still_there,
     "ui_click": _verify_window_still_there,
     "ui_select": _verify_window_still_there,

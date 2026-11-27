@@ -406,6 +406,7 @@ TOOL_LABELS = {
     "send_hotkey": "发送快捷键",
     "read_ui_tree": "查看软件控件",
     "find_text_on_screen": "在软件画面里找文字",
+    "open_chat_conversation": "打开软件里的会话",
     "diagnose_uia": "诊断控件树可用性",
     "ui_read_control": "读取控件文字",
     "observe_screen": "观察屏幕",
@@ -534,6 +535,7 @@ SYSTEM_PROMPT = (
     "界面分工：read_ui_tree 读控件树拿 name/auto_id/index/control_type；ui_read_control 读某个控件当前显示的文字（含树节点和表格行）；ui_click/ui_select/ui_fill 按真实控件操作（逐项确认）。先读后动，绝不编造控件名或换类型硬试。"
     "用户想知道某个控件当前显示什么（含树节点或表格单元格）时用 ui_read_control；读不到文字要如实说没读到，截图不算验证成功。密码、验证码、支付控件既不读取也不填写。"
     "遇到 Electron/Chromium 这类读不到控件树的软件，先调用只读的 diagnose_uia 拿诊断；需要操作且 UIA 不完整时，可用 mouse_click 做坐标点击（逐项确认，工具会附目标窗口截图留证），坐标必须来自 observe_screen 的真实画面或控件树，绝不猜坐标、不要反复重试；仍做不到的如实给用户手动指引。"
+    "打开微信/QQ 等聊天软件里的某个会话（v0.51.0）：用 open_chat_conversation，传窗口标题和会话名即可，别自己用 find_text 找坐标再 mouse_click 两步拼——这个专用动作只在左侧会话列找、唯一命中才点、点完验标题栏，聊天正文里的同名不会干扰。它只打开会话，不输入、不发送任何消息；要发消息仍按下面的剪贴板铁律让用户自己粘、自己按发送。"
     "发文件/图片到聊天软件（微信/QQ 等 Qt 自绘界面 UIA 常读不到）铁律（v0.40.0）："
     "要发文件、图片、截图给某人或某会话时，别去盲点坐标找输入框——"
     "先用 clipboard_write_files 把白名单内已存在的文件放进剪贴板（它只放文件引用、不读内容），"

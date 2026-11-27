@@ -342,6 +342,21 @@ _ACTION_TOOL_SPECS = [
         ["title", "text"],
     ),
     _tool(
+        "open_chat_conversation",
+        "Open one conversation in a chat app (WeChat and other Qt/custom-drawn IMs). "
+        "Give the window title and the conversation name; the assistant scans ONLY the "
+        "left conversation-list column, clicks only on a unique match (never guesses), and "
+        "checks the title strip afterwards. Use this instead of a manual find_text + mouse_click "
+        "two-step: the same name appearing in chat history cannot confuse it, and the coordinates "
+        "never come from the model. Opens the conversation only — it never types or sends any message. "
+        "Requires the coordinate-click permission and a separate confirmation.",
+        {
+            "title": {"type": "string", "minLength": 1, "maxLength": 300},
+            "name": {"type": "string", "minLength": 1, "maxLength": 80},
+        },
+        ["title", "name"],
+    ),
+    _tool(
         "diagnose_uia",
         "Read-only: diagnose whether Windows UI Automation can see inside a target app. "
         "Returns control count, control-type breakdown and, when the tree is incomplete "
@@ -669,6 +684,8 @@ _ACTION_META = {
     "diagnose_uia": ("normal", "window", False),
     # v0.50.0 画面文字定位：截图 + 本机文字识别，只读、不点击；与读控件树同一档。
     "find_text_on_screen": ("normal", "window", False),
+    # v0.51.0 打开会话：会话列唯一命中才点开，复用坐标点击档开关；高风险逐项确认、不撤销。
+    "open_chat_conversation": ("high", "input", False),
     "ui_read_control": ("normal", "window", False),
     "ui_click": ("high", "input", False),
     "ui_select": ("high", "input", False),
@@ -720,7 +737,7 @@ _MAINTENANCE_ACTIONS = frozenset({
 })
 _UI_ACTIONS = frozenset({
     "send_hotkey", "read_ui_tree", "diagnose_uia", "find_text_on_screen", "ui_read_control",
-    "ui_click", "ui_select", "ui_fill", "mouse_click",
+    "ui_click", "ui_select", "ui_fill", "mouse_click", "open_chat_conversation",
 })
 # v0.9.0 文件操作 + 办公文档引擎（app/file_ops.py + app/office_ops.py）。
 _FILE_OPS_ACTIONS = frozenset({
@@ -898,6 +915,7 @@ class PermissionPolicy:
             "read_ui_tree": self.allow_read_ui_tree,
             "diagnose_uia": self.allow_diagnose_uia,
             "find_text_on_screen": self.allow_read_ui_tree,
+            "open_chat_conversation": self.allow_mouse_click,
             "ui_read_control": self.allow_ui_read_control,
             "ui_click": self.allow_ui_click,
             "ui_select": self.allow_ui_select,

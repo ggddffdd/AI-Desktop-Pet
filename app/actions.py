@@ -84,7 +84,7 @@ ACTION_NAMES = {
     "type_text", "create_text_file", "clean_temp_files",
     "end_process", "toggle_startup", "rebuild_index", "network_repair",
     "send_hotkey", "read_ui_tree", "diagnose_uia", "find_text_on_screen", "ui_read_control",
-    "ui_click", "ui_select", "ui_fill", "mouse_click",
+    "ui_click", "ui_select", "ui_fill", "mouse_click", "open_chat_conversation",
     "append_text_file", "overwrite_text_file", "make_dir", "copy_file",
     "move_path", "delete_path", "xlsx_write_cells", "docx_write_text",
     "delegate_cli", "delegate_stop", "delegate_gui", "agent_register",
