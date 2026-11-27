@@ -1,5 +1,6 @@
 """嘴炮检测：模型没调工具却声称已执行（v0.56 S1 自 ai_client 拆出，逻辑与词表逐字未改）。
 """
+import re
 
 
 # ---- G2 嘴炮硬兜底（v0.23.3）-------------------------------------------
@@ -66,6 +67,24 @@ _HOLLOW_FALLBACK_TEXT = (
 )
 
 
+
+# v0.56.1：单字「建/复制/移/删」类口头动作（2026-11-28 实录「我现在就建。」漏网：
+# 动作词表只有「创建」）。用短语限定，避免裸「建议/建设」误伤；单独成表，旧词表一字不动。
+_HOLLOW_ACTION_WORDS_V0561 = (
+    "就建", "去建", "来建", "建一个", "建个", "新建", "复制", "移到", "移过去", "删掉",
+)
+
+
+def _is_promise(text):
+    return (any(p in text for p in _HOLLOW_PROMISE_WORDS)
+            and any(a in text for a in _HOLLOW_ACTION_WORDS + _HOLLOW_ACTION_WORDS_V0561))
+
+
+def _last_sentence(text):
+    parts = [p.strip() for p in re.split(r"[。！？!?\n]+", text) if p.strip()]
+    return parts[-1] if parts else ""
+
+
 def _looks_like_hollow_promise(text):
     """识别「零工具调用却承诺/谎称已发起」的空转口吻（纯函数，供收尾分支用）。
 
@@ -82,6 +101,38 @@ def _looks_like_hollow_promise(text):
         return False
     low = t.lower()
     if any(m in low for m in _HOLLOW_RESULT_MARKERS):
+        # v0.56.1：带成果标记（代码块/路径等）不再一律放行——2026-11-28 实录
+        # 「…```把项目重新审核一遍```…我现在就建。」只是把待写内容放进代码块，
+        # 结尾一句仍是空头承诺。只看最后一句：它是承诺、且本句不含成果标记才算空转。
+        last = _last_sentence(t)
+        return (_is_promise(last)
+                and not any(m in last.lower() for m in _HOLLOW_RESULT_MARKERS))
+    return _is_promise(t)
+
+
+# ---- 假完成检测（v0.56.1，2026-11-28 真机语音验收实录）--------------------
+# 病灶：整轮一个工具都没调，却说「搞定 ✅ 已复制到桌面：D:\...」。上面的
+# _looks_like_hollow_promise 把「已复制/路径」当成实质成果放行——可没调工具，
+# 「已复制」本身就是谎报。这里只认「完成口吻」，由 ChatWorker 在「整轮零工具调用」
+# 时使用，且**只催办一次、不硬改文本**：用户问「文件在哪」时模型复述前几轮真实
+# 完成的操作也会带「已创建」，硬改成「我没有发起任何操作」反而是撒谎。
+_FALSE_DONE_WORDS = (
+    "已复制", "已创建", "已建好", "建好了", "已移动", "已删除", "已写入", "已保存",
+    "已发送", "已打开", "已执行", "已生成", "已落盘", "已移入", "搞定",
+    "已经复制", "已经创建", "已经建好", "已经移动", "已经删除", "已经写入", "已经保存",
+)
+# 如实承认没做的话里常引用「已复制」原词（「之前只是口头说『已复制』」），不算谎报。
+_FALSE_DONE_DENIALS = (
+    "没有调用", "没调用", "没有真正", "并没有", "还没有", "还没", "口头",
+    "我没有发起任何操作",
+)
+
+
+def _looks_like_false_completion(text):
+    """「完成口吻」判定（纯函数）。调用方负责保证整轮零工具调用。"""
+    t = (text or "").strip()
+    if not t:
         return False
-    return (any(p in t for p in _HOLLOW_PROMISE_WORDS)
-            and any(a in t for a in _HOLLOW_ACTION_WORDS))
+    if any(d in t for d in _FALSE_DONE_DENIALS):
+        return False
+    return any(w in t for w in _FALSE_DONE_WORDS)

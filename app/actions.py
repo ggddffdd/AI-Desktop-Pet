@@ -197,6 +197,23 @@ def _output_folder():
     return os.path.join(documents, "小伴输出")
 
 
+def _desktop_folder():
+    """v0.56.2：用户桌面的真实路径（Windows 已知文件夹；失败退回 ~/Desktop）。"""
+    try:
+        from win32com.shell import shell, shellcon
+        return shell.SHGetFolderPath(0, shellcon.CSIDL_DESKTOPDIRECTORY, None, 0)
+    except Exception:
+        return os.path.join(os.path.expanduser("~"), "Desktop")
+
+
+# v0.56.2：create_text_file 可写位置。output=小伴输出（默认，原行为），desktop=桌面（大哥 2026-11-28 拍板放开）。
+_CREATE_LOCATIONS = {"output": "文档\\小伴输出", "desktop": "桌面"}
+
+
+def _create_folder(location):
+    return _desktop_folder() if location == "desktop" else _output_folder()
+
+
 def _find_app_window(app, preferred_hwnd=None):
     """Return the first visible top-level window belonging to an allowlisted app."""
     import psutil
@@ -353,11 +370,17 @@ def validate(name, arguments):
             raise ValueError("文件内容必须为 1 到 20000 个字符")
         if any(ord(char) < 32 and char not in "\r\n\t" for char in content):
             raise ValueError("文件内容包含不支持的控制字符")
-        folder = _output_folder()
+        location = arguments.get("location") or "output"
+        if location not in _CREATE_LOCATIONS:
+            raise ValueError("location 只能是 output（小伴输出）或 desktop（桌面）")
+        folder = _create_folder(location)
         path = os.path.join(folder, filename)
         if os.path.exists(path):
             raise ValueError("同名文件已存在；为防止覆盖，请换一个文件名")
-        return f"创建文件：文档\\小伴输出\\{filename}", {"path": path, "filename": filename, "content": content}
+        return (
+            f"创建文件：{_CREATE_LOCATIONS[location]}\\{filename}",
+            {"path": path, "filename": filename, "content": content, "location": location},
+        )
 
     if name == "clean_temp_files":
         if arguments:
@@ -403,7 +426,10 @@ def revalidate(name, value):
     if name == "create_text_file":
         if not isinstance(value, dict):
             raise ValueError("文件创建参数无效")
-        return validate(name, {"filename": value.get("filename"), "content": value.get("content")})
+        return validate(name, {
+            "filename": value.get("filename"), "content": value.get("content"),
+            "location": value.get("location") or "output",
+        })
     if name == "clean_temp_files":
         if value != {} and not isinstance(value, dict):
             raise ValueError("清理确认数据无效")
@@ -594,7 +620,10 @@ def _type_into_notepad(value):
 
 
 def _create_text_file(value):
-    folder = _output_folder()
+    location = value.get("location") or "output"
+    if location not in _CREATE_LOCATIONS:
+        raise ValueError("文件创建位置无效")
+    folder = _create_folder(location)
     os.makedirs(folder, exist_ok=True)
     path = os.path.join(folder, value["filename"])
     try:
@@ -708,13 +737,19 @@ def undo(name, value):
     expected = value.get("content")
     if not isinstance(path, str) or not path or not isinstance(expected, str):
         raise ValueError("撤销参数不完整")
-    folder = os.path.realpath(_output_folder())
     actual_path = os.path.realpath(path)
-    try:
-        if os.path.commonpath((folder, actual_path)).casefold() != folder.casefold():
-            raise ValueError("只能撤销小伴输出目录中的文件")
-    except ValueError as exc:
-        raise ValueError("只能撤销小伴输出目录中的文件") from exc
+    # v0.56.2：小伴输出或桌面里由小伴创建的文件都可撤销（仍要求内容未改、进回收站）。
+    allowed = False
+    for root_folder in (_output_folder(), _desktop_folder()):
+        folder = os.path.realpath(root_folder)
+        try:
+            if os.path.commonpath((folder, actual_path)).casefold() == folder.casefold():
+                allowed = True
+                break
+        except ValueError:
+            continue
+    if not allowed:
+        raise ValueError("只能撤销小伴输出目录或桌面中的文件")
     try:
         info = os.lstat(actual_path)
     except OSError as exc:

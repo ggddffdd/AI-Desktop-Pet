@@ -246,13 +246,16 @@ _ACTION_TOOL_SPECS = [
     ),
     _tool(
         "create_text_file",
-        "Create a new .txt, .md, or .csv document in the fixed Documents/Xiaoban output folder. "
-        "Only use when the user explicitly asks to create/save a document. Never overwrite; "
-        "the file name and full contents are shown for confirmation. Never include passwords, "
-        "API keys, or other secrets.",
+        "Create a new .txt, .md, or .csv document. location=desktop writes directly to the "
+        "user's Desktop (use it whenever the user asks for the file on the desktop, no extra "
+        "copy step); location=output (default) writes to the fixed Documents/Xiaoban output "
+        "folder. Only use when the user explicitly asks to create/save a document. Never "
+        "overwrite; the location, file name and full contents are shown for confirmation. "
+        "Never include passwords, API keys, or other secrets.",
         {
             "filename": {"type": "string", "minLength": 1, "maxLength": 100},
             "content": {"type": "string", "minLength": 1, "maxLength": 20000},
+            "location": {"type": "string", "enum": ["output", "desktop"]},
         },
         ["filename", "content"],
     ),
@@ -1131,7 +1134,9 @@ class CapabilityRegistry:
                 path = value.get("path") if isinstance(value, dict) else value
                 return "file:open:" + os.path.splitext(str(path or ""))[1].lower()
             if name == "create_text_file":
-                return "file:write:小伴输出"
+                # v0.56.2：桌面单独一个 scope，信任/批量放行不从小伴输出串到桌面。
+                location = value.get("location") if isinstance(value, dict) else None
+                return "file:write:桌面" if location == "desktop" else "file:write:小伴输出"
             if name in _FILE_OPS_ACTIONS:
                 # 用路径落在哪个白名单根作 scope（file:ops:Desktop / Documents …）。
                 raw = ""

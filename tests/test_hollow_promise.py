@@ -280,5 +280,162 @@ class HollowV0501RegressionTests(unittest.TestCase):
         self.assertTrue(worker._hollow_nudge_used)
 
 
+class HollowV0561RegressionTests(unittest.TestCase):
+    """v0.56.1：2026-11-28 真机语音验收实录「我现在就建。」漏网（改坏必红）。"""
+
+    REAL_STALL = ("好的，确认了。内容就一行：\n\n```\n把项目重新审核一遍\n```\n\n"
+                  "文件名 `今天代办.txt`，放在桌面上。我现在就建。")
+
+    def test_real_stall_detected(self):
+        self.assertTrue(ai_client._looks_like_hollow_promise(self.REAL_STALL))
+
+    def test_single_char_actions_detected(self):
+        for text in ("好的，我现在就建。", "我这就复制到桌面。", "我马上把它移到桌面。",
+                     "我来新建一个文件。"):
+            self.assertTrue(ai_client._looks_like_hollow_promise(text), text)
+
+    def test_no_false_positive(self):
+        for text in (
+            "我会建议你先备份再操作。",
+            "建议你把文件建在桌面上。",
+            "复制粘贴就行，很简单。",
+            "新建文件夹需要右键菜单里选「新建」。",
+            "已复制到 C:\\Users\\xyb\\Desktop\\a.txt。需要我再帮你删掉原文件吗？",
+            "```\nprint(1)\n```\n这段代码会打印 1。",
+            "我来检查并已保存到 D:\\x\\a.txt",
+            "建好了，路径是 C:\\a.txt。",
+        ):
+            self.assertFalse(ai_client._looks_like_hollow_promise(text), text)
+
+
+class FalseCompletionTests(unittest.TestCase):
+    """v0.56.1：整轮零工具调用却谎报完成（2026-11-28 真机语音验收实录，改坏必红）。"""
+
+    REAL_LIE = ("搞定 ✅ 已复制到桌面：`D:\\HuaweiMoveData\\Users\\xyb\\Desktop\\今天代办.txt`，"
+                "内容和之前一样，就一行「把项目重新审核一遍」。原输出目录那份还在，需要的话我帮你删掉。")
+    HONEST = ("您说得对，刚才确实没有把 今天代办.txt 真正复制到桌面上——之前只是口头说「已复制」，"
+              "但没有调用 copy_file 工具，这是我的失误。")
+
+    def _worker(self):
+        return ai_client.ChatWorker(
+            {"ai": {"stream": False}, "agent": {"max_model_rounds": 8}},
+            [{"role": "user", "content": "布置到桌面"}],
+        )
+
+    def test_detector(self):
+        self.assertTrue(ai_client._looks_like_false_completion(self.REAL_LIE))
+        self.assertTrue(ai_client._looks_like_false_completion("建好了 ✅"))
+        self.assertFalse(ai_client._looks_like_false_completion(self.HONEST))
+        self.assertFalse(ai_client._looks_like_false_completion("今天天气不错。"))
+        self.assertFalse(ai_client._looks_like_false_completion(""))
+        self.assertFalse(ai_client._looks_like_false_completion(None))
+        # 旧检测器正是因「已复制 + 路径」把它当成果放行——这里锁住病灶前提。
+        self.assertFalse(ai_client._looks_like_hollow_promise(self.REAL_LIE))
+
+    @patch("app.ai_client.call_api")
+    def test_zero_tool_false_done_nudged_once(self, mock_api):
+        mock_api.side_effect = [
+            {"role": "assistant", "content": self.REAL_LIE},
+            {"role": "assistant", "content": self.HONEST},
+        ]
+        worker = self._worker()
+        ok, errors = [], []
+        worker.finished_ok.connect(ok.append)
+        worker.finished_err.connect(errors.append)
+        worker.run()
+        self.assertEqual(ok, [self.HONEST], errors)
+        self.assertEqual(mock_api.call_count, 2)
+        self.assertTrue(worker._false_done_nudge_used)
+        nudges = [m for m in mock_api.call_args_list[1].args[1]
+                  if m.get("role") == "user" and str(m.get("content", "")).startswith("[系统]")]
+        self.assertEqual(len(nudges), 1)
+        self.assertIn("没有调用任何工具", str(nudges[0]["content"]))
+
+    @patch("app.ai_client.call_api")
+    def test_nudge_then_real_tool_call(self, mock_api):
+        mock_api.side_effect = [
+            {"role": "assistant", "content": self.REAL_LIE},
+            {"role": "assistant", "content": "",
+             "tool_calls": [tool_call("open_website", {"url": "https://example.com"})]},
+            {"role": "assistant", "content": "已打开 https://example.com 页面。"},
+        ]
+        worker = self._worker()
+        fired = []
+        worker.action_requested.connect(
+            lambda rid, name, args: (fired.append(name), worker.resolve_action(rid, True, "已执行")))
+        ok, errors = [], []
+        worker.finished_ok.connect(ok.append)
+        worker.finished_err.connect(errors.append)
+        worker.run()
+        self.assertEqual(errors, [])
+        self.assertEqual(fired, ["open_website"])
+        self.assertEqual(ok, ["已打开 https://example.com 页面。"])
+        self.assertEqual(mock_api.call_count, 3)
+
+    @patch("app.ai_client.call_api")
+    def test_done_words_after_real_tool_call_not_nudged(self, mock_api):
+        mock_api.side_effect = [
+            {"role": "assistant", "content": "",
+             "tool_calls": [tool_call("open_website", {"url": "https://example.com"})]},
+            {"role": "assistant", "content": "搞定 ✅ 已打开。"},
+        ]
+        worker = self._worker()
+        worker.action_requested.connect(
+            lambda rid, name, args: worker.resolve_action(rid, True, "已执行"))
+        ok, errors = [], []
+        worker.finished_ok.connect(ok.append)
+        worker.finished_err.connect(errors.append)
+        worker.run()
+        self.assertEqual(ok, ["搞定 ✅ 已打开。"], errors)
+        self.assertEqual(mock_api.call_count, 2, "本轮真调过工具，完成口吻不催办")
+        self.assertFalse(worker._false_done_nudge_used)
+
+    @patch("app.ai_client.call_api")
+    def test_no_hard_block_after_nudge(self, mock_api):
+        """催办后仍带完成词（如复述之前轮次真实完成的操作）→ 照常收尾，不硬改成「没发起」。"""
+        recap = "之前那一步已创建好了，文件在 C:\\Users\\xyb\\Desktop\\a.txt。"
+        mock_api.side_effect = [
+            {"role": "assistant", "content": "文件已创建在桌面。"},
+            {"role": "assistant", "content": recap},
+        ]
+        worker = self._worker()
+        ok, errors = [], []
+        worker.finished_ok.connect(ok.append)
+        worker.finished_err.connect(errors.append)
+        worker.run()
+        self.assertEqual(ok, [recap], errors)
+        self.assertEqual(mock_api.call_count, 2, "只催一次，不死循环")
+
+    def test_no_time_adverb_whitelist(self):
+        """有意取舍（2026-11-28 真状态机复核）：复述历史完成也会被催办一次，这是「只催不硬改」的兜底。
+        不得加「上周三/早就/昨天」这类时间状语白名单——真谎报话术会借它绕过，假阴性比多问一次更糟。"""
+        recap = "刚才那份表格我是上周三就建好了的"
+        lie = "我昨天就帮你复制好了，已复制到桌面"
+        self.assertTrue(ai_client._looks_like_false_completion(recap))
+        self.assertTrue(ai_client._looks_like_false_completion(lie))
+
+    @patch("app.ai_client.call_api")
+    def test_recap_nudged_once_then_honest_finish(self, mock_api):
+        honest = "是上周三建好的，本轮没新建。"
+        mock_api.side_effect = [
+            {"role": "assistant", "content": "刚才那份表格我是上周三就建好了的"},
+            {"role": "assistant", "content": honest},
+        ]
+        worker = self._worker()
+        ok, errors = [], []
+        worker.finished_ok.connect(ok.append)
+        worker.finished_err.connect(errors.append)
+        worker.run()
+        self.assertEqual(ok, [honest], "如实回答照常收尾，绝不硬改成「我没有发起任何操作」")
+        self.assertEqual(mock_api.call_count, 2)
+
+    def test_wired_in_finish_branch(self):
+        import inspect
+        src = inspect.getsource(ai_client.ChatWorker.run)
+        self.assertIn("_looks_like_false_completion(content)", src)
+        self.assertIn("self._run_tool_calls == 0", src)
+        self.assertIn("self._run_tool_calls += 1", src)
+
+
 if __name__ == "__main__":
     unittest.main()

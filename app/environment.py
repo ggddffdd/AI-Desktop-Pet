@@ -744,4 +744,21 @@ def snapshot(cpu_interval=0.5):
     if up:
         lines.append(f"开机已运行：{up}")
 
+    # v0.56.1：文件白名单的真实目录（2026-11-28 实录：文档在 D 盘、桌面在 C 盘，
+    # 模型照文档路径拼出 D:\\...\\Desktop，复制连错两次）。直接给出真实路径。
+    lines.extend(_folder_lines())
+
     return "\n".join(lines)
+
+
+def _folder_lines():
+    """文件操作白名单目录的真实路径（取自 file_ops，与安全检查同一来源）；失败静默降级。"""
+    try:
+        from . import file_ops
+        desktop, documents, downloads, output = file_ops.whitelist_roots()
+    except Exception:
+        return []
+    return [
+        f"真实目录（文件操作必须原样使用，不要自己拼用户名或盘符）：桌面={desktop}；"
+        f"文档={documents}；下载={downloads}；小伴输出={output}",
+    ]

@@ -30,6 +30,7 @@ from .brain.prompts import (  # noqa: F401
 from .brain.hollow_promise import (  # noqa: F401
     _HOLLOW_ACTION_WORDS, _HOLLOW_CLAIM_WORDS, _HOLLOW_FALLBACK_TEXT,
     _HOLLOW_PROMISE_WORDS, _HOLLOW_RESULT_MARKERS, _looks_like_hollow_promise,
+    _looks_like_false_completion,
 )
 from .brain.transport import (  # noqa: F401
     _post_json, _request_parts, call_api, call_api_stream, classify_user_intent, summarize_history,
@@ -124,6 +125,9 @@ class ChatWorker(QThread):
         self._observation_resolve_used = False
         # G2（v0.23.3）：嘴炮硬兜底每轮只催办一次，防"承诺→催办→再承诺"死循环。
         self._hollow_nudge_used = False
+        # v0.56.1：整轮工具调用计数 + 假完成催办（每轮只一次）。
+        self._run_tool_calls = 0
+        self._false_done_nudge_used = False
         self._usage_total = usage_utils.empty_usage()
         self._api_calls = 0
         self._last_model = ""
@@ -750,6 +754,24 @@ class ChatWorker(QThread):
                         # 已催办过仍空转：硬拦嘴炮，如实收尾（任务不报 completed）。
                         hollow_blocked = True
                         content = _HOLLOW_FALLBACK_TEXT
+                    # v0.56.1 假完成：整轮零工具调用却说「搞定/已复制/已创建」→ 催办一次。
+                    # 只催不硬改：复述前几轮真实完成的操作也会带这些词。
+                    if (not hollow_blocked and self._run_tool_calls == 0
+                            and not self._false_done_nudge_used
+                            and _step < self.max_steps - 1
+                            and _looks_like_false_completion(content)):
+                        self._false_done_nudge_used = True
+                        messages.append({"role": "assistant", "content": content or None})
+                        messages.append({
+                            "role": "user",
+                            "content": (
+                                "[系统] 你这一轮没有调用任何工具，却说了「已完成/已复制/已创建/搞定」"
+                                "这类完成的话。如果这件事要在这一轮做，请立即调用对应工具真实执行；"
+                                "如果是之前几轮已经完成的操作，请明确说明是之前完成的；"
+                                "如果你确实没有做，请如实说明，不要声称已完成。"
+                            ),
+                        })
+                        continue
                     self._emit_usage()
                     # 收尾时把"已批准但没执行的计划步骤数"留给上层判定任务状态。
                     self.last_remaining_plan_steps = len(self._approved_plan_steps)
@@ -780,6 +802,7 @@ class ChatWorker(QThread):
                 })
 
                 for call in calls:
+                    self._run_tool_calls += 1
                     if self.cancel_token.is_cancelled():
                         self._finish_cancelled()
                         return
