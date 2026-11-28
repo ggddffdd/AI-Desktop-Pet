@@ -38,7 +38,8 @@ UNLOCKED = frozenset({
 ALWAYS_ON = frozenset({
     "delegate_cli", "delegate_stop", "delegate_gui", "agent_register",
     "clean_temp_files", "end_process", "toggle_startup", "rebuild_index",
-    "network_repair", "open_settings",
+    "network_repair", "sfc_scan", "firewall_rule_lookup", "open_settings",
+    # v0.59.0：系统文件只读校验 + 防火墙规则按名查询（首个参数化提权任务）
     "read_ui_tree", "diagnose_uia", "ui_read_control",
     "find_text_on_screen",  # v0.50.0：画面文字定位（只读）
     # v0.34.0 BrowserSkill：新增 5 个写动作（只读 bsk_read 在 READONLY）。
@@ -69,7 +70,7 @@ class BrainSubsetTests(unittest.TestCase):
 
     def test_brain_action_names_is_full_registry(self):
         self.assertEqual(capabilities.brain_action_names(), capabilities.action_names())
-        self.assertEqual(len(capabilities.brain_action_names()), 48)
+        self.assertEqual(len(capabilities.brain_action_names()), 50)
 
     def test_brain_action_names_equals_registry_minus_empty(self):
         self.assertEqual(
@@ -79,8 +80,10 @@ class BrainSubsetTests(unittest.TestCase):
 
     def test_unlocked_plus_always_on_partition_registry(self):
         # 27 解封 + 20 常驻（含 v0.40.0 的 clipboard_write_files、v0.50.0 的 find_text_on_screen）
-        # + v0.51.0 的 open_chat_conversation（解封）= 注册表 48，无交集、无遗漏。
-        self.assertEqual(len(capabilities.action_names()), 48)
+        # + v0.51.0 的 open_chat_conversation（解封）= 48；v0.59.0 常驻新增 sfc_scan、
+        # firewall_rule_lookup（系统文件只读校验 + 防火墙规则查询）= 注册表 50，
+        # 无交集、无遗漏。
+        self.assertEqual(len(capabilities.action_names()), 50)
         self.assertFalse(UNLOCKED & ALWAYS_ON)
         self.assertEqual(UNLOCKED | ALWAYS_ON, capabilities.action_names())
 
@@ -126,12 +129,13 @@ class BrainToolSurfaceTests(unittest.TestCase):
         self.assertTrue(READONLY.issubset(names))
 
     def test_tools_count_is_70(self):
-        # 48 动作 + 23 只读 = 71（v0.40.0 加入 clipboard_write_files 文件进剪贴板，
+        # 50 动作 + 23 只读 = 73（v0.40.0 加入 clipboard_write_files 文件进剪贴板，
         # v0.50.0 加入 find_text_on_screen 画面文字定位，v0.51.0 加入 open_chat_conversation，
-        # v0.54.0 加入 network_diagnose 网络诊断只读工具，v0.58.0 加入 app_profile 软件档案）。
+        # v0.54.0 加入 network_diagnose 网络诊断只读工具，v0.58.0 加入 app_profile 软件档案，
+        # v0.59.0 加入 sfc_scan + firewall_rule_lookup 两个系统维护动作）。
         # 方法名保留旧名，避免变异脚本按名定位失效。
-        self.assertEqual(len(ai_client.TOOLS), 71)
-        self.assertEqual(len(_tool_names(ai_client.TOOLS)), 71)
+        self.assertEqual(len(ai_client.TOOLS), 73)
+        self.assertEqual(len(_tool_names(ai_client.TOOLS)), 73)
 
     def test_propose_plan_enum_is_full_actions(self):
         spec = next(

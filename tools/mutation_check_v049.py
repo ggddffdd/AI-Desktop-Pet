@@ -41,8 +41,11 @@ MUTATIONS = [
     {
         "name": "B. 命令输出解码又依赖运行环境",
         "file": "app/elevation.py",
-        "old": '                timeout=_COMMAND_TIMEOUT, encoding="mbcs", errors="replace",\n',
-        "new": '                timeout=_COMMAND_TIMEOUT, text=True,  # MUTATION\n',
+        # v0.59.0（sfc_scan）：固定 _COMMAND_TIMEOUT 换成了按任务查表的
+        # command_timeout（为单独放宽 sfc_verify 的超时），变异点的字符串
+        # 跟着改名，意图不变——去掉 mbcs 解码换成依赖运行环境默认编码。
+        "old": '                timeout=command_timeout, encoding="mbcs", errors="replace",\n',
+        "new": '                timeout=command_timeout, text=True,  # MUTATION\n',
         "tests": [f"{J}.test_each_command_runs_without_shell_and_output_is_decoded_as_ansi"],
     },
     {
@@ -114,10 +117,13 @@ MUTATIONS = [
     {
         "name": "K. 校验没过也先把任务跑了",
         "file": "app/elevation.py",
-        "old": ('        validate_result_path(result_path, job, directory)\n'
-                '        payload = (runner or run_job)(job)\n'),
-        "new": ('        payload = (runner or run_job)(job)  # MUTATION\n'
-                '        validate_result_path(result_path, job, directory)\n'),
+        # v0.59.0：validate_result_path 现在返回 (token, param)，解包赋值给
+        # _token, param；payload 透传 param 而不是单独的 job。变异点的意图
+        # 不变——顺序颠倒后校验没过也先把任务跑了，对应测试仍要能检测出来。
+        "old": ('        _token, param = validate_result_path(result_path, job, directory)\n'
+                '        payload = (runner or run_job)(job, param)\n'),
+        "new": ('        payload = (runner or run_job)(job, None)  # MUTATION\n'
+                '        _token, param = validate_result_path(result_path, job, directory)\n'),
         "tests": [f"{F}.test_invocation_never_runs_the_runner_when_validation_fails"],
     },
     # ---- 等待与清理 ----

@@ -853,6 +853,14 @@ class SettingsPanel(QDialog):
             "允许修复网络：刷新 DNS / 重获 IP（仍需确认；执行时 Windows 会弹管理员授权窗口）"
         )
         form.addRow("", self.allow_network_repair_check)
+        self.allow_sfc_scan_check = QCheckBox(
+            "允许系统文件完整性检查（只读扫描，不修改任何文件；执行时 Windows 会弹管理员授权窗口，可能需要几分钟）"
+        )
+        form.addRow("", self.allow_sfc_scan_check)
+        self.allow_firewall_rule_lookup_check = QCheckBox(
+            "允许按名称查询防火墙规则（只读，不支持列出全部，不修改任何规则；执行时 Windows 会弹管理员授权窗口）"
+        )
+        form.addRow("", self.allow_firewall_rule_lookup_check)
         self.allow_rebuild_index_check = QCheckBox("允许重建文件搜索索引（只更新本机元数据）")
         form.addRow("", self.allow_rebuild_index_check)
         form.addRow(
@@ -1266,6 +1274,12 @@ class SettingsPanel(QDialog):
         self.allow_network_repair_check.setChecked(
             bool(permissions.get("allow_network_repair", False))
         )
+        self.allow_sfc_scan_check.setChecked(
+            bool(permissions.get("allow_sfc_scan", False))
+        )
+        self.allow_firewall_rule_lookup_check.setChecked(
+            bool(permissions.get("allow_firewall_rule_lookup", False))
+        )
         self.allow_rebuild_index_check.setChecked(
             bool(permissions.get("allow_rebuild_index", True))
         )
@@ -1589,6 +1603,8 @@ class SettingsPanel(QDialog):
             "allow_end_process": bool(self.allow_end_process_check.isChecked()),
             "allow_toggle_startup": bool(self.allow_toggle_startup_check.isChecked()),
             "allow_network_repair": bool(self.allow_network_repair_check.isChecked()),
+            "allow_sfc_scan": bool(self.allow_sfc_scan_check.isChecked()),
+            "allow_firewall_rule_lookup": bool(self.allow_firewall_rule_lookup_check.isChecked()),
             "allow_rebuild_index": bool(self.allow_rebuild_index_check.isChecked()),
             "ui_mode": str(self.ui_mode_combo.currentData() or "confirmed"),
             "allow_read_ui_tree": bool(self.allow_read_ui_tree_check.isChecked()),

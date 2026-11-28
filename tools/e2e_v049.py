@@ -212,7 +212,7 @@ def fake_child_launcher(payload):
 
         def finished():
             elevation.handle_elevated_invocation(
-                argv, runner=lambda job: dict(payload, job=job), directory=cwd)
+                argv, runner=lambda job, param=None: dict(payload, job=job), directory=cwd)
             return True
         return finished
     return launcher

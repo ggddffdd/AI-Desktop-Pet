@@ -37,6 +37,8 @@ _HIGH_RISK_SNAPSHOT = frozenset({
     "append_text_file", "overwrite_text_file", "make_dir", "copy_file",
     "move_path", "delete_path", "xlsx_write_cells", "docx_write_text",
     "delegate_cli", "delegate_gui", "agent_register",
+    "sfc_scan",  # v0.59.0：系统文件只读校验，需管理员授权，逐项确认
+    "firewall_rule_lookup",  # v0.59.0：防火墙规则按名查询，需管理员授权，逐项确认
 })
 
 
@@ -82,7 +84,15 @@ class WhitelistTests(unittest.TestCase):
                     elevation.job_command(bad)
 
     def test_whitelist_matches_the_network_actions_exactly(self):
-        self.assertEqual(set(elevation.ELEVATED_JOBS), set(maintenance.NETWORK_ACTIONS))
+        # v0.59.0：提权白名单不再只服务网络动作——sfc_scan 也要走同一条提权通道，
+        # 命令写死在 ELEVATED_JOBS 里。原意图（网络动作必须全部在提权白名单里，
+        # 不能漏保护）改成子集断言；sfc_verify 是目前唯一的非网络提权任务，
+        # 单独列出核对，不让白名单悄悄多出未经审查的其他任务名。
+        self.assertTrue(set(maintenance.NETWORK_ACTIONS).issubset(set(elevation.ELEVATED_JOBS)))
+        self.assertEqual(
+            set(elevation.ELEVATED_JOBS) - set(maintenance.NETWORK_ACTIONS),
+            {"sfc_verify"},
+        )
         self.assertIs(maintenance._NETWORK_COMMANDS, elevation.ELEVATED_JOBS)
 
     def test_model_facing_tool_only_takes_the_action_name(self):
@@ -102,6 +112,52 @@ class WhitelistTests(unittest.TestCase):
         self.assertFalse(elevation.action_needs_elevation("rebuild_index"))
         self.assertTrue(capabilities.is_high_risk("network_repair"))
 
+    def test_parameterized_jobs_are_disjoint_from_elevated_jobs(self):
+        # v0.59.0：参数化任务字典必须和零参数任务字典的键不重叠——否则
+        # job_command 里「先查 ELEVATED_JOBS 再查 PARAMETERIZED_JOBS」的
+        # 分支顺序会让某个任务名被静默地按错误的一套逻辑处理。
+        self.assertFalse(set(elevation.ELEVATED_JOBS) & set(elevation.PARAMETERIZED_JOBS))
+
+    def test_every_parameterized_job_has_a_param_validator_and_needs_elevation(self):
+        # 每个参数化任务必须有对应的校验函数，且必须出现在 ELEVATED_ACTIONS
+        # 里——否则一个新参数化任务可能绕过提权确认，或者校验函数缺失导致
+        # job_command 对任何参数都拒绝（功能性 bug，但方向是安全的）。
+        for job in elevation.PARAMETERIZED_JOBS:
+            with self.subTest(job=job):
+                self.assertIn(job, elevation._PARAM_VALIDATORS)
+                self.assertIn(job, elevation.ELEVATED_ACTIONS)
+
+    def test_firewall_rule_name_validator_accepts_safe_names_only(self):
+        valid = ["Remote Desktop", "远程桌面", "File Sharing (SMB-In)", "a" * 64]
+        invalid = [
+            "", "a" * 65, None, 123,
+            '"; rm -rf /', 'name="x" & calc', "rule`whoami`", "rule|dir",
+            "rule$(whoami)", "rule\\path", "rule;del", "rule'quote",
+        ]
+        for name in valid:
+            with self.subTest(name=name):
+                self.assertTrue(elevation._valid_firewall_rule_name(name))
+        for name in invalid:
+            with self.subTest(name=name):
+                self.assertFalse(elevation._valid_firewall_rule_name(name))
+
+    def test_job_command_rejects_invalid_firewall_rule_param(self):
+        with self.assertRaises(ValueError):
+            elevation.job_command("firewall_rule_lookup", "rule; del *")
+        with self.assertRaises(ValueError):
+            elevation.job_command("firewall_rule_lookup", None)
+
+    def test_job_command_builds_firewall_rule_command_from_valid_param(self):
+        command = elevation.job_command("firewall_rule_lookup", "Remote Desktop")
+        self.assertEqual(
+            command,
+            (("netsh", "advfirewall", "firewall", "show", "rule", 'name=Remote Desktop'),),
+        )
+
+    def test_firewall_rule_lookup_is_high_risk_and_needs_elevation(self):
+        self.assertTrue(elevation.action_needs_elevation("firewall_rule_lookup"))
+        self.assertTrue(capabilities.is_high_risk("firewall_rule_lookup"))
+
 
 class RequestAndResultFileTests(unittest.TestCase):
     def setUp(self):
@@ -113,7 +169,12 @@ class RequestAndResultFileTests(unittest.TestCase):
 
     def test_valid_request_is_accepted_and_returns_token(self):
         _d, token, result = self._request()
-        self.assertEqual(elevation.validate_result_path(result, "flush_dns", self.dir), token)
+        # v0.59.0：返回值从单独的 token 改成 (token, param)；flush_dns 是零参数
+        # 任务，param 恒为 None。
+        self.assertEqual(
+            elevation.validate_result_path(result, "flush_dns", self.dir),
+            (token, None),
+        )
 
     def test_result_path_outside_directory_is_rejected_and_nothing_is_written(self):
         _d, token, _r = self._request()
@@ -184,7 +245,7 @@ class RequestAndResultFileTests(unittest.TestCase):
         _d, _token, result = self._request()
         seen = []
 
-        def runner(job):
+        def runner(job, param=None):
             seen.append(job)
             return {"job": job, "ok": True, "steps": [], "elevated": True}
 
@@ -198,7 +259,7 @@ class RequestAndResultFileTests(unittest.TestCase):
     def test_invocation_turns_any_exception_into_an_error_field(self):
         _d, _token, result = self._request()
 
-        def runner(job):
+        def runner(job, param=None):
             raise ZeroDivisionError("子进程里出了意外")
 
         elevation.handle_elevated_invocation(
@@ -293,7 +354,7 @@ class RunElevatedTests(unittest.TestCase):
 
     def test_round_trip_returns_the_result_and_cleans_up(self):
         captured = []
-        runner = lambda job: {"job": job, "ok": True, "steps": [{"command": "ipconfig /flushdns", "returncode": 0}], "elevated": True}  # noqa: E731
+        runner = lambda job, param=None: {"job": job, "ok": True, "steps": [{"command": "ipconfig /flushdns", "returncode": 0}], "elevated": True}  # noqa: E731
         result = elevation.run_elevated(
             "flush_dns", directory=self.dir,
             launcher=self._child_launcher(runner, captured),
@@ -346,7 +407,7 @@ class RunElevatedTests(unittest.TestCase):
 
     def test_result_for_a_different_job_is_rejected(self):
         captured = []
-        runner = lambda job: {"job": "renew_ip", "ok": True, "steps": []}  # noqa: E731
+        runner = lambda job, param=None: {"job": "renew_ip", "ok": True, "steps": []}  # noqa: E731
         with self.assertRaises(elevation.ElevationError) as caught:
             elevation.run_elevated("flush_dns", directory=self.dir,
                                    launcher=self._child_launcher(runner, captured),
@@ -370,7 +431,8 @@ class RunElevatedTests(unittest.TestCase):
                                             launcher=lambda args, cwd: launched.append(args) or (lambda: True))
         self.assertEqual(launched, [], "已是管理员权限就不该再弹授权窗口")
         self.assertTrue(result["ok"])
-        job.assert_called_once_with("flush_dns")
+        # v0.59.0：run_elevated 统一透传 param（零参数任务恒为 None）。
+        job.assert_called_once_with("flush_dns", None)
 
     def test_self_command_line_puts_the_marker_after_the_program(self):
         line = elevation.self_command_line(["--elevated-job", "flush_dns", "--result", "x"],
@@ -474,7 +536,9 @@ class HighRiskSingleSourceTests(unittest.TestCase):
     def test_registry_high_risk_set_is_the_known_36(self):
         # 快照：谁从注册表里去掉一个高风险动作，或悄悄加一个新的，这里立刻变红。
         # v0.51.0：新增 open_chat_conversation，32→33；
-        # v0.53.0：open_website/open_app/open_settings 进清单，33→36。
+        # v0.53.0：open_website/open_app/open_settings 进清单，33→36；
+        # v0.59.0：新增 sfc_scan + firewall_rule_lookup，36→38。
+        # 方法名保留旧名，避免变异脚本按名定位失效。
         self.assertEqual(frozenset(capabilities.high_risk_names()), _HIGH_RISK_SNAPSHOT)
 
     def test_actions_module_no_longer_keeps_its_own_copy(self):

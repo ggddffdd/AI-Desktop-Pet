@@ -5,6 +5,8 @@
 - toggle_startup  禁用一个"当前用户 Run"启动项（原值保留，可撤销恢复）
 - rebuild_index   重建本地文件元数据索引
 - network_repair  刷新 DNS 解析缓存 / 重新获取 IP
+- sfc_scan        系统文件完整性只读校验（sfc /verifyonly，不修改任何文件）
+- firewall_rule_lookup  按名称查询防火墙规则（只读，不支持列出全部）
 
 所有动作都注册进 CapabilityRegistry，复用同一套 validate / revalidate /
 execute / verify / undo 链路；确认、复核、审计、撤销都由主程序统一处理。
@@ -21,6 +23,14 @@ execute / verify / undo 链路；确认、复核、审计、撤销都由主程�
    elevation.ELEVATED_JOBS 里，shell=False，不接受任意命令。这两条命令 Windows 要求
    管理员权限：v0.49.0 起经 elevation.run_elevated 执行——弹一次系统授权窗口，
    用户点「是」才执行；点「否」记为「未完成」，不算失败。
+4. sfc_scan 只认「sfc /verifyonly」一个任务名，同样命令写死、shell=False，
+   不接受任意参数；只读扫描，不做 /scannow 式自动修复，不需要撤销逻辑。
+   扫描结果的退出码/文案在不同 Windows 版本上并不总是可靠，不做自动判断，
+   只把原始输出转述给用户自行判断（诚实失败原则：不猜、不伪造结论）。
+5. firewall_rule_lookup 是本模块第一个"参数化"提权任务：命令模板写死在
+   elevation.PARAMETERIZED_JOBS 里，规则名关键词先过字符白名单
+   （elevation._valid_firewall_rule_name），不合规直接拒绝，不接受任意
+   命令或任意参数结构；只读查询，不支持列出全部规则，不需要撤销逻辑。
 """
 import os
 import subprocess
@@ -401,6 +411,103 @@ def _verify_network_repair(value):
     return None, "命令退出码为 0，但没有可靠的 DNS 后置观测；不能据此断言网络恢复。"
 
 
+# ---- sfc_scan（系统文件只读校验）-----------------------------------------
+#
+# 只做 sfc /verifyonly：扫描受保护系统文件是否完整，不修改任何文件。
+# 不走 /scannow（会实际改写系统文件、耗时可达十余分钟、结果不可撤销），
+# 这条红线由本模块的函数边界本身保证——命令写死在 elevation.ELEVATED_JOBS
+# 里，模型/调用方都传不进参数，不存在"升级成 scannow"的路径。
+
+def _validate_sfc_scan(arguments):
+    if not isinstance(arguments, dict):
+        raise ValueError("系统文件检查的参数格式无效")
+    return "系统文件检查（只读，不修改任何文件，可能需要几分钟）", "sfc_verify"
+
+
+def _revalidate_sfc_scan(value):
+    return _validate_sfc_scan({})
+
+
+def _execute_sfc_scan(value):
+    try:
+        result = elevation.run_elevated(value, timeout=330.0)
+    except elevation.ElevationCancelled:
+        raise  # 用户拒绝授权：交给上层按「未完成」记账
+    except (elevation.ElevationError, OSError) as exc:
+        raise RuntimeError(f"系统文件检查没有执行：{exc}") from exc
+    steps = list(result.get("steps") or [])
+    output = "\n".join(str(s.get("output") or "") for s in steps).strip()
+    returncode = steps[0].get("returncode") if steps else None
+    if returncode is None:
+        raise RuntimeError("系统文件检查没有带回执行记录。")
+    via = "管理员权限" if result.get("elevated") else "当前权限"
+    summary = output or "（命令没有输出任何文字）"
+    return (
+        f"已用{via}运行 sfc /verifyonly（退出码 {returncode}）。"
+        f"原始输出如下，请自行判断是否存在需要处理的问题：\n{summary}"
+    )
+
+
+def _verify_sfc_scan(value):
+    # 故意不解析 sfc 的中文/英文提示来猜"有没有问题"——不同 Windows 版本的
+    # 文案和退出码语义都有出入，猜错了比不猜更糟。execute 已经把原始输出
+    # 完整转述给用户，这里如实声明"没有自动判定"，不代替用户下结论。
+    return None, "sfc /verifyonly 只读扫描已运行，但其退出码与文案在不同 Windows 版本上并不总是可靠，不做自动判断；请参考上面的原始输出自行决定是否需要进一步处理。"
+
+
+# ---- firewall_rule_lookup（防火墙规则按名查询，只读）---------------------
+#
+# 只做 netsh advfirewall firewall show rule name=<关键词>：按规则名查一条
+# 或一组同名规则的当前状态，不改任何配置、不支持列出全部（规则可能成百条，
+# 全量输出会被提权通道的截断逻辑切得不成样子，也容易被当成"系统体检"滥用）。
+# 命令整体走 subprocess.run(..., shell=False)，参数列表里的每一项各自是
+# 一个完整的 argv 元素、不经过 shell 解析，所以 "name=带空格的规则名" 不需要
+# 也不应该再手动加一层引号（那会变成规则名的一部分字面值传给 netsh）。
+# 规则名参数先过 elevation._valid_firewall_rule_name 的字符白名单，
+# 不合规直接拒绝，不会走到提权/命令执行那一步。
+
+def _validate_firewall_rule_lookup(arguments):
+    if not isinstance(arguments, dict):
+        raise ValueError("防火墙规则查询的参数格式无效")
+    rule_name = arguments.get("rule_name")
+    if not isinstance(rule_name, str) or not elevation._valid_firewall_rule_name(rule_name):
+        raise ValueError(
+            "规则名只能包含中英文字符、数字、空格、短横线、下划线和圆括号，长度 1-64"
+        )
+    return f"查询防火墙规则「{rule_name}」（只读，不修改任何配置）", rule_name
+
+
+def _revalidate_firewall_rule_lookup(value):
+    return _validate_firewall_rule_lookup({"rule_name": value})
+
+
+def _execute_firewall_rule_lookup(value):
+    try:
+        result = elevation.run_elevated("firewall_rule_lookup", param=value, timeout=60.0)
+    except elevation.ElevationCancelled:
+        raise  # 用户拒绝授权：交给上层按「未完成」记账
+    except (elevation.ElevationError, OSError) as exc:
+        raise RuntimeError(f"防火墙规则查询没有执行：{exc}") from exc
+    steps = list(result.get("steps") or [])
+    output = "\n".join(str(s.get("output") or "") for s in steps).strip()
+    returncode = steps[0].get("returncode") if steps else None
+    if returncode is None:
+        raise RuntimeError("防火墙规则查询没有带回执行记录。")
+    via = "管理员权限" if result.get("elevated") else "当前权限"
+    summary = output or "（命令没有输出任何文字，可能没有匹配到同名规则）"
+    return (
+        f"已用{via}查询防火墙规则「{value}」（退出码 {returncode}）。"
+        f"原始输出如下：\n{summary}"
+    )
+
+
+def _verify_firewall_rule_lookup(value):
+    # netsh 对查不到同名规则时通常仍返回退出码 0、只在输出文字里说"未找到
+    # 匹配条件的规则"，不能靠退出码判断"规则是否存在"；execute 已经把原始
+    # 输出转述给用户，这里如实声明不做自动判断。
+    return None, "已按名称查询防火墙规则，但「规则是否存在/是否启用」需要你自己看上面的原始输出判断，退出码不能单独说明这一点。"
+
+
 # ---- Capability 引擎入口 -------------------------------------------------
 
 _VALIDATORS = {
@@ -408,24 +515,32 @@ _VALIDATORS = {
     "toggle_startup": _validate_toggle_startup,
     "rebuild_index": _validate_rebuild_index,
     "network_repair": _validate_network_repair,
+    "sfc_scan": _validate_sfc_scan,
+    "firewall_rule_lookup": _validate_firewall_rule_lookup,
 }
 _REVALIDATORS = {
     "end_process": _revalidate_end_process,
     "toggle_startup": _revalidate_toggle_startup,
     "rebuild_index": _revalidate_rebuild_index,
     "network_repair": _revalidate_network_repair,
+    "sfc_scan": _revalidate_sfc_scan,
+    "firewall_rule_lookup": _revalidate_firewall_rule_lookup,
 }
 _EXECUTORS = {
     "end_process": _execute_end_process,
     "toggle_startup": _execute_toggle_startup,
     "rebuild_index": _execute_rebuild_index,
     "network_repair": _execute_network_repair,
+    "sfc_scan": _execute_sfc_scan,
+    "firewall_rule_lookup": _execute_firewall_rule_lookup,
 }
 _VERIFIERS = {
     "end_process": _verify_end_process,
     "toggle_startup": _verify_toggle_startup,
     "rebuild_index": _verify_rebuild_index,
     "network_repair": _verify_network_repair,
+    "sfc_scan": _verify_sfc_scan,
+    "firewall_rule_lookup": _verify_firewall_rule_lookup,
 }
 _UNDOS = {
     "toggle_startup": _undo_toggle_startup,

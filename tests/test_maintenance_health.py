@@ -346,10 +346,11 @@ class MaintenanceToolSurfaceTests(unittest.TestCase):
 
     def test_brain_surface_count_evolves_to_70_with_all_actions(self):
         # v0.54.0：48 动作（含 clipboard_write_files、find_text_on_screen、open_chat_conversation）
-        # + 22 只读（含 site_lookup、network_diagnose）= 70；v0.58.0 加 app_profile → 23 只读 = 71。
+        # + 22 只读（含 site_lookup、network_diagnose）= 70；v0.58.0 加 app_profile → 23 只读 = 71；
+        # v0.59.0 加 sfc_scan + firewall_rule_lookup 两个动作 → 50 动作 + 23 只读 = 73。
         names = {spec["function"]["name"] for spec in ai_client.TOOLS}
-        self.assertEqual(len(ai_client.TOOLS), 71)
-        self.assertEqual(len(names), 71)
+        self.assertEqual(len(ai_client.TOOLS), 73)
+        self.assertEqual(len(names), 73)
         self.assertIn("maintenance_checkup", names)
         self.assertIn("network_diagnose", names)
 

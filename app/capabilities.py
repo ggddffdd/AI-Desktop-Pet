@@ -306,6 +306,26 @@ _ACTION_TOOL_SPECS = [
         ["action"],
     ),
     _tool(
+        "sfc_scan",
+        "Run a fixed read-only Windows System File Checker scan (sfc /verifyonly) to check "
+        "whether protected system files are intact. This NEVER modifies or repairs any file "
+        "(no /scannow); it only reports what it finds via its raw output. Requires one-time "
+        "administrator authorization via a system prompt. Use only when the user explicitly "
+        "asks to check system file integrity as part of troubleshooting. May take a few minutes.",
+    ),
+    _tool(
+        "firewall_rule_lookup",
+        "Look up ONE Windows Firewall rule by its exact or partial name (netsh advfirewall "
+        "firewall show rule). Read-only: never modifies, enables, disables, or creates any "
+        "rule, and does NOT support listing all rules at once. rule_name only accepts letters, "
+        "digits, CJK characters, spaces, hyphens, underscores and parentheses (max 64 chars); "
+        "anything else is rejected before any command runs. Requires one-time administrator "
+        "authorization via a system prompt. Use only when the user explicitly asks about a "
+        "specific firewall rule as part of network/connectivity troubleshooting.",
+        {"rule_name": {"type": "string", "description": "Exact or partial firewall rule name to look up"}},
+        ["rule_name"],
+    ),
+    _tool(
         "send_hotkey",
         "Send ONE keyboard shortcut to an explicitly bound target window. First call "
         "read_ui_tree (or read the foreground window) to confirm the target title. "
@@ -684,6 +704,8 @@ _ACTION_META = {
     "toggle_startup": ("high", "startup", True),
     "rebuild_index": ("normal", "system", False),
     "network_repair": ("high", "network", False),
+    "sfc_scan": ("high", "system", False),
+    "firewall_rule_lookup": ("high", "network", False),
     # 软件操作：读树只读且风险低；写操作与坐标点击为高风险。
     "send_hotkey": ("high", "input", False),
     "read_ui_tree": ("normal", "window", False),
@@ -739,7 +761,8 @@ _SYSTEM_ACTIONS = frozenset({
     "clipboard_write", "clipboard_write_files", "start_menu_open", "window_control", "media_control",
 })
 _MAINTENANCE_ACTIONS = frozenset({
-    "end_process", "toggle_startup", "rebuild_index", "network_repair",
+    "end_process", "toggle_startup", "rebuild_index", "network_repair", "sfc_scan",
+    "firewall_rule_lookup",
 })
 _UI_ACTIONS = frozenset({
     "send_hotkey", "read_ui_tree", "diagnose_uia", "find_text_on_screen", "ui_read_control",
@@ -831,6 +854,12 @@ class PermissionPolicy:
     allow_toggle_startup: bool = False
     allow_network_repair: bool = False
     allow_rebuild_index: bool = True
+    # sfc_scan 只读不改文件，但要弹管理员授权窗口、耗时到分钟级，与
+    # network_repair 同档：默认关闭，需用户在设置里显式打开。
+    allow_sfc_scan: bool = False
+    # firewall_rule_lookup 只读查询单条规则，同样要弹管理员授权窗口，
+    # 默认关闭，需用户在设置里显式打开。
+    allow_firewall_rule_lookup: bool = False
     # 软件操作：读控件树/诊断/读单个控件只读默认开；快捷键/选择/点击/填表/坐标默认关。
     # ui_mode: off=全关 / confirmed=逐项确认（默认）/ trial=低风险随计划批量。
     allow_send_hotkey: bool = False
@@ -897,6 +926,10 @@ class PermissionPolicy:
             raise PermissionDenied("当前权限不允许修改启动项")
         if name == "network_repair" and not self.allow_network_repair:
             raise PermissionDenied("当前权限不允许执行网络修复")
+        if name == "sfc_scan" and not self.allow_sfc_scan:
+            raise PermissionDenied("当前权限不允许执行系统文件检查")
+        if name == "firewall_rule_lookup" and not self.allow_firewall_rule_lookup:
+            raise PermissionDenied("当前权限不允许查询防火墙规则")
         if name == "rebuild_index" and not self.allow_rebuild_index:
             raise PermissionDenied("当前权限不允许重建文件索引")
         if name in ("delegate_cli", "delegate_stop", "agent_register") and not self.allow_delegate_cli:
@@ -1017,6 +1050,8 @@ def policy_from_config(config):
         allow_end_process=bool(permissions.get("allow_end_process", False)),
         allow_toggle_startup=bool(permissions.get("allow_toggle_startup", False)),
         allow_network_repair=bool(permissions.get("allow_network_repair", False)),
+        allow_sfc_scan=bool(permissions.get("allow_sfc_scan", False)),
+        allow_firewall_rule_lookup=bool(permissions.get("allow_firewall_rule_lookup", False)),
         allow_rebuild_index=bool(permissions.get("allow_rebuild_index", True)),
         allow_send_hotkey=bool(permissions.get("allow_send_hotkey", False)),
         allow_read_ui_tree=bool(permissions.get("allow_read_ui_tree", True)),
@@ -1176,6 +1211,10 @@ class CapabilityRegistry:
                 return "startup:" + str(entry or "unknown")
             if name == "network_repair":
                 return "network:" + str(value if isinstance(value, str) else "repair")
+            if name == "sfc_scan":
+                return "system:sfc_verify"
+            if name == "firewall_rule_lookup":
+                return "firewall:" + str(value if isinstance(value, str) else "unknown")
             if name == "rebuild_index":
                 return "system:index"
             if name in _UI_ACTIONS:

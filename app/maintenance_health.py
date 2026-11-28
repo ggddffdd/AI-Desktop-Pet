@@ -14,7 +14,7 @@ from . import environment
 
 MAINTENANCE_ACTIONS = frozenset({
     "clean_temp_files", "end_process", "toggle_startup", "rebuild_index",
-    "network_repair", "open_settings",
+    "network_repair", "sfc_scan", "firewall_rule_lookup", "open_settings",
 })
 
 
@@ -373,6 +373,18 @@ def maintenance_acceptance_note(name: str, arguments: Any, status: str) -> str:
                 "renew_ip 只验证存在活动网卡，未验证因特网可达性；"
                 "请用户重试原来的网络操作，仍失败就如实说「需人工确认」。"
             )
+    elif name == "sfc_scan":
+        detail = (
+            "sfc /verifyonly 的退出码和文案在不同 Windows 版本上并不总是可靠，"
+            "不要自己判断「有没有损坏」；把工具返回的原始输出转述给用户，"
+            "让用户自己看输出决定是否需要进一步处理。"
+        )
+    elif name == "firewall_rule_lookup":
+        detail = (
+            "netsh 查不到同名规则时通常仍返回退出码 0，只在输出文字里说明"
+            "「未找到匹配条件的规则」；不要靠退出码判断规则是否存在，"
+            "把原始输出转述给用户让其自行判断。"
+        )
     else:  # open_settings
         detail = (
             "用 observe_screen 核对实际打开的系统设置页面；"

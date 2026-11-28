@@ -121,6 +121,8 @@ DEFAULTS = {
         "allow_end_process": False,
         "allow_toggle_startup": False,
         "allow_network_repair": False,
+        "allow_sfc_scan": False,
+        "allow_firewall_rule_lookup": False,
         # 重建索引只更新本机元数据，无外部副作用，默认开。
         "allow_rebuild_index": True,
         # 软件操作（短板①）：读控件树只读默认开；写操作默认关，需显式开启。

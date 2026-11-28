@@ -1,22 +1,30 @@
-"""提权通道（v0.49.0，阶段 3 的前提）。
+"""提权通道（v0.49.0，阶段 3 的前提；v0.59.0 加入受限参数化任务）。
 
 小伴平时以普通权限运行。个别系统命令（刷新 DNS、重新获取 IP）按 Windows 的要求
 必须由管理员执行；本模块提供**唯一**的提权途径，边界如下：
 
-1. 只认「任务名」，不认命令。能提权执行的任务写死在 ``ELEVATED_JOBS`` 里，
-   命令和参数由本模块拼好；模型、用户、调用方都传不进任何命令内容。
+1. 只认「任务名」，不认任意命令。能提权执行的任务写死在 ``ELEVATED_JOBS`` 里，
+   命令框架由本模块拼好；模型、用户、调用方都传不进任意命令内容。
+   v0.59.0 起支持极少数任务带「一个经过严格字符白名单校验的参数」
+   （目前仅 ``firewall_rule_lookup`` 的规则名关键词）：参数值本身不是命令，
+   只能填进命令模板里写死的那一个位置（``netsh advfirewall firewall show
+   rule name=<参数>``；命令走 ``shell=False``，这个参数是 argv 里独立的
+   一项，不需要也不应该再手动加引号），且在父进程发起请求、子进程真正
+   执行前各校验一次，
+   任何不在白名单字符集内的字符直接拒绝整个任务——不开放「调用方自定义命令」
+   这条红线不变。
 2. 每次提权弹一次系统授权窗口，由用户在 Windows 的弹窗上点「是」；不常驻
    管理员进程，不做「一次授权整次会话有效」。
-3. 提权后的进程只做三件事：核对任务名 → 执行写死的命令 → 把结果写进指定的
-   结果文件后退出，不进界面、不读配置、不连单实例。
+3. 提权后的进程只做三件事：核对任务名（与参数）→ 执行写死的命令 → 把结果写进
+   指定的结果文件后退出，不进界面、不读配置、不连单实例。
 4. 结果文件必须落在小伴自己的提权目录里，文件名带随机口令，且同口令的
-   「请求文件」是父进程事先写好的、任务名一致、十分钟内有效——否则子进程
-   什么都不做。
+   「请求文件」是父进程事先写好的、任务名（与参数）一致、十分钟内有效——
+   否则子进程什么都不做。
 5. 用户在系统弹窗点了「否」抛 ``ElevationCancelled``：这不是出错，动作没有
    执行，由调用方按「未完成 / 已取消」记账，不能当失败去重试。
 
-调用方只需要 ``run_elevated(job)``；已经在管理员权限下运行时直接原地执行，
-不再弹窗。
+调用方只需要 ``run_elevated(job)``（或带参数的 ``run_elevated(job, param=...)``）；
+已经在管理员权限下运行时直接原地执行，不再弹窗。
 """
 import ctypes
 import json
@@ -34,10 +42,45 @@ from ctypes import wintypes
 ELEVATED_JOBS = {
     "flush_dns": (("ipconfig", "/flushdns"),),
     "renew_ip": (("ipconfig", "/release"), ("ipconfig", "/renew")),
+    "sfc_verify": (("sfc", "/verifyonly"),),
+}
+
+# v0.59.0：极少数任务需要一个参数（如防火墙规则名关键词）。参数不进
+# ELEVATED_JOBS 的命令元组——那里必须保持「调用方传不进任何命令内容」的
+# 不变量；参数化任务改用命令模板，PARAM_TOKEN 占位符会被替换成已校验的
+# 参数值，模板本身仍是写死的、不接受调用方指定可执行文件或参数列表结构。
+PARAM_TOKEN = "{PARAM}"
+
+PARAMETERIZED_JOBS = {
+    "firewall_rule_lookup": (
+        ("netsh", "advfirewall", "firewall", "show", "rule", "name=" + PARAM_TOKEN),
+    ),
+}
+
+# 规则名关键词只收字母/数字/中文/空格/短横线/下划线/圆括号，拒绝一切
+# shell/命令/引号转义相关符号；长度上限 64。即便 shell=False 不经 shell
+# 解析，netsh 自己对带引号/特殊字符的参数解析也不可靠，这里按字符级白名单
+# 做独立的第二层把关，不依赖 shell=False 单一防线。
+_FIREWALL_RULE_NAME_RE = re.compile(r"^[\w\u4e00-\u9fff ()-]{1,64}$")
+
+
+def _valid_firewall_rule_name(value):
+    return bool(isinstance(value, str) and value and _FIREWALL_RULE_NAME_RE.match(value))
+
+
+_PARAM_VALIDATORS = {
+    "firewall_rule_lookup": _valid_firewall_rule_name,
 }
 
 # 哪些动作需要管理员权限。确认框会据此多提示一句「系统会弹授权窗口」。
-ELEVATED_ACTIONS = frozenset({"network_repair"})
+ELEVATED_ACTIONS = frozenset({"network_repair", "sfc_scan", "firewall_rule_lookup"})
+
+# 单条命令超时覆盖：sfc /verifyonly 要扫描全部受保护系统文件，常规几秒级的
+# DNS/IP 命令等不来这么久，但也不能把全局超时放宽影响它们。只读不修复，
+# 但 Windows 上该命令整体耗时可能到分钟级，这里按经验值留足余量。
+_JOB_TIMEOUT_OVERRIDES = {
+    "sfc_verify": 300.0,
+}
 
 _REQUEST_MAX_AGE = 600.0      # 请求文件有效期（秒）
 _COMMAND_TIMEOUT = 60.0       # 单条命令最长运行时间（秒）
@@ -79,11 +122,27 @@ def is_elevated():
         return False
 
 
-def job_command(job):
-    """返回任务的命令（不可变）。不在白名单里直接拒绝。"""
-    if not isinstance(job, str) or job not in ELEVATED_JOBS:
+def job_command(job, param=None):
+    """返回任务的命令（不可变）。不在白名单里直接拒绝。
+
+    零参数任务（``ELEVATED_JOBS``）忽略 ``param``；参数化任务
+    （``PARAMETERIZED_JOBS``）要求 ``param`` 先通过 ``_PARAM_VALIDATORS``
+    对应的校验函数，校验不过直接拒绝整个任务——不存在「先放行再在执行时
+    才发现参数非法」的路径。
+    """
+    if not isinstance(job, str):
         raise ValueError("这个任务不在可提权执行的白名单里")
-    return tuple(tuple(step) for step in ELEVATED_JOBS[job])
+    if job in ELEVATED_JOBS:
+        return tuple(tuple(step) for step in ELEVATED_JOBS[job])
+    if job in PARAMETERIZED_JOBS:
+        validator = _PARAM_VALIDATORS.get(job)
+        if validator is None or not validator(param):
+            raise ValueError("这个任务的参数不符合要求，已拒绝")
+        return tuple(
+            tuple(part.replace(PARAM_TOKEN, param) for part in step)
+            for step in PARAMETERIZED_JOBS[job]
+        )
+    raise ValueError("这个任务不在可提权执行的白名单里")
 
 
 def elevation_dir():
@@ -103,13 +162,15 @@ def _result_path(directory, token):
     return os.path.join(directory, "result-" + token + ".json")
 
 
-def create_request(job, directory=None):
+def create_request(job, directory=None, param=None):
     """父进程在启动提权进程之前写好请求文件。返回 (目录, 口令, 结果文件路径)。"""
-    job_command(job)  # 不在白名单里就不该走到这里
+    job_command(job, param)  # 不在白名单里/参数不合法就不该走到这里
     directory = os.path.abspath(directory or elevation_dir())
     os.makedirs(directory, exist_ok=True)
     token = secrets.token_hex(16)
     payload = {"job": job, "created_at": time.time()}
+    if job in PARAMETERIZED_JOBS:
+        payload["param"] = param
     _write_json(_request_path(directory, token), payload)
     return directory, token, _result_path(directory, token)
 
@@ -117,9 +178,13 @@ def create_request(job, directory=None):
 def validate_result_path(path, job, directory=None, now=None):
     """子进程一侧的核对：结果路径、口令、请求文件、任务名、有效期全部对上才放行。
 
-    返回口令；任何一项不符抛 ValueError。
+    返回 ``(token, param)``；任何一项不符抛 ValueError。``param`` 对零参数任务
+    恒为 ``None``；对参数化任务，取请求文件里记录的值（不是命令行传来的
+    ``--param``——命令行参数理论上可被同机器上其他进程观察或篡改，请求文件
+    必须先知道随机口令才能定位，是更可信的来源），并在这里重新跑一次
+    ``_PARAM_VALIDATORS`` 校验，双重把关。
     """
-    if not isinstance(job, str) or job not in ELEVATED_JOBS:
+    if not isinstance(job, str) or (job not in ELEVATED_JOBS and job not in PARAMETERIZED_JOBS):
         raise ValueError("任务不在白名单里")
     if not isinstance(path, str) or not path:
         raise ValueError("结果文件路径无效")
@@ -147,7 +212,13 @@ def validate_result_path(path, job, directory=None, now=None):
     age = (time.time() if now is None else now) - float(created_at or 0)
     if not (0.0 <= age <= _REQUEST_MAX_AGE):
         raise ValueError("请求文件已过期")
-    return token
+    param = None
+    if job in PARAMETERIZED_JOBS:
+        param = request.get("param")
+        validator = _PARAM_VALIDATORS.get(job)
+        if validator is None or not validator(param):
+            raise ValueError("请求文件里的参数不符合要求")
+    return token, param
 
 
 def _write_json(path, payload):
@@ -170,17 +241,21 @@ def read_result(path):
 
 # ---- 任务的真正执行（提权后的进程里跑这一段）-----------------------------
 
-def run_job(job):
-    """按白名单执行任务，返回结构化结果。不抛命令失败，只如实记下每一步。"""
+def run_job(job, param=None):
+    """按白名单执行任务，返回结构化结果。不抛命令失败，只如实记下每一步。
+
+    ``param`` 只对参数化任务有意义；零参数任务忽略它。
+    """
     steps = []
-    for command in job_command(job):
+    command_timeout = _JOB_TIMEOUT_OVERRIDES.get(job, _COMMAND_TIMEOUT)
+    for command in job_command(job, param):
         record = {"command": " ".join(command), "returncode": None, "output": ""}
         try:
             # 命令输出是系统 ANSI 编码（中文 Windows 为 GBK），显式按 mbcs 解码，
             # 不依赖运行环境的 UTF-8 设置；解不出的字节替换掉，绝不抛异常。
             proc = subprocess.run(
                 list(command), capture_output=True, shell=False,
-                timeout=_COMMAND_TIMEOUT, encoding="mbcs", errors="replace",
+                timeout=command_timeout, encoding="mbcs", errors="replace",
             )
             record["returncode"] = proc.returncode
             record["output"] = ((proc.stdout or "") + (proc.stderr or "")).strip()[-2000:]
@@ -200,6 +275,10 @@ def handle_elevated_invocation(argv, runner=None, directory=None):
 
     任何异常都变成结果文件里的 error 字段——提权进程没有控制台，
     不写进结果文件就没人知道它为什么没干活。
+
+    ``param`` 一律从请求文件里读（``validate_result_path`` 的返回值），不信
+    命令行上的 ``--param``（如果以后真加了这个命令行参数）——命令行可能被
+    同机器上其他进程观察或篡改，请求文件要先知道随机口令才能定位到。
     """
     args = [str(a) for a in (argv or [])]
     if not args or args[0] != _ARG_JOB:
@@ -207,8 +286,8 @@ def handle_elevated_invocation(argv, runner=None, directory=None):
     job = args[1] if len(args) > 1 else ""
     result_path = args[3] if len(args) > 3 and args[2] == _ARG_RESULT else ""
     try:
-        validate_result_path(result_path, job, directory)
-        payload = (runner or run_job)(job)
+        _token, param = validate_result_path(result_path, job, directory)
+        payload = (runner or run_job)(job, param)
     except Exception as exc:
         payload = {
             "job": job, "ok": False, "steps": [],
@@ -319,16 +398,18 @@ def _close_handle(handle):
 
 
 def run_elevated(job, timeout=_DEFAULT_WAIT, launcher=None, directory=None,
-                 sleep=time.sleep, clock=time.monotonic, elevated=None):
+                 sleep=time.sleep, clock=time.monotonic, elevated=None, param=None):
     """执行一个需要管理员权限的白名单任务，返回结果字典。
 
     ``launcher(args, cwd)`` 启动提权进程并返回「是否已结束」的查询函数；
     默认走系统授权窗口，测试里换成替身。已经是管理员权限时原地执行、不弹窗。
+    ``param`` 只对参数化任务有意义；校验在 ``job_command``/``create_request``
+    里做，这里不重复判断，不合规直接向上抛 ValueError。
     """
-    job_command(job)
+    job_command(job, param)
     if (is_elevated() if elevated is None else bool(elevated)):
-        return run_job(job)
-    directory, token, result_path = create_request(job, directory)
+        return run_job(job, param)
+    directory, token, result_path = create_request(job, directory, param)
     request_file = _request_path(directory, token)
     try:
         start = launcher or _default_launcher
