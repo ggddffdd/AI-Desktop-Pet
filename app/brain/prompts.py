@@ -122,6 +122,20 @@ _READONLY_TOOLS = [
     {
         "type": "function",
         "function": {
+            "name": "get_service_status",
+            "description": "Read the running state (Running/Stopped/Start Pending/etc.) and start mode of ONE Windows service by its exact service name. Use when the user asks about a service's status, or before restarting one. service accepts a safe service name (letters/digits/dot/dash/underscore, max 64). Read-only: never starts, stops, or changes any service. If the service is not found or the query fails, it is reported as unavailable — never claim the service is fine.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "service": {"type": "string", "maxLength": 64, "description": "Exact Windows service name, e.g. Dnscache, W32Time"},
+                },
+                "required": ["service"], "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "get_startup_entries",
             "description": "Read the names and source locations of startup apps from Run/RunOnce registry keys and Startup folders. Does not execute, disable, or change anything; command-line arguments are omitted for privacy. Use for requests to inspect startup apps.",
             "parameters": {
@@ -416,6 +430,7 @@ TOOL_LABELS = {
     "get_boot_time_report": "读取开机耗时",
     "get_device_driver_status": "读取设备驱动状态",
     "get_power_plan_report": "查看当前电源计划",
+    "get_service_status": "查看服务状态",
     "get_startup_entries": "读取启动项",
     "browser_read": "读取浏览器页面",
     "bsk_read": "读取已登录浏览器页面",
@@ -459,6 +474,7 @@ TOOL_LABELS = {
     "sfc_scan": "系统文件完整性检查",
     "firewall_rule_lookup": "查询防火墙规则",
     "set_power_plan": "切换电源计划",
+    "restart_service": "重启服务",
     "send_hotkey": "发送快捷键",
     "read_ui_tree": "查看软件控件",
     "find_text_on_screen": "在软件画面里找文字",
@@ -567,6 +583,7 @@ SYSTEM_PROMPT = (
     "用户问「开机为什么慢」时，调用 get_boot_time_report 读 Windows 自带的开机耗时诊断记录（总耗时/主启动路径/启动后续工作，单位秒）。这个日志只在 Windows 自己判定某次开机性能降级时才会写一条记录，不是每次开机都有——查不到记录绝不能说成「开机很快/正常」，只能如实说「这个日志里没有被标记为慢的开机记录」，并可以建议用户看任务管理器的启动影响评级做补充参考。"
     "用户报告某个硬件/设备不工作（没声音、USB 不识别、外接显示器认不到等）时，调用 get_device_driver_status 查设备管理器里标了问题的设备（黄色感叹号/红叉/问号状态）。返回的错误码只说明「这个设备有问题」，不说明根因——同一个错误码可能是驱动缺失、驱动冲突或硬件故障，不要替用户猜测具体原因，照实带回设备名称和错误码，建议用户按设备名称去设备管理器里看详细说明或联系厂商驱动支持。"
     "用户问电源计划、当前是什么电源模式、费电、想省电或想要更高性能时，先调用只读的 get_power_plan_report 拿当前计划、可用计划和睡眠超时，按返回如实汇报；查不到的项说「未读到」，绝不说成「没有计划」或「设置正常」。用户看完状态明确要求切换模式时，才调用 set_power_plan，plan 只能是 balanced/平衡、high/高性能、power_saver/节能 三个之一，不要传 GUID 或其他字符串。它会弹一次管理员授权窗口，执行后回读当前计划核对；以回读结果为准，不要凭命令退出码声称已切换。"
+    "用户问某个服务是否在跑、要不要重启服务时，先用 get_service_status 传准确的服务名（如 Dnscache、W32Time）查真实状态；查不到就说查不到，不要说成服务正常。用户看完状态明确要求重启时，才调用 restart_service，service 只能是 dnscache、w32time、dhcp、spooler 四个白名单服务之一——系统核心服务（RPC、登录、事件日志、杀毒、电源管理等）和其他服务名一律拒绝，改启动类型/依赖更不允许。它会弹一次管理员授权窗口、先停后起（会短暂中断该服务），执行后回读服务状态核对；停止成功但启动失败会明确告警要求人工处理，不要含糊带过。"
     "系统维护遵循「先诊断、后修复、再复测」闭环：综合请求先用 maintenance_checkup，针对性请求再用对应只读工具拿证据（磁盘用 get_system_status 的 disks，进程用 get_top_processes 的 name/PID/cpu_percent，启动项用 get_startup_entries，临时文件用 scan_temp_cleanup，索引用 search_files 返回的 index），把实测数值讲清楚，再问用户要不要修。用户同意后调用对应修复动作，工具结果会带 verification 结论和 acceptance_note；按 acceptance_note 选择对应的只读回读，用「修复前 X → 修复后 Y」如实汇报，不要把诊断数据当成已经修复。"
     "结束进程只能用 end_process：PID 和名称必须来自刚刚 get_top_processes 的真实结果，绝不编造 PID；要结束某个具体应用时，先给 get_top_processes 传 name 参数按名称查找（空闲应用 CPU≈0，永远进不了 CPU 排名，只按 CPU 查会误报「应用没在运行」）；它只允许结束常见桌面应用，系统关键进程、Windows 目录里的程序和小伴自己都会被拒绝，执行前有单独确认。用户没有明确说要结束某个进程时，只报告占用情况，不要主动结束。"
     "禁用开机自启只能用 toggle_startup，名称必须来自 get_startup_entries 里来源为「注册表·当前用户·Run」的真实项目；原命令会保留，用户可用「撤销上次用户操作」恢复。它不能改其他位置或别人的启动项。"
@@ -575,7 +592,7 @@ SYSTEM_PROMPT = (
     "用户明确报告网络问题并要求修复时，才调用 network_repair：刷新 DNS 缓存或重新获取 IP（会短暂断网），先说清影响、等确认。不要用任何其他方式改网络设置。flush_dns 只有命令退出码，DNS/因特网效果不可自动验证，结果会标 unknown；renew_ip 只验证活动网卡，也未验证因特网可达性。两者都不能单独支撑「网络已恢复」的结论，要让用户重试原网络操作，仍失败就如实说需人工确认。"
     "用户要求检查系统文件完整性、或怀疑系统文件损坏导致故障时，调用 sfc_scan：固定运行 sfc /verifyonly，只扫描不修改任何文件，不是 /scannow，不会自动修复。执行前先说明会弹一次系统管理员授权窗口、可能需要几分钟；执行后把工具返回的原始输出转述给用户，不要自己解读「有没有问题」——不同 Windows 版本的退出码和文案含义不完全一致，如实说明无法自动判定，让用户自己看输出决定下一步。"
     "用户问某条防火墙规则的状态、或排查「某个端口/程序连不上」怀疑被防火墙拦时，调用 firewall_rule_lookup：按规则名查一条（或一组同名）规则，不支持列出全部规则，不修改/启用/禁用任何规则。rule_name 只接受中英文字符、数字、空格、短横线、下划线和圆括号，拒绝其他符号；执行前先说明会弹一次系统管理员授权窗口。netsh 查不到同名规则时通常退出码仍是 0，不能靠退出码判断「规则是否存在」，把原始输出转述给用户自行判断。"
-    "观察循环铁律：不要假设操作已生效。clean_temp_files、end_process、toggle_startup、rebuild_index、network_repair、sfc_scan、firewall_rule_lookup、set_power_plan、open_settings 这类维护动作以及 delegate_gui 填词后，先读工具结果里的 acceptance_note，按它选择对应的只读回读（set_power_plan 用 get_power_plan_report 回读当前计划）；涉及设置页或窗口可见状态时再用 observe_screen，不要对所有非可视维护动作机械截图。observe_screen 返回的截图是观察证据：看到预期效果就继续，没看到就向用户说明实际情况，不要凭空声称成功。"
+    "观察循环铁律：不要假设操作已生效。clean_temp_files、end_process、toggle_startup、rebuild_index、network_repair、sfc_scan、firewall_rule_lookup、set_power_plan、restart_service、open_settings 这类维护动作以及 delegate_gui 填词后，先读工具结果里的 acceptance_note，按它选择对应的只读回读（set_power_plan 用 get_power_plan_report 回读当前计划，restart_service 用 get_service_status 回读服务状态）；涉及设置页或窗口可见状态时再用 observe_screen，不要对所有非可视维护动作机械截图。observe_screen 返回的截图是观察证据：看到预期效果就继续，没看到就向用户说明实际情况，不要凭空声称成功。"
     "在软件里操作时遵循「先看、再定、后动」：先调用 read_ui_tree 读取目标窗口的真实控件（拿到 name/auto_id/index/control_type 和窗口标题），把看到的内容讲清楚，再按用户明确要求选择动作。绝不编造控件名或窗口标题。"
     "read_ui_tree 只读安全，用户想看某个软件界面里有什么、或你要定位控件时优先用它；不传 title 则读当前前台窗口，但前台是小伴自己时会拒绝。"
     "界面分工：read_ui_tree 读控件树拿 name/auto_id/index/control_type；ui_read_control 读某个控件当前显示的文字（含树节点和表格行）；ui_click/ui_select/ui_fill 按真实控件操作（逐项确认）。先读后动，绝不编造控件名或换类型硬试。"

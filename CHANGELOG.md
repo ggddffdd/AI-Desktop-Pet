@@ -1,5 +1,35 @@
 # 更新日志
 
+## v0.64.0 — 2026-11-28 — 系统级助手 阶段 2 第七包：Windows 服务管理（只读状态 + 白名单重启）
+
+按 `docs/PHASE2-PACKAGE7-PROPOSAL.md`。补代码审查报告第五节「系统优化」缺口第二项+P1 第 5 条。
+范围刻意收窄：只做只读查状态 + 白名单重启——改启动类型/依赖/停用服务是报告自己划的红区，不做。
+
+- **新增只读工具 `get_service_status`（查看服务状态）**：普通权限、无提权无确认，
+  用 WMI `Win32_Service` 查一个服务的状态（Running/Stopped/Start Pending…）+ 启动方式。
+  **不用 sc.exe**——真机实测 sc.exe 被沙箱程序黑名单拦（WinError 5），WMI 通道放行且可真机验证；
+  服务名走字符白名单 + WQL 单引号转义，查不到/失败如实标 available=False，绝不说成「服务正常」。
+- **新增提权动作 `restart_service`（重启服务）**：**只认 4 个安全服务白名单**
+  `dnscache`（DNS 缓存）/ `w32time`（时间）/ `dhcp` / `spooler`（打印后台）+ 系统核心服务
+  黑名单（rpcss/lsass/winmgmt/eventlog/windefend/power 等），两层名单无交集。
+  `elevation.PARAMETERIZED_JOBS` 走 `sc stop` + `sc start` 两步写死模板，参数双重校验
+  （字符白名单 + 服务白名单 + 核心黑名单）。**模型/调用方传不进任意服务名或命令**。
+  停止失败 / 启动失败如实区分告警——**启动失败会明确告知「服务可能停在停止状态、需人工处理」**，
+  绝不伪装成完成；执行后只读 WMI 回读状态核对，不凭退出码嘴炮成功。
+  高风险档（auto 不豁免）+ 新开关 `allow_restart_service` 默认关 + UAC + 逐项确认。
+- **接触点**：environment（WMI 查询 + 字符白名单）+ maintenance（四件套 + 四表注册 +
+  失败告警）+ elevation（参数化白名单 + 双重校验 + 动作集）+ capabilities（spec/风险档/
+  权限闸/审计）+ prompts（schema/标签/行为指引）+ ai_client（只读分派）+ config/
+  config.example/settings_panel/permission_audit（开关 + 审计）+ actions.ACTION_NAMES +
+  maintenance_health（集合 + acceptance_note 回读指引）。
+- **验证**：新增 `tests/test_v064_service.py` 29 条（字符白名单/WMI 字段/找不到降级/WQL
+  转义/核心黑名单/服务白名单/命令模板/停止启动失败告警/回读核对/权限闸/提示词）；
+  `tools/mutation_check_v064.py` 7 点全红全绿（风险档/服务白名单/命令模板/启动失败告警/
+  回读核对/权限闸/字符白名单——黑名单是白名单的纵深冗余层、删它不破安全不变量，故不作变异点，
+  另加两名单无交集测试防配置漂移）；全量 **1982 passed / 3 skipped / 595 subtests**；
+  真机只读查状态四项全对（Dnscache=Running / W32Time=Stopped / 找不到 / 非法名拒绝）。
+  提权重启的 UAC 真机需管理员授权弹窗，沙箱内无法自动点，待大哥在场补验。
+
 ## v0.63.0 — 2026-11-28 — 系统级助手 阶段 2 第六包：电源计划管理（只读诊断 + 提权切换）
 
 按 `docs/PHASE2-PACKAGE6-PROPOSAL.md`。补代码审查报告第五节「系统优化」缺口第一项。

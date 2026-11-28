@@ -16,6 +16,7 @@ MAINTENANCE_ACTIONS = frozenset({
     "clean_temp_files", "end_process", "toggle_startup", "rebuild_index",
     "network_repair", "sfc_scan", "firewall_rule_lookup", "open_settings",
     "set_power_plan",  # v0.63.0：切换电源计划（提权、高风险）
+    "restart_service",  # v0.64.0：重启白名单服务（提权、高风险）
 })
 
 
@@ -391,6 +392,13 @@ def maintenance_acceptance_note(name: str, arguments: Any, status: str) -> str:
             "用 get_power_plan_report 回读当前激活计划，确认已切到目标；"
             "电源计划的生效以回读结果为准，不要凭命令退出码声称已切换。"
             "如回读未确认，让用户自己在设置里核对。"
+        )
+    elif name == "restart_service":
+        detail = (
+            "用 get_service_status 传同样的服务名回读状态，确认是 Running；"
+            "服务重启以回读为准，不要凭停止/启动退出码声称已恢复。"
+            "如果执行结果里提示「启动失败」，如实告知用户服务可能停在停止状态、"
+            "需要人工处理，不要含糊带过。"
         )
     else:  # open_settings
         detail = (

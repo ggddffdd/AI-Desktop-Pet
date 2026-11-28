@@ -352,10 +352,11 @@ class MaintenanceToolSurfaceTests(unittest.TestCase):
         # → 50 动作 + 25 只读 = 75；v0.61.0 加 search_chat_conversation 动作
         # → 51 动作 + 25 只读 = 76；v0.62.0 加 click_text_in_window 看图点字动作
         # → 52 动作 + 25 只读 = 77；v0.63.0 加 set_power_plan 动作 + get_power_plan_report
-        # 只读诊断工具 → 53 动作 + 26 只读 = 79。
+        # 只读诊断工具 → 53 动作 + 26 只读 = 79；v0.64.0 加 restart_service 动作 +
+        # get_service_status 只读诊断工具 → 54 动作 + 27 只读 = 81。
         names = {spec["function"]["name"] for spec in ai_client.TOOLS}
-        self.assertEqual(len(ai_client.TOOLS), 79)
-        self.assertEqual(len(names), 79)
+        self.assertEqual(len(ai_client.TOOLS), 81)
+        self.assertEqual(len(names), 81)
         self.assertIn("maintenance_checkup", names)
         self.assertIn("network_diagnose", names)
 

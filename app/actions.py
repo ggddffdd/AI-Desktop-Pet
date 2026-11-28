@@ -142,6 +142,7 @@ ACTION_NAMES = {
     "type_text", "create_text_file", "clean_temp_files",
     "end_process", "toggle_startup", "rebuild_index", "network_repair", "sfc_scan",
     "firewall_rule_lookup", "set_power_plan",  # v0.63.0：切换电源计划
+    "restart_service",  # v0.64.0：重启白名单服务
     "send_hotkey", "read_ui_tree", "diagnose_uia", "find_text_on_screen", "ui_read_control",
     "ui_click", "ui_select", "ui_fill", "mouse_click", "open_chat_conversation",
     "search_chat_conversation", "click_text_in_window",  # v0.62.0：看图点字一步式

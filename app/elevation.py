@@ -60,6 +60,12 @@ PARAMETERIZED_JOBS = {
     "set_power_plan": (
         ("powercfg", "/setactive", PARAM_TOKEN),
     ),
+    # v0.64.0 阶段2第七包：重启白名单服务。两步都在同一任务里，先停后起；
+    # 参数只会是下面 _RESTARTABLE_SERVICES 白名单里的服务名。
+    "restart_service": (
+        ("sc", "stop", PARAM_TOKEN),
+        ("sc", "start", PARAM_TOKEN),
+    ),
 }
 
 # 规则名关键词只收字母/数字/中文/空格/短横线/下划线/圆括号，拒绝一切
@@ -93,14 +99,42 @@ def _valid_power_plan_guid(value):
     return bool(_POWER_GUID_RE.match(normalized) and normalized in _BUILTIN_POWER_GUIDS)
 
 
+# v0.64.0：可安全重启的服务白名单 + 系统核心服务黑名单（双重把关）。
+# 白名单只放"重启不会有不可逆后果、停机期间不影响系统核心功能"的服务：
+# DNS 客户端缓存、Windows 时间、DHCP 客户端、打印后台。改启动类型/依赖、
+# 停用服务、重启任意服务都不在本包范围（报告自己划的红区）。
+_RESTARTABLE_SERVICES = frozenset({
+    "dnscache", "w32time", "dhcp", "spooler",
+})
+_CRITICAL_SERVICES = frozenset({
+    "rpcss", "lsass", "winmgmt", "eventlog", "windefend", "plugplay",
+    "power", "dcomlaunch", "cryptsvc", "termservice", "services", "smss",
+    "wininit", "winlogon", "svchost", "system", "ntpd",
+})
+_SERVICE_NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+
+
+def _valid_restart_service(value):
+    if not isinstance(value, str):
+        return False
+    normalized = value.strip().lower()
+    if not _SERVICE_NAME_RE.match(normalized):
+        return False
+    if normalized in _CRITICAL_SERVICES:
+        return False
+    return normalized in _RESTARTABLE_SERVICES
+
+
 _PARAM_VALIDATORS = {
     "firewall_rule_lookup": _valid_firewall_rule_name,
     "set_power_plan": _valid_power_plan_guid,
+    "restart_service": _valid_restart_service,
 }
 
 # 哪些动作需要管理员权限。确认框会据此多提示一句「系统会弹授权窗口」。
 ELEVATED_ACTIONS = frozenset({
     "network_repair", "sfc_scan", "firewall_rule_lookup", "set_power_plan",
+    "restart_service",
 })
 
 # 单条命令超时覆盖：sfc /verifyonly 要扫描全部受保护系统文件，常规几秒级的

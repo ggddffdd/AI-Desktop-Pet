@@ -1554,6 +1554,11 @@ def run_readonly_tool(name, arguments):
         if arguments:
             raise ValueError("电源计划读取工具不接受额外参数")
         return environment.power_plan_report()
+    if name == "get_service_status":
+        service = arguments.get("service") if arguments else None
+        if not isinstance(service, str) or not service.strip():
+            raise ValueError("服务状态读取工具需要一个服务名")
+        return environment.service_status(service.strip())
     if name == "get_top_processes":
         limit = arguments.get("limit")
         if limit is None:

@@ -57,6 +57,7 @@
     "allow_sfc_scan": false,
     "allow_firewall_rule_lookup": false,
     "allow_set_power_plan": false,
+    "allow_restart_service": false,
     "allow_rebuild_index": true,
     "ui_mode": "confirmed",
     "allow_send_hotkey": false,

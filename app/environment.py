@@ -987,6 +987,72 @@ def power_plan_report(runner=None):
     return result
 
 
+# ---- 服务状态只读查询（阶段2第七包）-------------------------------------
+#
+# 只查状态、不启动/停止/改任何服务。用 WMI Win32_Service 而不是 sc.exe：
+# sc.exe 在部分受管环境/沙箱里被列进程序黑名单拦普通命令执行（实测 WinError 5），
+# WMI 只读查询通道同样能拿到真实状态且更可控。真正的服务重启是另一个提权动作
+# （maintenance.restart_service），两者职责分开，这里不提供任何改变入口。
+_SERVICE_NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+
+
+def _valid_service_name(value):
+    return bool(isinstance(value, str) and _SERVICE_NAME_RE.match(value))
+
+
+def service_status(name):
+    """只读查一个 Windows 服务的状态（阶段2第七包）。
+
+    服务名走字符白名单 + WMI 查询里的单引号转义，不接受任意字符串拼进 WQL。
+    查不到服务或查询失败如实标 available=False，绝不说成「服务正常」。
+    """
+    if not _valid_service_name(name):
+        return {"service": name, "available": False, "reason": "服务名格式无效"}
+    if not _WIN:
+        return {"service": name, "available": False, "reason": "非 Windows 环境"}
+    try:
+        import pythoncom
+        import win32com.client
+    except ImportError:
+        return {"service": name, "available": False, "reason": "WMI/COM API unavailable"}
+
+    com_ready = False
+    try:
+        pythoncom.CoInitialize()
+        com_ready = True
+        wmi = win32com.client.GetObject("winmgmts:")
+        # 服务名已经过 _SERVICE_NAME_RE 字符白名单（不含引号），这里再显式转义
+        # 单引号做防御纵深，杜绝任何 WQL 注入可能。
+        safe = name.replace("'", "''")
+        query = (
+            "SELECT Name, DisplayName, State, StartMode FROM Win32_Service "
+            f"WHERE Name='{safe}'"
+        )
+        entities = list(wmi.ExecQuery(query))
+        if not entities:
+            return {"service": name, "available": False, "reason": "找不到这个服务"}
+        entity = entities[0]
+        return {
+            "service": name,
+            "name": str(entity.Name or name),
+            "display_name": str(entity.DisplayName or "")[:120],
+            "state": str(entity.State or "")[:40],
+            "start_mode": str(entity.StartMode or "")[:40],
+            "available": True,
+        }
+    except Exception as exc:
+        return {
+            "service": name, "available": False,
+            "reason": f"{type(exc).__name__}: WMI 查询失败",
+        }
+    finally:
+        if com_ready:
+            try:
+                pythoncom.CoUninitialize()
+            except Exception:
+                pass
+
+
 def card_snapshot(interval=0.5, with_top=False):
     """一次采齐卡片面板常显数据，返回 dict。
 

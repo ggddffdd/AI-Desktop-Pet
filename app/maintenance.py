@@ -8,6 +8,7 @@
 - sfc_scan        系统文件完整性只读校验（sfc /verifyonly，不修改任何文件）
 - firewall_rule_lookup  按名称查询防火墙规则（只读，不支持列出全部）
 - set_power_plan  切换电源计划到内置平衡/高性能/节能之一（提权、高风险、逐项确认）
+- restart_service  重启白名单内的安全服务（提权、高风险、双重白名单、逐项确认）
 
 所有动作都注册进 CapabilityRegistry，复用同一套 validate / revalidate /
 execute / verify / undo 链路；确认、复核、审计、撤销都由主程序统一处理。
@@ -37,6 +38,10 @@ execute / verify / undo 链路；确认、复核、审计、撤销都由主程�
    validator 按 GUID 精确白名单二次校验，模型/调用方传不进任意 GUID 或命令；
    执行后只读回读当前计划核对，不凭退出码嘴炮成功。改电源计划是真实系统
    副作用，默认关闭、高风险逐项确认、auto 档不豁免。
+7. restart_service 只认四服务白名单（DNS 缓存/时间/DHCP/打印后台）+ 系统核心
+   服务黑名单，参数走 elevation 的字符白名单 + 服务白名单双重校验；命令
+   （sc stop + sc start）写死在提权模板里。停止失败/启动失败如实区分告警，
+   执行后只读 WMI 回读服务状态核对。默认关闭、高风险、auto 档不豁免。
 """
 import os
 import subprocess
@@ -584,6 +589,89 @@ def _verify_set_power_plan(value):
     return None, "电源计划切换命令已执行；是否在系统层面真正生效，以「查看当前电源计划」的回读结果为准，不凭命令退出码下结论。"
 
 
+# ---- restart_service（重启白名单服务，v0.64.0 阶段2第七包）---------------
+#
+# 只重启 elevation._RESTARTABLE_SERVICES 白名单里的四个服务（DNS 缓存/时间/
+# DHCP/打印后台），两步 sc stop + sc start 写死在提权任务模板里，参数走
+# _valid_restart_service 双重校验（字符白名单 + 服务白名单 + 系统核心黑名单）。
+# 模型/调用方传不进任意服务名或命令。执行后用只读 WMI 回读服务状态核对。
+_RESTART_SERVICE_LABELS = {
+    "dnscache": "DNS 客户端（DNS Client）",
+    "w32time": "Windows 时间（Windows Time）",
+    "dhcp": "DHCP 客户端（DHCP Client）",
+    "spooler": "打印后台（Print Spooler）",
+}
+
+
+def _validate_restart_service(arguments):
+    if not isinstance(arguments, dict):
+        raise ValueError("重启服务的参数格式无效")
+    service = arguments.get("service")
+    key = str(service).strip().lower() if isinstance(service, str) else ""
+    if not elevation._valid_restart_service(key):
+        raise ValueError(
+            "只能重启这几个服务：dnscache（DNS 缓存）、w32time（时间）、dhcp、spooler（打印）；"
+            "系统核心服务一律拒绝"
+        )
+    return f"重启服务「{_RESTART_SERVICE_LABELS.get(key, key)}」（会短暂中断该服务；执行时 Windows 会弹管理员授权窗口）", key
+
+
+def _revalidate_restart_service(value):
+    if not elevation._valid_restart_service(value):
+        raise ValueError("确认时服务参数已变化或不在可重启白名单里，已拒绝")
+    key = str(value).strip().lower()
+    return f"重启服务「{_RESTART_SERVICE_LABELS.get(key, key)}」", key
+
+
+def _execute_restart_service(value):
+    from . import environment
+    try:
+        result = elevation.run_elevated("restart_service", param=value, timeout=120.0)
+    except elevation.ElevationCancelled:
+        raise  # 用户拒绝授权：交给上层按「未完成」记账
+    except (elevation.ElevationError, OSError) as exc:
+        raise RuntimeError(f"服务重启没有执行：{exc}") from exc
+    steps = list(result.get("steps") or [])
+    if len(steps) < 2:
+        raise RuntimeError("服务重启没有带回完整的停止/启动记录。")
+    stop_code = steps[0].get("returncode")
+    start_code = steps[1].get("returncode")
+    if stop_code is None or start_code is None:
+        raise RuntimeError("服务重启的执行记录不完整。")
+    via = "管理员权限" if result.get("elevated") else "当前权限"
+    stop_out = str(steps[0].get("output") or "").strip()
+    start_out = str(steps[1].get("output") or "").strip()
+    if stop_code != 0:
+        raise RuntimeError(
+            f"停止服务失败（退出码 {stop_code}），未继续启动：{stop_out[:200]}"
+        )
+    if start_code != 0:
+        raise RuntimeError(
+            f"服务已停止但启动失败（退出码 {start_code}），服务当前可能处于停止状态，"
+            f"请立即人工处理：{start_out[:200]}"
+        )
+    # 回读核对：只读查服务状态，确认 Running，不嘴炮成功。
+    try:
+        status = environment.service_status(value)
+    except Exception:
+        status = None
+    state = str(status.get("state") or "") if status and status.get("available") else ""
+    if state.lower() == "running":
+        verified = f"回读核对通过：服务状态为 {state}。"
+    else:
+        verified = (
+            "停止/启动命令都成功，但回读服务状态未能确认 Running"
+            "（可能仍在启动中）；请用「查看服务状态」复查。"
+        )
+    return (
+        f"已用{via}重启服务（停止退出码 0、启动退出码 0）。{verified}"
+    )
+
+
+def _verify_restart_service(value):
+    return None, "服务重启的两条命令已执行；是否真正在 Running 以「查看服务状态」的回读为准，不凭退出码下结论。停止成功但启动失败的情况会在执行结果里明确告警。"
+
+
 # ---- Capability 引擎入口 -------------------------------------------------
 
 _VALIDATORS = {
@@ -594,6 +682,7 @@ _VALIDATORS = {
     "sfc_scan": _validate_sfc_scan,
     "firewall_rule_lookup": _validate_firewall_rule_lookup,
     "set_power_plan": _validate_set_power_plan,
+    "restart_service": _validate_restart_service,
 }
 _REVALIDATORS = {
     "end_process": _revalidate_end_process,
@@ -603,6 +692,7 @@ _REVALIDATORS = {
     "sfc_scan": _revalidate_sfc_scan,
     "firewall_rule_lookup": _revalidate_firewall_rule_lookup,
     "set_power_plan": _revalidate_set_power_plan,
+    "restart_service": _revalidate_restart_service,
 }
 _EXECUTORS = {
     "end_process": _execute_end_process,
@@ -612,6 +702,7 @@ _EXECUTORS = {
     "sfc_scan": _execute_sfc_scan,
     "firewall_rule_lookup": _execute_firewall_rule_lookup,
     "set_power_plan": _execute_set_power_plan,
+    "restart_service": _execute_restart_service,
 }
 _VERIFIERS = {
     "end_process": _verify_end_process,
@@ -621,6 +712,7 @@ _VERIFIERS = {
     "sfc_scan": _verify_sfc_scan,
     "firewall_rule_lookup": _verify_firewall_rule_lookup,
     "set_power_plan": _verify_set_power_plan,
+    "restart_service": _verify_restart_service,
 }
 _UNDOS = {
     "toggle_startup": _undo_toggle_startup,

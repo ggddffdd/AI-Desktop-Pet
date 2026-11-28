@@ -340,6 +340,20 @@ _ACTION_TOOL_SPECS = [
         ["plan"],
     ),
     _tool(
+        "restart_service",
+        "Restart ONE allow-listed Windows service that is safe to restart: dnscache (DNS "
+        "client cache), w32time (Windows Time), dhcp (DHCP client), or spooler (Print Spooler). "
+        "Only those four names are accepted — system-critical services and arbitrary service "
+        "names are refused. This STOPS then STARTS the service (brief interruption) and is a "
+        "real system change: it REQUIRES one-time administrator authorization plus a separate "
+        "confirmation, and is never auto-approved. Never changes startup type or dependencies. "
+        "The result is verified by reading back the service state. Use get_service_status first "
+        "to check the current state.",
+        {"service": {"type": "string", "enum": ["dnscache", "w32time", "dhcp", "spooler"],
+                     "description": "Which allow-listed service to restart"}},
+        ["service"],
+    ),
+    _tool(
         "send_hotkey",
         "Send ONE keyboard shortcut to an explicitly bound target window. First call "
         "read_ui_tree (or read the foreground window) to confirm the target title. "
@@ -758,6 +772,8 @@ _ACTION_META = {
     "firewall_rule_lookup": ("high", "network", False),
     # v0.63.0 阶段2第六包：切换电源计划（真实系统副作用、提权、高风险逐项确认）。
     "set_power_plan": ("high", "system", False),
+    # v0.64.0 阶段2第七包：重启白名单服务（真实系统副作用、提权、高风险逐项确认）。
+    "restart_service": ("high", "system", False),
     # 软件操作：读树只读且风险低；写操作与坐标点击为高风险。
     "send_hotkey": ("high", "input", False),
     "read_ui_tree": ("normal", "window", False),
@@ -819,7 +835,7 @@ _SYSTEM_ACTIONS = frozenset({
 })
 _MAINTENANCE_ACTIONS = frozenset({
     "end_process", "toggle_startup", "rebuild_index", "network_repair", "sfc_scan",
-    "firewall_rule_lookup", "set_power_plan",
+    "firewall_rule_lookup", "set_power_plan", "restart_service",
 })
 _UI_ACTIONS = frozenset({
     "send_hotkey", "read_ui_tree", "diagnose_uia", "find_text_on_screen", "ui_read_control",
@@ -921,6 +937,9 @@ class PermissionPolicy:
     # v0.63.0 set_power_plan 是真实系统副作用（改电源计划），要弹管理员授权窗口，
     # 高风险逐项确认、auto 档不豁免；默认关闭，需用户在设置里显式打开。
     allow_set_power_plan: bool = False
+    # v0.64.0 restart_service 是真实系统副作用（停/起服务），要弹管理员授权窗口，
+    # 高风险逐项确认、auto 档不豁免；默认关闭，需用户在设置里显式打开。
+    allow_restart_service: bool = False
     # 软件操作：读控件树/诊断/读单个控件只读默认开；快捷键/选择/点击/填表/坐标默认关。
     # ui_mode: off=全关 / confirmed=逐项确认（默认）/ trial=低风险随计划批量。
     allow_send_hotkey: bool = False
@@ -993,6 +1012,8 @@ class PermissionPolicy:
             raise PermissionDenied("当前权限不允许查询防火墙规则")
         if name == "set_power_plan" and not self.allow_set_power_plan:
             raise PermissionDenied("当前权限不允许切换电源计划")
+        if name == "restart_service" and not self.allow_restart_service:
+            raise PermissionDenied("当前权限不允许重启服务")
         if name == "rebuild_index" and not self.allow_rebuild_index:
             raise PermissionDenied("当前权限不允许重建文件索引")
         if name in ("delegate_cli", "delegate_stop", "agent_register") and not self.allow_delegate_cli:
@@ -1118,6 +1139,7 @@ def policy_from_config(config):
         allow_sfc_scan=bool(permissions.get("allow_sfc_scan", False)),
         allow_firewall_rule_lookup=bool(permissions.get("allow_firewall_rule_lookup", False)),
         allow_set_power_plan=bool(permissions.get("allow_set_power_plan", False)),
+        allow_restart_service=bool(permissions.get("allow_restart_service", False)),
         allow_rebuild_index=bool(permissions.get("allow_rebuild_index", True)),
         allow_send_hotkey=bool(permissions.get("allow_send_hotkey", False)),
         allow_read_ui_tree=bool(permissions.get("allow_read_ui_tree", True)),
@@ -1283,6 +1305,8 @@ class CapabilityRegistry:
                 return "firewall:" + str(value if isinstance(value, str) else "unknown")
             if name == "set_power_plan":
                 return "power:" + str(value if isinstance(value, str) else "unknown")
+            if name == "restart_service":
+                return "service:" + str(value if isinstance(value, str) else "unknown")
             if name == "rebuild_index":
                 return "system:index"
             if name in _UI_ACTIONS:
