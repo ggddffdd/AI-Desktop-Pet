@@ -43,6 +43,7 @@ _HIGH_RISK_SNAPSHOT = frozenset({
     "firewall_rule_lookup",  # v0.59.0：防火墙规则按名查询，需管理员授权，逐项确认
     "set_power_plan",  # v0.63.0：切换电源计划（真实系统副作用，需管理员授权，逐项确认）
     "restart_service",  # v0.64.0：重启白名单服务（真实系统副作用，需管理员授权，逐项确认）
+    "dism_scan",  # v0.66.0：DISM 组件存储只读扫描（需管理员授权，逐项确认）
 })
 
 
@@ -90,12 +91,12 @@ class WhitelistTests(unittest.TestCase):
     def test_whitelist_matches_the_network_actions_exactly(self):
         # v0.59.0：提权白名单不再只服务网络动作——sfc_scan 也要走同一条提权通道，
         # 命令写死在 ELEVATED_JOBS 里。原意图（网络动作必须全部在提权白名单里，
-        # 不能漏保护）改成子集断言；sfc_verify 是目前唯一的非网络提权任务，
+        # 不能漏保护）改成子集断言；非网络提权任务（sfc_verify / v0.66.0 dism_scanhealth）
         # 单独列出核对，不让白名单悄悄多出未经审查的其他任务名。
         self.assertTrue(set(maintenance.NETWORK_ACTIONS).issubset(set(elevation.ELEVATED_JOBS)))
         self.assertEqual(
             set(elevation.ELEVATED_JOBS) - set(maintenance.NETWORK_ACTIONS),
-            {"sfc_verify"},
+            {"sfc_verify", "dism_scanhealth"},
         )
         self.assertIs(maintenance._NETWORK_COMMANDS, elevation.ELEVATED_JOBS)
 

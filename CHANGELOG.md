@@ -1,5 +1,28 @@
 # 更新日志
 
+## v0.66.0 — 2026-11-28 — 系统级助手 阶段 2 第九包：DISM 组件存储只读扫描
+
+按 `docs/PHASE2-PACKAGE9-PROPOSAL.md`。补代码审查报告「故障排查」缺口「SFC/DISM」的 DISM 半边。
+
+- **范围决策：只做 `/ScanHealth`，不做 `/RestoreHealth`**。和 v0.59 SFC 只做 `/verifyonly`
+  拒绝 `/scannow` 同一理由——`/RestoreHealth` 改写 WinSxS 组件存储、不可逆、耗时十余分钟、
+  可能因找不到修复源失败，属报告自己划的红区（写系统目录）。用户需要修复时只对扫描结果
+  给手动步骤指引，小伴不代做。两者互补：SFC 查受保护系统文件、DISM 查组件存储。
+- **新增提权动作 `dism_scan`（DISM 组件存储扫描）**：零参数提权任务
+  `dism /Online /Cleanup-Image /ScanHealth`，命令写死、shell=False，模型/调用方传不进参数，
+  **不存在升级成 RestoreHealth 的路径**。真机实测 DISM 命令存在但直接跑返回 740「需提升权限」，
+  故走提权通道弹 UAC。执行后把原始输出完整转述，**和 SFC 一样不解读退出码**（跨版本语义
+  不一致，猜错比不猜糟）。高风险档（auto 不豁免）+ 新开关 `allow_dism_scan` 默认关 + 逐项确认。
+- **接触点**：elevation（零参数白名单 + 动作集 + 600s 超时覆盖）+ maintenance（四件套 +
+  四表注册）+ capabilities（spec/风险档/权限闸/审计/ACTION_NAMES）+ prompts（标签/行为指引，
+  明确「绝不执行 /RestoreHealth」）+ config/config.example/settings_panel/permission_audit
+  （开关 + 审计）+ maintenance_health（集合 + acceptance_note）+ tests + mutation。
+- **验证**：新增 `tests/test_v066_dism.py` 20 条（命令写死绝不 RestoreHealth/忽略参数/
+  任务名映射/转述输出/不解读退出码/权限闸/提示词红线）+ `tools/mutation_check_v066.py`
+  6 点全红全绿（换成 RestoreHealth/任务名错映射/风险档/权限闸/擅自判定成功/提示词红线）；
+  全量 **2019 passed / 3 skipped / 604 subtests**。
+  UAC 真机需管理员授权弹窗，沙箱内无法自动点，待大哥在场补验。
+
 ## v0.65.0 — 2026-11-28 — 系统级助手 阶段 2 第八包：蓝屏/转储分析（纯只读诊断）
 
 按 `docs/PHASE2-PACKAGE8-PROPOSAL.md`。补代码审查报告第五节「故障排查」缺口 + P1 第 6 条。

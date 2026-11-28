@@ -9,6 +9,7 @@
 - firewall_rule_lookup  按名称查询防火墙规则（只读，不支持列出全部）
 - set_power_plan  切换电源计划到内置平衡/高性能/节能之一（提权、高风险、逐项确认）
 - restart_service  重启白名单内的安全服务（提权、高风险、双重白名单、逐项确认）
+- dism_scan        DISM 组件存储只读扫描（提权、高风险、不代做 RestoreHealth）
 
 所有动作都注册进 CapabilityRegistry，复用同一套 validate / revalidate /
 execute / verify / undo 链路；确认、复核、审计、撤销都由主程序统一处理。
@@ -42,6 +43,9 @@ execute / verify / undo 链路；确认、复核、审计、撤销都由主程�
    服务黑名单，参数走 elevation 的字符白名单 + 服务白名单双重校验；命令
    （sc stop + sc start）写死在提权模板里。停止失败/启动失败如实区分告警，
    执行后只读 WMI 回读服务状态核对。默认关闭、高风险、auto 档不豁免。
+8. dism_scan 只认 dism /Online /Cleanup-Image /ScanHealth 一个只读任务名，命令
+   写死、无参数、shell=False，绝不升级成 /RestoreHealth（改写 WinSxS、不可逆，
+   属红区）。和 sfc 一样不解读退出码、只转述原始输出，让用户自行判断。
 """
 import os
 import subprocess
@@ -589,6 +593,50 @@ def _verify_set_power_plan(value):
     return None, "电源计划切换命令已执行；是否在系统层面真正生效，以「查看当前电源计划」的回读结果为准，不凭命令退出码下结论。"
 
 
+# ---- dism_scan（DISM 组件存储只读扫描，v0.66.0 阶段2第九包）---------------
+#
+# 只做 dism /Online /Cleanup-Image /ScanHealth：扫描组件存储是否损坏，不改任何
+# 东西。绝不 /RestoreHealth（会改写 WinSxS 组件存储、不可逆、耗时十余分钟、
+# 可能因找不到修复源失败——属红区，只给手动步骤指引，不代执行）。命令写死在
+# elevation.ELEVATED_JOBS 里，模型/调用方传不进参数，不存在"升级成 RestoreHealth"的路径。
+
+def _validate_dism_scan(arguments):
+    if not isinstance(arguments, dict):
+        raise ValueError("DISM 扫描的参数格式无效")
+    return "DISM 组件存储只读扫描（不改任何文件，可能需要几分钟）", "dism_scanhealth"
+
+
+def _revalidate_dism_scan(value):
+    return _validate_dism_scan({})
+
+
+def _execute_dism_scan(value):
+    try:
+        result = elevation.run_elevated(value, timeout=630.0)
+    except elevation.ElevationCancelled:
+        raise  # 用户拒绝授权：交给上层按「未完成」记账
+    except (elevation.ElevationError, OSError) as exc:
+        raise RuntimeError(f"DISM 组件存储扫描没有执行：{exc}") from exc
+    steps = list(result.get("steps") or [])
+    output = "\n".join(str(s.get("output") or "") for s in steps).strip()
+    returncode = steps[0].get("returncode") if steps else None
+    if returncode is None:
+        raise RuntimeError("DISM 组件存储扫描没有带回执行记录。")
+    via = "管理员权限" if result.get("elevated") else "当前权限"
+    summary = output or "（命令没有输出任何文字）"
+    return (
+        f"已用{via}运行 DISM /ScanHealth（退出码 {returncode}）。"
+        f"原始输出如下，请自行判断组件存储是否存在需要处理的问题：\n{summary}"
+    )
+
+
+def _verify_dism_scan(value):
+    # 和 sfc 一样不解析 DISM 的中文/英文提示来猜"有没有损坏"——不同 Windows
+    # 版本的文案和退出码语义有出入，猜错比不猜糟。execute 已把原始输出完整
+    # 转述，这里如实声明"没有自动判定"，并明确不代做 RestoreHealth。
+    return None, "DISM /ScanHealth 只读扫描已运行，但退出码与文案在不同 Windows 版本上并不总是可靠，不做自动判断；请参考原始输出自行决定。组件存储损坏的修复（/RestoreHealth）会改写系统、不可逆，小伴不代做，只提供手动步骤指引。"
+
+
 # ---- restart_service（重启白名单服务，v0.64.0 阶段2第七包）---------------
 #
 # 只重启 elevation._RESTARTABLE_SERVICES 白名单里的四个服务（DNS 缓存/时间/
@@ -683,6 +731,7 @@ _VALIDATORS = {
     "firewall_rule_lookup": _validate_firewall_rule_lookup,
     "set_power_plan": _validate_set_power_plan,
     "restart_service": _validate_restart_service,
+    "dism_scan": _validate_dism_scan,
 }
 _REVALIDATORS = {
     "end_process": _revalidate_end_process,
@@ -693,6 +742,7 @@ _REVALIDATORS = {
     "firewall_rule_lookup": _revalidate_firewall_rule_lookup,
     "set_power_plan": _revalidate_set_power_plan,
     "restart_service": _revalidate_restart_service,
+    "dism_scan": _revalidate_dism_scan,
 }
 _EXECUTORS = {
     "end_process": _execute_end_process,
@@ -703,6 +753,7 @@ _EXECUTORS = {
     "firewall_rule_lookup": _execute_firewall_rule_lookup,
     "set_power_plan": _execute_set_power_plan,
     "restart_service": _execute_restart_service,
+    "dism_scan": _execute_dism_scan,
 }
 _VERIFIERS = {
     "end_process": _verify_end_process,
@@ -713,6 +764,7 @@ _VERIFIERS = {
     "firewall_rule_lookup": _verify_firewall_rule_lookup,
     "set_power_plan": _verify_set_power_plan,
     "restart_service": _verify_restart_service,
+    "dism_scan": _verify_dism_scan,
 }
 _UNDOS = {
     "toggle_startup": _undo_toggle_startup,

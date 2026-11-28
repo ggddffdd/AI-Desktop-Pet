@@ -354,6 +354,18 @@ _ACTION_TOOL_SPECS = [
         ["service"],
     ),
     _tool(
+        "dism_scan",
+        "Run a fixed read-only DISM component-store health scan (dism /Online /Cleanup-Image "
+        "/ScanHealth) to check whether the Windows component store is corrupted. This NEVER "
+        "modifies anything (no /RestoreHealth — that rewrites the component store, is "
+        "irreversible, and is NOT done by the assistant; only manual steps are given if needed). "
+        "Complements sfc_scan: SFC checks protected system files, DISM checks the component store. "
+        "Requires one-time administrator authorization via a system prompt and a separate "
+        "confirmation; may take several minutes. The raw output is reported verbatim — the "
+        "assistant does not interpret the exit code. Use only when the user explicitly asks to "
+        "check system/component integrity as part of troubleshooting.",
+    ),
+    _tool(
         "send_hotkey",
         "Send ONE keyboard shortcut to an explicitly bound target window. First call "
         "read_ui_tree (or read the foreground window) to confirm the target title. "
@@ -774,6 +786,8 @@ _ACTION_META = {
     "set_power_plan": ("high", "system", False),
     # v0.64.0 阶段2第七包：重启白名单服务（真实系统副作用、提权、高风险逐项确认）。
     "restart_service": ("high", "system", False),
+    # v0.66.0 阶段2第九包：DISM 组件存储只读扫描（提权、高风险、只读不改系统）。
+    "dism_scan": ("high", "system", False),
     # 软件操作：读树只读且风险低；写操作与坐标点击为高风险。
     "send_hotkey": ("high", "input", False),
     "read_ui_tree": ("normal", "window", False),
@@ -835,7 +849,7 @@ _SYSTEM_ACTIONS = frozenset({
 })
 _MAINTENANCE_ACTIONS = frozenset({
     "end_process", "toggle_startup", "rebuild_index", "network_repair", "sfc_scan",
-    "firewall_rule_lookup", "set_power_plan", "restart_service",
+    "firewall_rule_lookup", "set_power_plan", "restart_service", "dism_scan",
 })
 _UI_ACTIONS = frozenset({
     "send_hotkey", "read_ui_tree", "diagnose_uia", "find_text_on_screen", "ui_read_control",
@@ -940,6 +954,9 @@ class PermissionPolicy:
     # v0.64.0 restart_service 是真实系统副作用（停/起服务），要弹管理员授权窗口，
     # 高风险逐项确认、auto 档不豁免；默认关闭，需用户在设置里显式打开。
     allow_restart_service: bool = False
+    # v0.66.0 dism_scan 只读但要弹管理员授权窗口、耗时到分钟级，与 sfc_scan 同档：
+    # 默认关闭，需用户在设置里显式打开。
+    allow_dism_scan: bool = False
     # 软件操作：读控件树/诊断/读单个控件只读默认开；快捷键/选择/点击/填表/坐标默认关。
     # ui_mode: off=全关 / confirmed=逐项确认（默认）/ trial=低风险随计划批量。
     allow_send_hotkey: bool = False
@@ -1014,6 +1031,8 @@ class PermissionPolicy:
             raise PermissionDenied("当前权限不允许切换电源计划")
         if name == "restart_service" and not self.allow_restart_service:
             raise PermissionDenied("当前权限不允许重启服务")
+        if name == "dism_scan" and not self.allow_dism_scan:
+            raise PermissionDenied("当前权限不允许执行 DISM 组件存储扫描")
         if name == "rebuild_index" and not self.allow_rebuild_index:
             raise PermissionDenied("当前权限不允许重建文件索引")
         if name in ("delegate_cli", "delegate_stop", "agent_register") and not self.allow_delegate_cli:
@@ -1140,6 +1159,7 @@ def policy_from_config(config):
         allow_firewall_rule_lookup=bool(permissions.get("allow_firewall_rule_lookup", False)),
         allow_set_power_plan=bool(permissions.get("allow_set_power_plan", False)),
         allow_restart_service=bool(permissions.get("allow_restart_service", False)),
+        allow_dism_scan=bool(permissions.get("allow_dism_scan", False)),
         allow_rebuild_index=bool(permissions.get("allow_rebuild_index", True)),
         allow_send_hotkey=bool(permissions.get("allow_send_hotkey", False)),
         allow_read_ui_tree=bool(permissions.get("allow_read_ui_tree", True)),
@@ -1307,6 +1327,8 @@ class CapabilityRegistry:
                 return "power:" + str(value if isinstance(value, str) else "unknown")
             if name == "restart_service":
                 return "service:" + str(value if isinstance(value, str) else "unknown")
+            if name == "dism_scan":
+                return "system:dism_scanhealth"
             if name == "rebuild_index":
                 return "system:index"
             if name in _UI_ACTIONS:

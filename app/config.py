@@ -127,6 +127,8 @@ DEFAULTS = {
         "allow_set_power_plan": False,
         # v0.64.0 重启白名单服务：真实系统副作用 + 提权，高风险默认关。
         "allow_restart_service": False,
+        # v0.66.0 DISM 组件存储只读扫描：提权、耗时到分钟级，默认关。
+        "allow_dism_scan": False,
         # 重建索引只更新本机元数据，无外部副作用，默认开。
         "allow_rebuild_index": True,
         # 软件操作（短板①）：读控件树只读默认开；写操作默认关，需显式开启。

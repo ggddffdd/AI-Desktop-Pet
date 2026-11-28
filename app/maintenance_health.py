@@ -17,6 +17,7 @@ MAINTENANCE_ACTIONS = frozenset({
     "network_repair", "sfc_scan", "firewall_rule_lookup", "open_settings",
     "set_power_plan",  # v0.63.0：切换电源计划（提权、高风险）
     "restart_service",  # v0.64.0：重启白名单服务（提权、高风险）
+    "dism_scan",  # v0.66.0：DISM 组件存储只读扫描（提权、高风险）
 })
 
 
@@ -399,6 +400,12 @@ def maintenance_acceptance_note(name: str, arguments: Any, status: str) -> str:
             "服务重启以回读为准，不要凭停止/启动退出码声称已恢复。"
             "如果执行结果里提示「启动失败」，如实告知用户服务可能停在停止状态、"
             "需要人工处理，不要含糊带过。"
+        )
+    elif name == "dism_scan":
+        detail = (
+            "DISM /ScanHealth 只读扫描的原始输出由用户自己看，不要解读退出码下结论；"
+            "如果怀疑组件存储损坏需要修复，只给 /RestoreHealth 的手动步骤指引，"
+            "小伴不代做（改写组件存储、不可逆）。"
         )
     else:  # open_settings
         detail = (

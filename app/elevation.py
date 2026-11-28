@@ -43,6 +43,9 @@ ELEVATED_JOBS = {
     "flush_dns": (("ipconfig", "/flushdns"),),
     "renew_ip": (("ipconfig", "/release"), ("ipconfig", "/renew")),
     "sfc_verify": (("sfc", "/verifyonly"),),
+    # v0.66.0 阶段2第九包：DISM 组件存储只读扫描。只做 /ScanHealth，
+    # 绝不 /RestoreHealth（改写 WinSxS、不可逆，属红区）；命令写死无参数。
+    "dism_scanhealth": (("dism", "/Online", "/Cleanup-Image", "/ScanHealth"),),
 }
 
 # v0.59.0：极少数任务需要一个参数（如防火墙规则名关键词）。参数不进
@@ -134,7 +137,7 @@ _PARAM_VALIDATORS = {
 # 哪些动作需要管理员权限。确认框会据此多提示一句「系统会弹授权窗口」。
 ELEVATED_ACTIONS = frozenset({
     "network_repair", "sfc_scan", "firewall_rule_lookup", "set_power_plan",
-    "restart_service",
+    "restart_service", "dism_scan",
 })
 
 # 单条命令超时覆盖：sfc /verifyonly 要扫描全部受保护系统文件，常规几秒级的
@@ -142,6 +145,7 @@ ELEVATED_ACTIONS = frozenset({
 # 但 Windows 上该命令整体耗时可能到分钟级，这里按经验值留足余量。
 _JOB_TIMEOUT_OVERRIDES = {
     "sfc_verify": 300.0,
+    "dism_scanhealth": 600.0,  # DISM /ScanHealth 可能到十分钟级
 }
 
 _REQUEST_MAX_AGE = 600.0      # 请求文件有效期（秒）

@@ -869,6 +869,10 @@ class SettingsPanel(QDialog):
             "允许重启白名单服务（仅 DNS 缓存/时间/DHCP/打印后台；系统核心服务一律拒绝；仍需逐项确认，执行时弹管理员授权窗口）"
         )
         form.addRow("", self.allow_restart_service_check)
+        self.allow_dism_scan_check = QCheckBox(
+            "允许 DISM 组件存储只读扫描（/ScanHealth，不修改任何文件；仍需逐项确认，执行时弹管理员授权窗口，可能需要几分钟）"
+        )
+        form.addRow("", self.allow_dism_scan_check)
         self.allow_rebuild_index_check = QCheckBox("允许重建文件搜索索引（只更新本机元数据）")
         form.addRow("", self.allow_rebuild_index_check)
         form.addRow(
@@ -1294,6 +1298,9 @@ class SettingsPanel(QDialog):
         self.allow_restart_service_check.setChecked(
             bool(permissions.get("allow_restart_service", False))
         )
+        self.allow_dism_scan_check.setChecked(
+            bool(permissions.get("allow_dism_scan", False))
+        )
         self.allow_rebuild_index_check.setChecked(
             bool(permissions.get("allow_rebuild_index", True))
         )
@@ -1621,6 +1628,7 @@ class SettingsPanel(QDialog):
             "allow_firewall_rule_lookup": bool(self.allow_firewall_rule_lookup_check.isChecked()),
             "allow_set_power_plan": bool(self.allow_set_power_plan_check.isChecked()),
             "allow_restart_service": bool(self.allow_restart_service_check.isChecked()),
+            "allow_dism_scan": bool(self.allow_dism_scan_check.isChecked()),
             "allow_rebuild_index": bool(self.allow_rebuild_index_check.isChecked()),
             "ui_mode": str(self.ui_mode_combo.currentData() or "confirmed"),
             "allow_read_ui_tree": bool(self.allow_read_ui_tree_check.isChecked()),
