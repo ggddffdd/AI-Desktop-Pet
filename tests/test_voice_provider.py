@@ -67,8 +67,8 @@ class VoiceProviderTests(unittest.TestCase):
 
     def _bar(self):
         bar = VoiceBar({"system": {"enable_voice_input": True}})
-        # 只验证 Key/供应商判定，不真的开麦、不加载唤醒词模型
-        bar._load_keyword_spotter = lambda: None
+        # 只验证 Key/供应商判定，不真的开麦（唤醒词加载走 KwsWorker，
+        # setUp 已 patch 成 _FakeKwsWorker，这里不需要再单独 mock）
         bar._start_capture = lambda: None
         return bar
 

@@ -36,6 +36,15 @@
   `assertEqual(r, "")`，并新增 `test_recall_never_raises_on_non_string_query`
   覆盖 None/数字/列表/字典等非字符串输入。`mutation_check_v068.py` 9 个变异点
   逐一核对仍精确命中一次，未受影响。本次只改了异常边界，不影响任何现有行为。
+- **收尾加固（协作方复核·二）**：`VoiceBar` 内清理一套从未被调用的旧版本地唤醒词
+  检测实现——`_load_keyword_spotter`/`_detect_wake_word` 两个死方法、`_keyword_spotter`/
+  `_keyword_stream`/`_numpy` 三个永远停在 `None` 的死字段、以及 `_expire_wake_command`
+  里依赖这些死字段的分支（删除前全项目搜索确认除定义处外零调用/零引用）。真正在跑
+  的唤醒词检测走独立 `KwsWorker` 线程类（v0.11 起接入主流程），不受影响。配套
+  `tests/test_voice_provider.py` 去掉对已删方法的多余 mock，改注释说明唤醒词加载走
+  setUp 已 patch 的 `_FakeKwsWorker`；`docs/ROADMAP.md` 补「权威来源提示」（版本演进
+  以 CHANGELOG 为准）+ 修正 Phase 3 验收口径（离线唤醒 v0.11 起、记忆 RAG v0.68.0
+  均完成）。本次只清理死代码与对齐文档，不影响任何现有行为。
 
 
 

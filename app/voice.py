@@ -603,9 +603,6 @@ class VoiceBar(QWidget):
         self._noise_floor = 160.0
         self._frame_bytes = 0
         self._max_utterance_bytes = 0
-        self._keyword_spotter = None
-        self._keyword_stream = None
-        self._numpy = None
         self._kws_feedback_timer = QTimer(self)
         self._kws_feedback_timer.setSingleShot(True)
         self._kws_feedback_timer.timeout.connect(self._restore_kws_idle_note)
@@ -931,35 +928,6 @@ class VoiceBar(QWidget):
                 return fmt
         raise RuntimeError(f"麦克风“{device.description()}”未报告支持的 16-bit PCM 格式。")
 
-    def _load_keyword_spotter(self):
-        if self._keyword_spotter is not None:
-            return
-        files = {
-            "tokens": KWS_DIR / "tokens.txt",
-            "encoder": KWS_DIR / "encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx",
-            "decoder": KWS_DIR / "decoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx",
-            "joiner": KWS_DIR / "joiner-epoch-12-avg-2-chunk-16-left-64.int8.onnx",
-            "keywords_file": KWS_DIR / "keywords.txt",
-        }
-        missing = [path.name for path in files.values() if not path.is_file()]
-        if missing:
-            raise RuntimeError("本地唤醒词模型文件缺失：" + "、".join(missing))
-        try:
-            import numpy as np
-            import sherpa_onnx
-        except ImportError as exc:
-            raise RuntimeError("缺少本地唤醒词运行库，请在 Python 3.12 中安装 requirements.txt。") from exc
-        self._numpy = np
-        self._keyword_spotter = sherpa_onnx.KeywordSpotter(
-            **{key: str(path) for key, path in files.items()},
-            num_threads=max(1, min(2, os.cpu_count() or 1)),
-            sample_rate=KWS_SAMPLE_RATE,
-            keywords_score=2.5,
-            keywords_threshold=0.12,
-            provider="cpu",
-        )
-        self._keyword_stream = self._keyword_spotter.create_stream()
-
     def _start_capture(self):
         if not self.listening_mode or self.recording:
             return
@@ -1123,27 +1091,6 @@ class VoiceBar(QWidget):
         # bounds an unusually long turn on high-rate stereo devices.
         if self._silence_frames >= 35 or len(self._speech_frames) >= self._max_utterance_bytes:
             self._finish_utterance()
-
-    def _detect_wake_word(self, frame):
-        if self._keyword_spotter is None or self._keyword_stream is None:
-            return False
-        samples = self._numpy.frombuffer(frame, dtype=self._numpy.int16).astype(self._numpy.float32) / 32768.0
-        channels = self.audio_format.channelCount()
-        if channels > 1:
-            samples = samples.reshape(-1, channels).mean(axis=1, dtype=self._numpy.float32)
-        source_rate = self.audio_format.sampleRate()
-        if source_rate != KWS_SAMPLE_RATE:
-            target_count = max(1, round(len(samples) * KWS_SAMPLE_RATE / source_rate))
-            source_positions = self._numpy.arange(len(samples), dtype=self._numpy.float32)
-            target_positions = self._numpy.arange(target_count, dtype=self._numpy.float32) * source_rate / KWS_SAMPLE_RATE
-            samples = self._numpy.interp(target_positions, source_positions, samples).astype(self._numpy.float32)
-        self._keyword_stream.accept_waveform(KWS_SAMPLE_RATE, samples)
-        while self._keyword_spotter.is_ready(self._keyword_stream):
-            self._keyword_spotter.decode_stream(self._keyword_stream)
-            if self._keyword_spotter.get_result(self._keyword_stream):
-                self._keyword_spotter.reset_stream(self._keyword_stream)
-                return True
-        return False
 
     def start_enrollment(self):
         """开始录入主人声纹：复用现有麦克风采集，说 3 秒话即可。
@@ -1479,8 +1426,6 @@ class VoiceBar(QWidget):
         if self.listening_mode and self._awaiting_wake_command:
             self._awaiting_wake_command = False
             self._reset_vad()
-            if self._keyword_spotter is not None and self._keyword_stream is not None:
-                self._keyword_spotter.reset_stream(self._keyword_stream)
             self.note.setText("本地待命 · 喊“小伴小伴”唤醒")
 
     def _on_asr_failed(self, message):
