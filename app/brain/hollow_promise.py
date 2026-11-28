@@ -146,3 +146,18 @@ def _looks_like_false_completion(text):
     if any(d in t for d in _FALSE_DONE_DENIALS):
         return False
     return any(w in t for w in _FALSE_DONE_WORDS + _FALSE_DONE_WORDS_V0563)
+
+
+# v0.57.0：完成证据闸——本轮有动作「已执行未核对 / 执行未成功」时，汇报里带这些如实措辞就不算谎报完成。
+_EVIDENCE_HEDGES = (
+    "待确认", "未确认", "未验证", "未核对", "没核对", "没有核对", "需人工确认", "需要你确认",
+    "请你确认", "请你看一下", "请核对", "请确认一下", "没成功", "失败", "未成功", "没有成功",
+)
+
+
+def _claims_done_without_hedge(text):
+    """完成口吻且没有如实保留措辞（供完成证据闸使用，纯函数）。"""
+    t = (text or "").strip()
+    if not _looks_like_false_completion(t):
+        return False
+    return not any(w in t for w in _EVIDENCE_HEDGES)

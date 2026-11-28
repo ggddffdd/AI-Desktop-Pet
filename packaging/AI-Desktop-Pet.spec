@@ -87,6 +87,7 @@ hiddenimports = [
     "app.brain.hollow_promise",
     "app.brain.transport",
     "app.brain.delegation_note",
+    "app.brain.route_fallback",  # v0.57.0 失败换路线提示
     "app.undo_prompt",
     "openpyxl",
     "openpyxl.utils.cell",

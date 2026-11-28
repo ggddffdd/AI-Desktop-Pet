@@ -30,8 +30,9 @@ from .brain.prompts import (  # noqa: F401
 from .brain.hollow_promise import (  # noqa: F401
     _HOLLOW_ACTION_WORDS, _HOLLOW_CLAIM_WORDS, _HOLLOW_FALLBACK_TEXT,
     _HOLLOW_PROMISE_WORDS, _HOLLOW_RESULT_MARKERS, _looks_like_hollow_promise,
-    _looks_like_false_completion,
+    _looks_like_false_completion, _claims_done_without_hedge,
 )
+from .brain.route_fallback import fallback_hint  # noqa: F401
 from .brain.transport import (  # noqa: F401
     _post_json, _request_parts, call_api, call_api_stream, classify_user_intent, summarize_history,
 )
@@ -128,6 +129,9 @@ class ChatWorker(QThread):
         # v0.56.1：整轮工具调用计数 + 假完成催办（每轮只一次）。
         self._run_tool_calls = 0
         self._false_done_nudge_used = False
+        # v0.57.0 完成证据闸：本轮「已执行未核对 / 执行未成功」的动作标签；之后成功的只读调用视为已核对。
+        self._pending_check = []
+        self._evidence_nudge_used = False
         self._usage_total = usage_utils.empty_usage()
         self._api_calls = 0
         self._last_model = ""
@@ -772,6 +776,25 @@ class ChatWorker(QThread):
                             ),
                         })
                         continue
+                    # v0.57.0 完成证据闸：本轮有动作「已执行未核对 / 没成功」、之后没有只读核对，
+                    # 却说「做好了」且没带「未确认/待确认」这类如实措辞 → 催办一次，不硬改。
+                    if (not hollow_blocked and self._pending_check
+                            and not self._evidence_nudge_used
+                            and _step < self.max_steps - 1
+                            and _claims_done_without_hedge(content)):
+                        self._evidence_nudge_used = True
+                        pending = "、".join(dict.fromkeys(self._pending_check))
+                        messages.append({"role": "assistant", "content": content or None})
+                        messages.append({
+                            "role": "user",
+                            "content": (
+                                f"[系统] 本轮这些动作还没有核对结果：{pending}。"
+                                "说「做好了」之前，请先用只读工具（observe_screen / read_ui_tree / "
+                                "search_files / read_document 等）核对真实状态；核对不了，"
+                                "就如实说「已执行，未确认」，不要声称已完成。"
+                            ),
+                        })
+                        continue
                     self._emit_usage()
                     # 收尾时把"已批准但没执行的计划步骤数"留给上层判定任务状态。
                     self.last_remaining_plan_steps = len(self._approved_plan_steps)
@@ -1081,6 +1104,9 @@ class ChatWorker(QThread):
                                     "先用只读工具（read_ui_tree / observe_screen）核对画面。"
                                 ),
                             })
+                        # v0.57.0 阶段 1：已批准但没成功 → 给换路线提示（只提示，不自动重放）。
+                        if approved and not ok and not executed_unverified:
+                            payload["route_hint"] = fallback_hint(name)
                         # G3（v0.24.0）：派单成功后给大脑一条只读验收提示（事后钩子）。
                         # 验收由大脑决定读什么，代码不自动回读、不重放副作用；回执只是
                         # Agent 自述，不等于目标真达成。与 SYSTEM_PROMPT 真验收铁律呼应。
@@ -1137,6 +1163,8 @@ class ChatWorker(QThread):
                         else:
                             self._run_counts["failed"] += 1
                         self.repeat_breaker.record(name, arguments, ok or executed_unverified, is_action=True)
+                        if executed_unverified or (approved and not ok):
+                            self._pending_check.append(tool_label(name))
                         messages.append({
                             "role": "tool",
                             "tool_call_id": call_id,
@@ -1180,6 +1208,9 @@ class ChatWorker(QThread):
                         bool(not isinstance(result, dict) or result.get("ok", True)),
                         is_action=False,
                     )
+                    # v0.57.0：成功的只读调用 = 已经回头核对过，清空待核对清单。
+                    if not isinstance(result, dict) or result.get("ok", True):
+                        self._pending_check = []
                     if attempts > 1:
                         self._emit_progress(
                             step_no, self.max_steps,
