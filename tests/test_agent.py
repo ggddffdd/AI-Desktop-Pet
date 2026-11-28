@@ -311,6 +311,7 @@ class AgentLoopTests(unittest.TestCase):
 
             def set_fact(self, key, value):
                 self.facts[key] = value
+                return len(self.facts)  # v0.70.0：真实实现返回总条数
 
         store = FakeMemory()
         mock_api.side_effect = [
@@ -327,6 +328,68 @@ class AgentLoopTests(unittest.TestCase):
         self.assertEqual(ok, ["记住了"])
         self.assertEqual(store.facts, {"称呼": "叫我老张"})
 
+    def test_remember_fact_warns_when_approaching_limit(self):
+        # v0.70.0：接近 100 条上限时（这里 set_fact 返回值模拟 80）提醒用户。
+        class FakeMemoryNearLimit:
+            def set_fact(self, key, value):
+                return 80
+
+        worker = self._worker(memory_store=FakeMemoryNearLimit())
+        result = worker._remember_fact({"key": "称呼", "value": "叫我老张"})
+        self.assertTrue(result["ok"])
+        self.assertIn("80", result["note"])
+        self.assertIn("只显示主题", result["note"])
+
+    def test_remember_fact_no_warning_below_threshold(self):
+        class FakeMemoryFarFromLimit:
+            def set_fact(self, key, value):
+                return 5
+
+        worker = self._worker(memory_store=FakeMemoryFarFromLimit())
+        result = worker._remember_fact({"key": "称呼", "value": "叫我老张"})
+        self.assertTrue(result["ok"])
+        self.assertNotIn("只显示主题", result["note"])
+
+    def test_recall_fact_returns_full_value(self):
+        class FakeMemoryWithFact:
+            def get_fact(self, key):
+                return "叫我老张" if key == "称呼" else None
+
+        worker = self._worker(memory_store=FakeMemoryWithFact())
+        result = worker._recall_fact({"key": "称呼"})
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["found"])
+        self.assertEqual(result["value"], "叫我老张")
+
+    def test_recall_fact_not_found_is_honest(self):
+        class FakeMemoryEmpty:
+            def get_fact(self, key):
+                return None
+
+        worker = self._worker(memory_store=FakeMemoryEmpty())
+        result = worker._recall_fact({"key": "不存在"})
+        self.assertFalse(result["ok"])
+        self.assertFalse(result["found"])
+
+    @patch("app.ai_client.call_api")
+    def test_recall_fact_tool_call_dispatches(self, mock_api):
+        class FakeMemoryWithFact:
+            def get_fact(self, key):
+                return "叫我老张" if key == "称呼" else None
+
+        store = FakeMemoryWithFact()
+        mock_api.side_effect = [
+            {"role": "assistant", "content": "", "tool_calls": [
+                tool_call("recall_fact", {"key": "称呼"})
+            ]},
+            {"role": "assistant", "content": "你让我叫你老张"},
+        ]
+        worker = self._worker(memory_store=store)
+        ok = []
+        worker.finished_ok.connect(ok.append)
+        worker.run()
+        self.assertEqual(ok, ["你让我叫你老张"])
+
     @patch("app.ai_client.call_api")
     def test_remember_fact_rejects_sensitive_values_without_writing(self, mock_api):
         class FakeMemory:
@@ -335,6 +398,7 @@ class AgentLoopTests(unittest.TestCase):
 
             def set_fact(self, key, value):
                 self.facts[key] = value
+                return len(self.facts)  # v0.70.0：真实实现返回总条数
 
         store = FakeMemory()
         mock_api.side_effect = [

@@ -167,10 +167,11 @@ class BrainToolSurfaceTests(unittest.TestCase):
         # v0.65.0 加入 analyze_blue_screen 只读诊断工具（纯只读，无新动作），
         # v0.66.0 加入 dism_scan 提权动作（无新只读工具），
         # v0.67.0 加入 edit_hosts 提权动作 + view_hosts 只读诊断工具，
-        # v0.69.0 加入 empty_recycle_bin 提权动作（无新只读工具）。
+        # v0.69.0 加入 empty_recycle_bin 提权动作（无新只读工具），
+        # v0.70.0 加入 recall_fact 只读查询工具（无新动作）。
         # 方法名保留旧名，避免变异脚本按名定位失效。
-        self.assertEqual(len(ai_client.TOOLS), 86)
-        self.assertEqual(len(_tool_names(ai_client.TOOLS)), 86)
+        self.assertEqual(len(ai_client.TOOLS), 87)
+        self.assertEqual(len(_tool_names(ai_client.TOOLS)), 87)
 
     def test_propose_plan_enum_is_full_actions(self):
         spec = next(

@@ -219,5 +219,22 @@ class PermissionGateTests(unittest.TestCase):
         self.assertNotIn("empty_recycle_bin", actions.UNDOABLE_ACTIONS)
 
 
+class IntentGuidanceTests(unittest.TestCase):
+    """提示词铁律：「回收站」优先按系统功能词理解，不被相似历史项目名带偏。
+
+    真机反馈：用户说「清空回收站」时，模型联想到一个历史项目「星空回收站」产生
+    歧义反问（未误执行，安全行为正确，但体验不好）。这条铁律定优先级：系统
+    功能词优先直连 empty_recycle_bin；真有歧义要确认时，给判断依据，不是甩一堆
+    选项让用户自己选。
+    """
+
+    def test_recycle_bin_intent_rule_present(self):
+        from app import ai_client
+        prompt = ai_client.SYSTEM_PROMPT
+        self.assertIn("清空回收站意图识别铁律", prompt)
+        self.assertIn("直接走 empty_recycle_bin", prompt)
+        self.assertIn("不是在找一个同名的东西", prompt)
+
+
 if __name__ == "__main__":
     unittest.main()

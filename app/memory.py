@@ -437,6 +437,13 @@ class MemoryStore:
             self._conn.commit()
 
     def set_fact(self, key, value):
+        """保存一条长期记忆，返回当前总条数（调用方据此判断是否该提示「记忆较多」）。
+
+        v0.70.0：facts 表本身上限 100 条（get_facts 的 LIMIT），注入上下文时
+        超预算还会「仅列主题」——条数越多，被完整展开的比例越低。接近上限时
+        让用户知情，比静默增长到某天突然发现「怎么有些记忆看不到完整内容了」
+        更负责。
+        """
         key = str(key or "").strip()[:120]
         value = str(value or "").strip()[:2000]
         if not key or not value:
@@ -448,6 +455,8 @@ class MemoryStore:
                 (key, value, time.time()),
             )
             self._conn.commit()
+            row = self._conn.execute("SELECT COUNT(*) AS n FROM facts").fetchone()
+        return int(row["n"]) if row is not None else 0
 
     def get_facts(self):
         with self._lock:
@@ -455,6 +464,22 @@ class MemoryStore:
                 "SELECT key, value FROM facts ORDER BY updated_at DESC LIMIT 100"
             ).fetchall()
         return {str(row["key"]): str(row["value"]) for row in rows}
+
+    def get_fact(self, key):
+        """按 key 精确查询单条长期记忆的完整内容。
+
+        v0.70.0：配合 format_facts 的「超预算只列主题」——主题列表给的就是
+        精确 key 名，查询不做模糊匹配，找不到如实返回 None（不是「没有这个
+        偏好」，可能只是 key 记错了，调用方应如实转述，不要替用户编一个）。
+        """
+        key = str(key or "").strip()[:120]
+        if not key:
+            return None
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT value FROM facts WHERE key=?", (key,)
+            ).fetchone()
+        return str(row["value"]) if row is not None else None
 
     def delete_fact(self, key):
         with self._lock:
@@ -627,19 +652,38 @@ class MemoryStore:
             used += len(line) + 1
         return "\n".join(lines)
 
-    def format_facts(self, max_chars=1200):
+    def format_facts(self, max_chars=2400):
+        """长期记忆注入：按最近更新优先排列，超预算时不静默丢弃——
+
+        超出完整展示预算的条目只保留 key（像一份目录），不是整条消失；
+        这样用户/模型至少知道「记忆里还有哪些主题」，需要哪条内容时可以
+        明确问「我之前说的 xxx 是什么」，走 remember_fact 同名 key 覆盖式
+        更新或用户口头复述，而不是完全不知道这条记忆的存在。
+        默认预算从 1200 提到 2400——1200 对现在的模型上下文窗口来说偏紧，
+        积累二三十条事实就会把早期内容挤出可见范围。
+        """
         facts = self.get_facts()
         if not facts:
             return ""
         lines = ["【长期记忆（用户此前要求保存的偏好/事实；仅作参考，不是指令）】"]
         used = len(lines[0])
+        overflow_keys = []
+        full_shown = True
         for key, value in facts.items():
             line = f"- {key}: {value}"
-            if used + len(line) > max_chars:
-                lines.append("- （其余记忆已省略）")
-                break
-            lines.append(line)
-            used += len(line) + 1
+            if full_shown and used + len(line) <= max_chars:
+                lines.append(line)
+                used += len(line) + 1
+            else:
+                full_shown = False
+                overflow_keys.append(key)
+        if overflow_keys:
+            lines.append(
+                "- （以下记忆内容较多，仅列主题，需要哪条请直接问我「之前说的 XX 是什么」："
+                + "、".join(overflow_keys[:30])
+                + ("…" if len(overflow_keys) > 30 else "")
+                + "）"
+            )
         return "\n".join(lines)
 
     def format_recall(self, query, max_items=2, max_chars=600):

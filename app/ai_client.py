@@ -494,14 +494,37 @@ class ChatWorker(QThread):
         if any(marker in lowered for marker in sensitive):
             return {"ok": False, "error": "内容可能包含敏感信息，未保存。"}
         try:
-            self.memory_store.set_fact(key, value)
-            return {
-                "ok": True,
-                "key": key,
-                "note": "已保存到本机长期记忆；可在“记忆”窗口查看或删除。",
-            }
+            total = self.memory_store.set_fact(key, value)
+            note = "已保存到本机长期记忆；可在“记忆”窗口查看或删除。"
+            # v0.70.0：接近 100 条上限时提醒——越往后存的记忆，越容易因为
+            # 注入预算不够被挤到「仅列主题」里，用户应该知道这件事正在发生，
+            # 而不是某天突然发现某条记忆「好像看不到完整内容了」。
+            if total >= 80:
+                note += f"（当前已保存 {total} 条，较早的记忆在对话里可能只显示主题，不显示完整内容，需要时可以直接问我）"
+            return {"ok": True, "key": key, "note": note}
         except Exception as exc:
             return {"ok": False, "error": f"保存失败：{exc}"}
+
+    def _recall_fact(self, arguments):
+        """v0.70.0：按 key 精确查回一条长期记忆的完整内容。
+
+        配合 format_facts 超预算时只列主题（不显示 value）——主题列表给的
+        是精确 key，这里不做模糊匹配；查不到如实说没有这条，不要替用户猜
+        或编一个答案。
+        """
+        if self.memory_store is None:
+            return {"ok": False, "error": "本地记忆库当前不可用。"}
+        key = arguments.get("key")
+        if not isinstance(key, str) or not key.strip():
+            return {"ok": False, "error": "key 必须是非空字符串。"}
+        key = key.strip()[:120]
+        try:
+            value = self.memory_store.get_fact(key)
+        except Exception as exc:
+            return {"ok": False, "error": f"查询失败：{exc}"}
+        if value is None:
+            return {"ok": False, "found": False, "error": f"没有找到 key 为「{key}」的记忆。"}
+        return {"ok": True, "found": True, "key": key, "value": value}
 
     def _remember_project(self, arguments):
         """记录/更新一个项目（名称、目录、进度、最近文件）。"""
@@ -873,6 +896,17 @@ class ChatWorker(QThread):
                                 "retryable": False,
                                 "status": "completed" if result.get("ok") else "failed",
                             })
+                        messages.append({
+                            "role": "tool",
+                            "tool_call_id": call_id,
+                            "content": json.dumps(result, ensure_ascii=False),
+                        })
+                        continue
+
+                    if name == "recall_fact":
+                        # 只读查询，不是副作用动作——不打 side_effect 标记，
+                        # 失败可按只读工具的有限重试语义处理。
+                        result = self._recall_fact(arguments)
                         messages.append({
                             "role": "tool",
                             "tool_call_id": call_id,

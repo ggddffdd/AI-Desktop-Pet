@@ -47,6 +47,37 @@ class MemoryStoreTests(unittest.TestCase):
         self.store.delete_fact("称呼")
         self.assertNotIn("称呼", self.store.get_facts())
 
+    def test_set_fact_returns_total_count(self):
+        n1 = self.store.set_fact("称呼", "叫我老张")
+        self.assertEqual(n1, 1)
+        n2 = self.store.set_fact("常用目录", r"D:\项目")
+        self.assertEqual(n2, 2)
+        # 覆盖同一个 key 不增加总数
+        n3 = self.store.set_fact("称呼", "叫我老王")
+        self.assertEqual(n3, 2)
+
+    def test_get_fact_exact_lookup(self):
+        self.store.set_fact("称呼", "叫我老张")
+        self.assertEqual(self.store.get_fact("称呼"), "叫我老张")
+        self.assertIsNone(self.store.get_fact("不存在的key"))
+        self.assertIsNone(self.store.get_fact(""))
+        self.assertIsNone(self.store.get_fact(None))
+
+    def test_format_facts_overflow_lists_topics_only(self):
+        # v0.70.0：超预算时不整条丢弃，只列主题（key），且给出可查询的引导语。
+        for i in range(60):
+            self.store.set_fact(f"条目{i:03d}", "x" * 100)
+        text = self.store.format_facts(max_chars=500)
+        self.assertIn("仅列主题", text)
+        self.assertIn("条目059", text)  # 最新的那条应该优先完整展示
+        # 完整展示的内容本身不应该超预算太多
+        self.assertLess(len(text), 500 + 2000)
+
+    def test_format_facts_within_budget_has_no_overflow_note(self):
+        self.store.set_fact("称呼", "叫我老张")
+        text = self.store.format_facts(max_chars=2400)
+        self.assertNotIn("仅列主题", text)
+
     def test_audit_round_trip(self):
         self.store.log_audit("open_app", "打开记事本", True, "已启动记事本")
         rows = self.store.recent_audit()
