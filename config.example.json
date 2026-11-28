@@ -59,6 +59,7 @@
     "allow_set_power_plan": false,
     "allow_restart_service": false,
     "allow_dism_scan": false,
+    "allow_edit_hosts": false,
     "allow_rebuild_index": true,
     "ui_mode": "confirmed",
     "allow_send_hotkey": false,

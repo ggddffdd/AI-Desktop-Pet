@@ -134,10 +134,52 @@ _PARAM_VALIDATORS = {
     "restart_service": _valid_restart_service,
 }
 
+# v0.67.0 阶段2第十包：极少数"提权写一个固定系统文件"的任务。这里不拼命令
+# （内容不进 argv），而是把任务名绑定到写死的目标路径，参数是要写入的完整
+# 文本（从请求文件读，不经命令行）。提权进程走专门的备份+原子写分支。
+# 路径写死在这里，调用方/模型传不进任何路径——这是最重要的红线。
+FILE_WRITE_JOBS = {
+    "hosts_write": os.path.join(
+        os.environ.get("SystemRoot", r"C:\Windows"),
+        "System32", "drivers", "etc", "hosts",
+    ),
+}
+_HOSTS_MAX_BYTES = 64 * 1024
+_HOSTS_MAX_LINES = 2000
+# IPv4 每段 0-255，拒绝 999.999.999.999 等越界写法（与 environment._HOSTS_IP_RE 一致）。
+_IPV4_PATTERN = r"(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}"
+_HOSTS_LINE_RE = re.compile(
+    r"^\s*(?:#.*|(?:" + _IPV4_PATTERN + r")\s+[A-Za-z0-9][A-Za-z0-9._-]*(?:\s+[A-Za-z0-9][A-Za-z0-9._-]*)*\s*(?:#.*)?)\s*$"
+)
+
+
+def _valid_hosts_content(value):
+    """hosts 内容校验：纯文本、限量、每行注释或合法 hosts 行，拒绝注入字符。"""
+    if not isinstance(value, str) or not value.strip():
+        return False
+    try:
+        data = value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    if len(data) > _HOSTS_MAX_BYTES:
+        return False
+    lines = value.splitlines()
+    if not lines or len(lines) > _HOSTS_MAX_LINES:
+        return False
+    for line in lines:
+        if "\x00" in line or "\r" in line:
+            return False
+        if not _HOSTS_LINE_RE.match(line):
+            return False
+    return True
+
+# hosts_write 的校验函数定义较晚（依赖上面的常量），在这里注册进总表。
+_PARAM_VALIDATORS["hosts_write"] = _valid_hosts_content
+
 # 哪些动作需要管理员权限。确认框会据此多提示一句「系统会弹授权窗口」。
 ELEVATED_ACTIONS = frozenset({
     "network_repair", "sfc_scan", "firewall_rule_lookup", "set_power_plan",
-    "restart_service", "dism_scan",
+    "restart_service", "dism_scan", "edit_hosts",
 })
 
 # 单条命令超时覆盖：sfc /verifyonly 要扫描全部受保护系统文件，常规几秒级的
@@ -200,6 +242,13 @@ def job_command(job, param=None):
         raise ValueError("任务名必须是字符串")
     if job in ELEVATED_JOBS:
         return tuple(tuple(step) for step in ELEVATED_JOBS[job])
+    if job in FILE_WRITE_JOBS:
+        # 文件写入任务不拼 argv——内容从请求文件读，由 run_job 的专门分支处理。
+        # 这里只校验任务名存在 + 内容合法，返回空命令元组。
+        validator = _PARAM_VALIDATORS.get(job)
+        if validator is None or not validator(param):
+            raise ValueError("这个任务的内容不符合要求，已拒绝")
+        return ()
     if job in PARAMETERIZED_JOBS:
         validator = _PARAM_VALIDATORS.get(job)
         if validator is None or not validator(param):
@@ -235,7 +284,7 @@ def create_request(job, directory=None, param=None):
     os.makedirs(directory, exist_ok=True)
     token = secrets.token_hex(16)
     payload = {"job": job, "created_at": time.time()}
-    if job in PARAMETERIZED_JOBS:
+    if job in PARAMETERIZED_JOBS or job in FILE_WRITE_JOBS:
         payload["param"] = param
     _write_json(_request_path(directory, token), payload)
     return directory, token, _result_path(directory, token)
@@ -250,7 +299,9 @@ def validate_result_path(path, job, directory=None, now=None):
     必须先知道随机口令才能定位，是更可信的来源），并在这里重新跑一次
     ``_PARAM_VALIDATORS`` 校验，双重把关。
     """
-    if not isinstance(job, str) or (job not in ELEVATED_JOBS and job not in PARAMETERIZED_JOBS):
+    if not isinstance(job, str) or (
+        job not in ELEVATED_JOBS and job not in PARAMETERIZED_JOBS and job not in FILE_WRITE_JOBS
+    ):
         raise ValueError("任务不在白名单里")
     if not isinstance(path, str) or not path:
         raise ValueError("结果文件路径无效")
@@ -279,7 +330,7 @@ def validate_result_path(path, job, directory=None, now=None):
     if not (0.0 <= age <= _REQUEST_MAX_AGE):
         raise ValueError("请求文件已过期")
     param = None
-    if job in PARAMETERIZED_JOBS:
+    if job in PARAMETERIZED_JOBS or job in FILE_WRITE_JOBS:
         param = request.get("param")
         validator = _PARAM_VALIDATORS.get(job)
         if validator is None or not validator(param):
@@ -307,11 +358,88 @@ def read_result(path):
 
 # ---- 任务的真正执行（提权后的进程里跑这一段）-----------------------------
 
+def _run_file_write(job, param):
+    """提权进程里写一个固定系统文件（目前只 hosts_write）。
+
+    fail-closed：写前必须成功备份；原子写（临时文件 + os.replace）；写后回读
+    比对；任何一步失败都如实记在 steps 里，绝不谎报成功。目标路径只会来自
+    FILE_WRITE_JOBS 的写死映射，不接收调用方路径。
+    """
+    target = FILE_WRITE_JOBS[job]
+    step = {"command": f"write-file {target}", "returncode": None, "output": ""}
+    try:
+        # 1) 校验内容（子进程侧第二道，不信任请求文件里的值）
+        if not _valid_hosts_content(param):
+            step["output"] = "内容校验失败，已拒绝写入"
+            step["returncode"] = 2
+            return {
+                "job": job, "ok": False, "steps": [step],
+                "elevated": is_elevated(), "backup": None,
+            }
+        # 2) 确认目标是普通文件、不是链接/重解析点（防写到别处）
+        import stat as _stat
+        info = os.lstat(target)
+        attr = getattr(info, "st_file_attributes", 0)
+        if os.path.islink(target) or (attr & getattr(_stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)):
+            step["output"] = "目标文件是链接或重解析点，已拒绝写入"
+            step["returncode"] = 3
+            return {
+                "job": job, "ok": False, "steps": [step],
+                "elevated": is_elevated(), "backup": None,
+            }
+        # 3) 写前备份（fail closed）
+        import shutil
+        backup = f"{target}.bak-{time.strftime('%Y%m%d-%H%M%S')}"
+        shutil.copy2(target, backup)
+        if not os.path.isfile(backup):
+            raise RuntimeError("备份文件未能创建")
+        try:
+            # 4) 原子写：同目录临时文件 + os.replace
+            tmp = target + ".pet-tmp"
+            with open(tmp, "w", encoding="utf-8-sig", newline="") as handle:
+                handle.write(param)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(tmp, target)
+        except Exception:
+            # 写入失败：从备份恢复，绝不留半截文件
+            shutil.copy2(backup, target)
+            if os.path.exists(tmp):
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+            raise
+        # 5) 回读核对
+        with open(target, "r", encoding="utf-8-sig", newline="") as handle:
+            written = handle.read()
+        if written != param:
+            shutil.copy2(backup, target)
+            raise RuntimeError("写后回读内容不一致，已从备份恢复")
+        step["returncode"] = 0
+        step["output"] = f"已写入 {target}（备份：{os.path.basename(backup)}，回读一致）"
+        return {
+            "job": job, "ok": True, "steps": [step],
+            "elevated": is_elevated(), "backup": backup,
+        }
+    except Exception as exc:
+        step["returncode"] = 1
+        step["output"] = f"{type(exc).__name__}: {exc}"[-2000:]
+        return {
+            "job": job, "ok": False, "steps": [step],
+            "elevated": is_elevated(), "backup": None,
+        }
+
+
 def run_job(job, param=None):
     """按白名单执行任务，返回结构化结果。不抛命令失败，只如实记下每一步。
 
     ``param`` 只对参数化任务有意义；零参数任务忽略它。
     """
+    # 文件写入任务：走专门的备份 + 原子写分支，不执行任何外部命令。
+    if job in FILE_WRITE_JOBS:
+        return _run_file_write(job, param)
+
     steps = []
     command_timeout = _JOB_TIMEOUT_OVERRIDES.get(job, _COMMAND_TIMEOUT)
     for command in job_command(job, param):

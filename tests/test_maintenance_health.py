@@ -355,10 +355,11 @@ class MaintenanceToolSurfaceTests(unittest.TestCase):
         # 只读诊断工具 → 53 动作 + 26 只读 = 79；v0.64.0 加 restart_service 动作 +
         # get_service_status 只读诊断工具 → 54 动作 + 27 只读 = 81；
         # v0.65.0 加 analyze_blue_screen 只读诊断工具（无新动作）→ 54 动作 + 28 只读 = 82；
-        # v0.66.0 加 dism_scan 提权动作（无新只读工具）→ 55 动作 + 28 只读 = 83。
+        # v0.66.0 加 dism_scan 提权动作（无新只读工具）→ 55 动作 + 28 只读 = 83；
+        # v0.67.0 加 edit_hosts 提权动作 + view_hosts 只读工具 → 56 动作 + 29 只读 = 85。
         names = {spec["function"]["name"] for spec in ai_client.TOOLS}
-        self.assertEqual(len(ai_client.TOOLS), 83)
-        self.assertEqual(len(names), 83)
+        self.assertEqual(len(ai_client.TOOLS), 85)
+        self.assertEqual(len(names), 85)
         self.assertIn("maintenance_checkup", names)
         self.assertIn("network_diagnose", names)
 

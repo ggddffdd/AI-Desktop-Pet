@@ -366,6 +366,21 @@ _ACTION_TOOL_SPECS = [
         "check system/component integrity as part of troubleshooting.",
     ),
     _tool(
+        "edit_hosts",
+        "Edit the Windows hosts file (C:\\Windows\\System32\\drivers\\etc\\hosts) by replacing "
+        "its whole content. This is a HIGH-RISK system file write: you MUST first call "
+        "view_hosts and pass its observed_fingerprint, otherwise the write is refused. Pass the "
+        "complete new content (preserve all existing mappings you want to keep — e.g. Docker "
+        "entries — by editing from the current content). Only comment lines and valid "
+        "'IP hostname' mapping lines are accepted (max 64KB/2000 lines). Requires one-time "
+        "administrator authorization plus confirmation; a fail-closed backup is made before "
+        "writing and the change can be undone. Use only when the user explicitly asks to add/"
+        "remove/change a hosts mapping. Never use for anything else.",
+        {"content": {"type": "string", "maxLength": 65536, "description": "Complete new hosts file content"},
+         "observed_fingerprint": {"type": "string", "description": "Fingerprint from the preceding view_hosts call"}},
+        ["content", "observed_fingerprint"],
+    ),
+    _tool(
         "send_hotkey",
         "Send ONE keyboard shortcut to an explicitly bound target window. First call "
         "read_ui_tree (or read the foreground window) to confirm the target title. "
@@ -788,6 +803,8 @@ _ACTION_META = {
     "restart_service": ("high", "system", False),
     # v0.66.0 阶段2第九包：DISM 组件存储只读扫描（提权、高风险、只读不改系统）。
     "dism_scan": ("high", "system", False),
+    # v0.67.0 阶段2第十包：编辑 hosts 系统文件（提权、高风险、可撤销）。
+    "edit_hosts": ("high", "system", True),
     # 软件操作：读树只读且风险低；写操作与坐标点击为高风险。
     "send_hotkey": ("high", "input", False),
     "read_ui_tree": ("normal", "window", False),
@@ -849,7 +866,7 @@ _SYSTEM_ACTIONS = frozenset({
 })
 _MAINTENANCE_ACTIONS = frozenset({
     "end_process", "toggle_startup", "rebuild_index", "network_repair", "sfc_scan",
-    "firewall_rule_lookup", "set_power_plan", "restart_service", "dism_scan",
+    "firewall_rule_lookup", "set_power_plan", "restart_service", "dism_scan", "edit_hosts",
 })
 _UI_ACTIONS = frozenset({
     "send_hotkey", "read_ui_tree", "diagnose_uia", "find_text_on_screen", "ui_read_control",
@@ -894,7 +911,7 @@ def _build_capabilities():
             engine = actions
         # 可撤销能力各自提供 undo 实现；create_text_file 历史实现在 actions.py，
         # v0.9.0 文件/办公写入族的 undo 在 file_ops.py / office_ops.py。
-        undo_fn = maintenance.undo if name == "toggle_startup" else (
+        undo_fn = maintenance.undo if name in ("toggle_startup", "edit_hosts") else (
             (engine.undo if name in _FILE_OPS_ACTIONS else actions.undo)
             if undoable else None
         )
@@ -957,6 +974,9 @@ class PermissionPolicy:
     # v0.66.0 dism_scan 只读但要弹管理员授权窗口、耗时到分钟级，与 sfc_scan 同档：
     # 默认关闭，需用户在设置里显式打开。
     allow_dism_scan: bool = False
+    # v0.67.0 edit_hosts 写系统文件（风险最高），要弹管理员授权窗口，高风险逐项
+    # 确认、auto 档不豁免；默认关闭，需用户在设置里显式打开。
+    allow_edit_hosts: bool = False
     # 软件操作：读控件树/诊断/读单个控件只读默认开；快捷键/选择/点击/填表/坐标默认关。
     # ui_mode: off=全关 / confirmed=逐项确认（默认）/ trial=低风险随计划批量。
     allow_send_hotkey: bool = False
@@ -1033,6 +1053,8 @@ class PermissionPolicy:
             raise PermissionDenied("当前权限不允许重启服务")
         if name == "dism_scan" and not self.allow_dism_scan:
             raise PermissionDenied("当前权限不允许执行 DISM 组件存储扫描")
+        if name == "edit_hosts" and not self.allow_edit_hosts:
+            raise PermissionDenied("当前权限不允许编辑 hosts 文件")
         if name == "rebuild_index" and not self.allow_rebuild_index:
             raise PermissionDenied("当前权限不允许重建文件索引")
         if name in ("delegate_cli", "delegate_stop", "agent_register") and not self.allow_delegate_cli:
@@ -1160,6 +1182,7 @@ def policy_from_config(config):
         allow_set_power_plan=bool(permissions.get("allow_set_power_plan", False)),
         allow_restart_service=bool(permissions.get("allow_restart_service", False)),
         allow_dism_scan=bool(permissions.get("allow_dism_scan", False)),
+        allow_edit_hosts=bool(permissions.get("allow_edit_hosts", False)),
         allow_rebuild_index=bool(permissions.get("allow_rebuild_index", True)),
         allow_send_hotkey=bool(permissions.get("allow_send_hotkey", False)),
         allow_read_ui_tree=bool(permissions.get("allow_read_ui_tree", True)),
@@ -1329,6 +1352,8 @@ class CapabilityRegistry:
                 return "service:" + str(value if isinstance(value, str) else "unknown")
             if name == "dism_scan":
                 return "system:dism_scanhealth"
+            if name == "edit_hosts":
+                return "system:hosts"
             if name == "rebuild_index":
                 return "system:index"
             if name in _UI_ACTIONS:

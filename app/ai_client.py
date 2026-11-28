@@ -1563,6 +1563,10 @@ def run_readonly_tool(name, arguments):
         if arguments:
             raise ValueError("蓝屏分析工具不接受额外参数")
         return environment.blue_screen_report()
+    if name == "view_hosts":
+        if arguments:
+            raise ValueError("hosts 查看工具不接受额外参数")
+        return environment.hosts_report()
     if name == "get_top_processes":
         limit = arguments.get("limit")
         if limit is None:

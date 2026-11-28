@@ -10,6 +10,7 @@
 - set_power_plan  切换电源计划到内置平衡/高性能/节能之一（提权、高风险、逐项确认）
 - restart_service  重启白名单内的安全服务（提权、高风险、双重白名单、逐项确认）
 - dism_scan        DISM 组件存储只读扫描（提权、高风险、不代做 RestoreHealth）
+- edit_hosts      编辑系统 hosts 文件（提权、高风险、指纹绑定防盲写、可撤销）
 
 所有动作都注册进 CapabilityRegistry，复用同一套 validate / revalidate /
 execute / verify / undo 链路；确认、复核、审计、撤销都由主程序统一处理。
@@ -46,6 +47,11 @@ execute / verify / undo 链路；确认、复核、审计、撤销都由主程�
 8. dism_scan 只认 dism /Online /Cleanup-Image /ScanHealth 一个只读任务名，命令
    写死、无参数、shell=False，绝不升级成 /RestoreHealth（改写 WinSxS、不可逆，
    属红区）。和 sfc 一样不解读退出码、只转述原始输出，让用户自行判断。
+9. edit_hosts 写系统 hosts（风险最高）：必须先 view_hosts 拿指纹，validate 重读
+   当前 hosts 比对指纹防盲写/过期；内容走 elevation.FILE_WRITE_JOBS 的 hosts_write
+   任务（路径写死、validator 校验每行格式、提权进程备份 fail-closed + 原子写 +
+   回读核对）。高风险逐项确认、可撤销——撤销也走提权写回备份内容，绝不普通权限
+   直接写 System32。
 """
 import os
 import subprocess
@@ -637,6 +643,131 @@ def _verify_dism_scan(value):
     return None, "DISM /ScanHealth 只读扫描已运行，但退出码与文案在不同 Windows 版本上并不总是可靠，不做自动判断；请参考原始输出自行决定。组件存储损坏的修复（/RestoreHealth）会改写系统、不可逆，小伴不代做，只提供手动步骤指引。"
 
 
+# ---- edit_hosts（编辑 hosts 文件，v0.67.0 阶段2第十包）--------------------
+#
+# 写 C:\Windows\System32\drivers\etc\hosts（系统文件，需提权）。风险最高：
+# 写错会让 DNS 异常甚至断网。三道护栏：
+# 1. 必须先用 view_hosts 读到当前内容，把 observed_fingerprint 传进来；validate
+#    时重读当前 hosts 比对指纹——内容变了（有人改过/过期）就拒绝，杜绝盲写。
+# 2. 内容走 elevation 的 hosts_write 任务：validator 校验每行格式、路径写死、
+#    提权进程备份 fail-closed + 原子写 + 回读核对。
+# 3. 高风险逐项确认 + 可撤销（从备份恢复）。
+
+def _validate_edit_hosts(arguments):
+    if not isinstance(arguments, dict):
+        raise ValueError("hosts 编辑的参数格式无效")
+    content = arguments.get("content")
+    observed = arguments.get("observed_fingerprint")
+    if not isinstance(content, str) or not content.strip():
+        raise ValueError("hosts 新内容不能为空")
+    if not isinstance(observed, str) or not observed.strip():
+        raise ValueError("缺少当前 hosts 的内容指纹；请先用「查看 hosts 文件」读取现状")
+    from . import environment
+    current = environment.hosts_report()
+    if not current.get("available"):
+        raise ValueError("读不到当前 hosts 文件，已拒绝写入")
+    if current.get("fingerprint") != observed:
+        raise ValueError("hosts 内容在你查看之后发生了变化，已拒绝覆盖；请重新查看后再编辑")
+    if not elevation._valid_hosts_content(content):
+        raise ValueError("hosts 新内容格式不合法（只允许注释行和 IP+主机名的映射行，≤64KB/2000 行）")
+    change = "新增/删除/修改映射"  # 具体差异在确认框由上层展示，这里只给摘要
+    return (
+        f"编辑 hosts 文件（当前内容指纹已核对；{change}；写前自动备份，可撤销；"
+        f"执行时 Windows 会弹管理员授权窗口）",
+        {"content": content, "observed_fingerprint": observed,
+         "current_fingerprint": current["fingerprint"]},
+    )
+
+
+def _revalidate_edit_hosts(value):
+    if not isinstance(value, dict):
+        raise ValueError("确认时 hosts 参数格式无效")
+    content = value.get("content")
+    observed = value.get("current_fingerprint") or value.get("observed_fingerprint")
+    if not elevation._valid_hosts_content(content):
+        raise ValueError("确认时 hosts 新内容已变化或不合法，已拒绝")
+    from . import environment
+    current = environment.hosts_report()
+    if not current.get("available") or current.get("fingerprint") != observed:
+        raise ValueError("确认时 hosts 文件已被改动，已拒绝覆盖")
+    return "编辑 hosts 文件（指纹复核通过）", value
+
+
+def _execute_edit_hosts(value):
+    try:
+        result = elevation.run_elevated("hosts_write", param=value["content"], timeout=90.0)
+    except elevation.ElevationCancelled:
+        raise
+    except (elevation.ElevationError, OSError) as exc:
+        raise RuntimeError(f"hosts 编辑没有执行：{exc}") from exc
+    steps = list(result.get("steps") or [])
+    if not steps:
+        raise RuntimeError("hosts 编辑没有带回执行记录。")
+    step = steps[0]
+    if step.get("returncode") != 0:
+        raise RuntimeError(f"hosts 写入失败：{str(step.get('output'))[:200]}")
+    backup = result.get("backup")
+    if not backup:
+        raise RuntimeError("hosts 已写入但没带回备份路径，无法撤销；请立即手动检查")
+    # 回读核对
+    from . import environment
+    current = environment.hosts_report()
+    if not current.get("available") or current.get("fingerprint") != value["current_fingerprint"]:
+        # 注意写入后指纹必然变，这里要比的是"写入内容 == 当前内容"
+        written_ok = current.get("content") == value["content"]
+    else:
+        written_ok = True
+    verify_note = "回读一致" if written_ok else "回读未确认内容一致，请用「查看 hosts 文件」复查"
+    return {
+        "message": (
+            f"hosts 文件已写入（备份：{os.path.basename(backup)}，可撤销）。{verify_note}。"
+            "DNS 解析可能受 hosts 影响，如出现异常请用「撤销上次用户操作」恢复。"
+        ),
+        "backup": backup,
+        "content": value["content"],
+    }
+
+
+def _verify_edit_hosts(value):
+    return None, "hosts 已写入；以「查看 hosts 文件」的回读内容为准。DNS 受影响时可用「撤销上次用户操作」从备份恢复。"
+
+
+def _undo_edit_hosts(value):
+    # main.py 在记账时把 undo_receipt 注入到 value["result"]["backup"]
+    # （和 file_ops 的撤销凭据同一约定），也从顶层 backup 兜底取。
+    backup = None
+    if isinstance(value, dict):
+        backup = (value.get("result") or {}).get("backup") if isinstance(value.get("result"), dict) else None
+        backup = backup or value.get("backup")
+    if not backup or not os.path.isfile(backup):
+        raise RuntimeError("hosts 备份不存在，无法自动撤销；请手动从备份恢复")
+    # 恢复 hosts 同样需要管理员权限（写 System32），所以撤销也走提权
+    # hosts_write 任务，把备份内容写回去；绝不普通权限直接写。
+    try:
+        with open(backup, "r", encoding="utf-8-sig", newline="") as source:
+            original = source.read()
+    except Exception as exc:
+        raise RuntimeError(f"备份内容读不出来，无法撤销：{exc}") from exc
+    if not elevation._valid_hosts_content(original):
+        raise RuntimeError("备份内容不合法，拒绝用它覆盖 hosts；请手动恢复")
+    try:
+        result = elevation.run_elevated("hosts_write", param=original, timeout=90.0)
+    except elevation.ElevationCancelled:
+        raise RuntimeError("撤销时用户未授权管理员权限，hosts 未恢复")
+    except (elevation.ElevationError, OSError) as exc:
+        raise RuntimeError(f"撤销 hosts 失败：{exc}") from exc
+    steps = list(result.get("steps") or [])
+    if not steps or steps[0].get("returncode") != 0:
+        raise RuntimeError("撤销写入未成功，请手动从备份恢复")
+    # 恢复成功后再删备份（保留到确认恢复为止，fail closed）
+    new_backup = result.get("backup")
+    try:
+        os.remove(backup)
+    except OSError:
+        pass
+    return f"已从备份恢复 hosts 文件（本次恢复也留了备份：{os.path.basename(new_backup) if new_backup else '无'}）"
+
+
 # ---- restart_service（重启白名单服务，v0.64.0 阶段2第七包）---------------
 #
 # 只重启 elevation._RESTARTABLE_SERVICES 白名单里的四个服务（DNS 缓存/时间/
@@ -732,6 +863,7 @@ _VALIDATORS = {
     "set_power_plan": _validate_set_power_plan,
     "restart_service": _validate_restart_service,
     "dism_scan": _validate_dism_scan,
+    "edit_hosts": _validate_edit_hosts,
 }
 _REVALIDATORS = {
     "end_process": _revalidate_end_process,
@@ -743,6 +875,7 @@ _REVALIDATORS = {
     "set_power_plan": _revalidate_set_power_plan,
     "restart_service": _revalidate_restart_service,
     "dism_scan": _revalidate_dism_scan,
+    "edit_hosts": _revalidate_edit_hosts,
 }
 _EXECUTORS = {
     "end_process": _execute_end_process,
@@ -754,6 +887,7 @@ _EXECUTORS = {
     "set_power_plan": _execute_set_power_plan,
     "restart_service": _execute_restart_service,
     "dism_scan": _execute_dism_scan,
+    "edit_hosts": _execute_edit_hosts,
 }
 _VERIFIERS = {
     "end_process": _verify_end_process,
@@ -765,9 +899,11 @@ _VERIFIERS = {
     "set_power_plan": _verify_set_power_plan,
     "restart_service": _verify_restart_service,
     "dism_scan": _verify_dism_scan,
+    "edit_hosts": _verify_edit_hosts,
 }
 _UNDOS = {
     "toggle_startup": _undo_toggle_startup,
+    "edit_hosts": _undo_edit_hosts,
 }
 
 

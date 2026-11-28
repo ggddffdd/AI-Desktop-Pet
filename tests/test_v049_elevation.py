@@ -44,6 +44,7 @@ _HIGH_RISK_SNAPSHOT = frozenset({
     "set_power_plan",  # v0.63.0：切换电源计划（真实系统副作用，需管理员授权，逐项确认）
     "restart_service",  # v0.64.0：重启白名单服务（真实系统副作用，需管理员授权，逐项确认）
     "dism_scan",  # v0.66.0：DISM 组件存储只读扫描（需管理员授权，逐项确认）
+    "edit_hosts",  # v0.67.0：编辑 hosts 系统文件（需管理员授权，可撤销）
 })
 
 

@@ -129,6 +129,8 @@ DEFAULTS = {
         "allow_restart_service": False,
         # v0.66.0 DISM 组件存储只读扫描：提权、耗时到分钟级，默认关。
         "allow_dism_scan": False,
+        # v0.67.0 编辑 hosts 系统文件：风险最高、提权，默认关。
+        "allow_edit_hosts": False,
         # 重建索引只更新本机元数据，无外部副作用，默认开。
         "allow_rebuild_index": True,
         # 软件操作（短板①）：读控件树只读默认开；写操作默认关，需显式开启。

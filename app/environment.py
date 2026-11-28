@@ -10,6 +10,7 @@
 """
 import base64
 import datetime
+import hashlib
 import io
 import ipaddress
 import os
@@ -1235,6 +1236,81 @@ def _read_blue_screen_events(hours=720, limit=15):
         except Exception:
             pass
     return events
+
+
+# ---- hosts 文件只读查看（阶段2第十包）------------------------------------
+#
+# 只读读取系统 hosts 的文本 + 精简条目，**不修改**。编辑走另一个提权动作
+# （maintenance.edit_hosts），两者职责分开：这里只让模型/用户看清现状，
+# 编辑前必须先调这个工具拿指纹，防止盲写覆盖已有映射。
+_HOSTS_PATH = os.path.join(
+    os.environ.get("SystemRoot", r"C:\Windows"), "System32", "drivers", "etc", "hosts"
+)
+# IPv4 严格校验（每段 0-255，拒绝 999.999.999.999 这类越界写法——read 报告和
+# write 校验都要一致，写 hosts 是系统文件，宁可拒不可放）。
+_IPV4_RE = re.compile(
+    r"^(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$"
+)
+_HOSTS_IP_RE = _IPV4_RE
+_HOSTS_HOST_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,253}$")
+
+
+def _parse_hosts_text(text):
+    """把 hosts 文本解析成精简条目，失败返回 None。
+
+    只保留 IP + 主机名，注释/空行忽略；不返回整行原文里的用户自定义备注，
+    避免把隐私内容带进对话。IP 用点分十进制粗校验，不做真实网段语义判断。
+    """
+    if not isinstance(text, str):
+        return None
+    entries = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        parts = stripped.split()
+        ip = parts[0] if parts else ""
+        hosts = [p for p in parts[1:] if not p.startswith("#")]
+        if not _HOSTS_IP_RE.match(ip) or not hosts:
+            continue
+        valid_hosts = [h for h in hosts if _HOSTS_HOST_RE.match(h)]
+        if valid_hosts:
+            entries.append({"ip": ip, "hosts": valid_hosts[:20]})
+    return entries
+
+
+def hosts_report(path=None):
+    """只读查看 hosts 文件：原文 + 精简条目 + 元数据 + 指纹（阶段2第十包）。
+
+    ``path`` 仅供测试注入；生产恒用固定的系统路径。读不到如实降级，
+    绝不说成「hosts 是空的/没问题」。
+    """
+    target = path or _HOSTS_PATH
+    result = {
+        "path": target, "content": None, "entries": None,
+        "size_bytes": None, "modified": None, "fingerprint": None,
+        "available": False,
+    }
+    try:
+        info = os.stat(target)
+        result["size_bytes"] = int(info.st_size)
+        result["modified"] = time.strftime(
+            "%Y-%m-%d %H:%M:%S", time.localtime(info.st_mtime)
+        )
+    except Exception as exc:
+        result["reason"] = f"{type(exc).__name__}: 读不到 hosts 文件元数据"
+        return result
+    try:
+        with open(target, "r", encoding="utf-8-sig", errors="replace", newline="") as source:
+            text = source.read()
+    except Exception as exc:
+        result["reason"] = f"{type(exc).__name__}: 读不出 hosts 文件内容"
+        return result
+    result["content"] = text
+    result["entries"] = _parse_hosts_text(text)
+    result["fingerprint"] = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    result["available"] = True
+    return result
 
 
 def card_snapshot(interval=0.5, with_top=False):

@@ -18,6 +18,7 @@ MAINTENANCE_ACTIONS = frozenset({
     "set_power_plan",  # v0.63.0：切换电源计划（提权、高风险）
     "restart_service",  # v0.64.0：重启白名单服务（提权、高风险）
     "dism_scan",  # v0.66.0：DISM 组件存储只读扫描（提权、高风险）
+    "edit_hosts",  # v0.67.0：编辑 hosts 文件（提权、高风险、可撤销）
 })
 
 
@@ -406,6 +407,12 @@ def maintenance_acceptance_note(name: str, arguments: Any, status: str) -> str:
             "DISM /ScanHealth 只读扫描的原始输出由用户自己看，不要解读退出码下结论；"
             "如果怀疑组件存储损坏需要修复，只给 /RestoreHealth 的手动步骤指引，"
             "小伴不代做（改写组件存储、不可逆）。"
+        )
+    elif name == "edit_hosts":
+        detail = (
+            "用 view_hosts 回读当前映射，确认新增/删除的条目符合用户要求、原有映射"
+            "（尤其 Docker 的 host.docker.internal 等）没被误删；写入已自动备份，"
+            "若 DNS 异常用「撤销上次用户操作」从备份恢复。"
         )
     else:  # open_settings
         detail = (
