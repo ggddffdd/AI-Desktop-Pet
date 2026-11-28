@@ -63,7 +63,7 @@ CRITICAL_NAMES = frozenset({
     "dwm.exe", "explorer.exe", "fontdrvhost.exe", "sihost.exe", "taskhostw.exe",
     "ctfmon.exe", "conhost.exe", "runtimebroker.exe", "applicationframehost.exe",
     "shellexperiencehost.exe", "startmenuexperiencehost.exe", "searchindexer.exe",
-    "audiodg.exe", "spoolsv.exe", "win Defend.exe", "msmpeng.exe",
+    "audiodg.exe", "spoolsv.exe", "windefend.exe", "msmpeng.exe",
     "securityhealthservice.exe", "taskmgr.exe", "ai-desktop-pet.exe",
 })
 

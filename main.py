@@ -147,6 +147,11 @@ class ActionWorker(QThread):
         self._watchdog = action_timeout.Watchdog(timeout_seconds)
         self._timed_out = False
         self._finished = False
+        # v0.59.0（审查修复）：与 _timed_out 同一事件的另一侧消费标志——
+        # _timed_out 防止 timed_out 信号重复发出；这个标志供 main.py 的
+        # on_ok/on_failed 闭包判断「本次结果是不是超时判定之后才姗姗来迟」，
+        # 由 main.py 的 on_timeout 回调置位，self 内部从不读写它。
+        self._late_after_timeout = False
         # 派单结构化回执暂存（execute 写回 value 后取出），供 on_ok 落账本。
         # 不改 ok 信号签名——on_ok 闭包持有本 worker 引用，直接读 self._receipt。
         self._receipt = None
@@ -1240,23 +1245,32 @@ def main():
             )
 
             def on_ok(label, result, status, was_batch, image_url="", undo_backup=""):
-                # 工作流批量执行的可撤销动作记入整条回滚栈（仅成功完成的）。
+                # v0.59.0（审查修复）：超时之后才姗姗来迟的真实结果——不能再当成
+                # 「本轮正常完成」写回滚栈和用户可见提示，否则会出现「AI 已认为超时
+                # 放弃、继续往下说话」之后界面又蹦出一条「已执行成功」，且回滚栈里
+                # 混入一个 AI 完全不知道已执行过的动作。如实记审计，但不再二次提示、
+                # 不再计入批量回滚。
+                late = bool(worker._late_after_timeout)
+                # 工作流批量执行的可撤销动作记入整条回滚栈（仅成功完成且非迟到结果）。
                 # v0.12.0：把 execute 返回的备份凭据并进 value["result"]，
                 # 否则文件/Office 写入动作的批量回滚拿不到备份路径，实际失效。
-                if was_batch and capabilities.has_undo(name) and status == "completed":
+                if not late and was_batch and capabilities.has_undo(name) and status == "completed":
                     rollback_value = details.get("value")
                     if undo_backup and isinstance(rollback_value, dict):
                         rollback_value = dict(rollback_value)
                         rollback_value["result"] = {"backup": undo_backup}
                     workflow_undo_batch.add(name, rollback_value)
+                audit_note = ("（超时判定之后才完成，已跳过回滚登记与二次提示）" if late else "")
                 chat.log_action(
                     name, label, True,
-                    ("计划内批量执行：" if was_batch else "") + str(result),
+                    ("计划内批量执行：" if was_batch else "") + str(result) + audit_note,
                     status=status, action_id=action_id, plan_step=plan_step,
                     receipt=batch_presentation.delegate_ledger_receipt(
                         getattr(worker, "_receipt", None)
                     ) if name in ("delegate_cli", "delegate_gui") else None,
                 )
+                if late:
+                    return
                 # v0.44.0：第 2 个参数的真实含义是「这个动作确实执行了」。
                 # status=unknown 也代表已执行（只是没法自动验证），旧代码把它当成
                 # 没执行（approved=False），大脑一侧会记成「未执行、可重来」，
@@ -1271,8 +1285,12 @@ def main():
                 )
 
             def on_failed(label, message, denied, was_batch):
+                # v0.59.0（审查修复）：超时之后才姗姗来迟的失败结果——AI 一侧已经
+                # 被判定「超时」并继续往下走，这里不再二次提示、不再计拒绝次数，
+                # 只如实补一条审计记录。
+                late = bool(worker._late_after_timeout)
                 text = ("计划内操作失败：" if was_batch else "操作失败：") + str(message)
-                if denied:
+                if denied and not late:
                     # 评测记录（纯观测）：执行边界拒绝计数。
                     try:
                         if getattr(chat, "eval", None) is not None:
@@ -1283,13 +1301,16 @@ def main():
                         "permission_denied", f"{name}: {text}", False,
                         "计划执行边界拒绝" if was_batch else "执行边界拒绝",
                     )
+                audit_note = "（超时判定之后才返回失败，已跳过二次提示）" if late else ""
                 chat.log_action(
-                    name, label, True, text, status="failed",
+                    name, label, True, text + audit_note, status="failed",
                     action_id=action_id, plan_step=plan_step,
                     receipt=batch_presentation.delegate_ledger_receipt(
                         getattr(worker, "_receipt", None)
                     ) if name in ("delegate_cli", "delegate_gui") else None,
                 )
+                if late:
+                    return
                 chat.resolve_action(request_id, False, text, status="failed")
                 voice_bar.show_status(text)
 
@@ -1330,6 +1351,11 @@ def main():
             def on_timeout(label, seconds, was_batch):
                 # v0.55.0（自检 B8）：动作卡住不永久挂起整轮。解除 AI 等待 +
                 # 恢复界面 + 如实记账。动作可能仍在后台跑，绝不谎报已取消/回滚。
+                # v0.59.0（审查修复）：置位「已终态」标志——Python 无法硬中断已经
+                # 在跑的同步 execute，worker 后续仍可能真正跑完触发 ok/failed。
+                # 置位后 on_ok/on_failed 只补审计记录，不再二次提示或计入回滚栈，
+                # 避免 AI 认知状态（已超时放弃）与实际记录（又成功了一次）分裂。
+                worker._late_after_timeout = True
                 text = action_timeout.timeout_message(label, seconds)
                 chat.log_audit_event(
                     "action_timeout", f"{name}: 执行超过 {seconds} 秒未返回",
