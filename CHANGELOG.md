@@ -28,6 +28,14 @@
   开关注入与关闭跳过）+ `tools/mutation_check_v068.py` 9 点全红全绿（R1 分词器换
   unicode61、R2 当前会话过滤、R3 role 过滤、R4 条目封顶、R5a/b/c 清洗与有界、
   R6 降级、R7 注入点开关）；全量 **2064 passed / 3 skipped / 619 subtests**。
+- **收尾加固（协作方复核）**：`format_recall` 原本只把 FTS 查询那一段包进 try，
+  `_recall_trigrams(query)` 调用本身在 try 块外——函数"绝不抛异常"这条承诺当时
+  实际靠 chat_panel 调用点外层的第二道 try 兜底，不是它自己的契约。已把
+  `_recall_trigrams` 调用连同 match 拼接一起挪进 try 块；配套把
+  `test_recall_never_raises_on_bad_query` 从"抛异常也算通过"改成真断言
+  `assertEqual(r, "")`，并新增 `test_recall_never_raises_on_non_string_query`
+  覆盖 None/数字/列表/字典等非字符串输入。`mutation_check_v068.py` 9 个变异点
+  逐一核对仍精确命中一次，未受影响。本次只改了异常边界，不影响任何现有行为。
 
 
 

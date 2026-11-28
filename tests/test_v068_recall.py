@@ -122,12 +122,19 @@ class RecallStoreTests(unittest.TestCase):
 
     def test_recall_never_raises_on_bad_query(self):
         self._seed()
-        # 极端注入串也不能抛异常，只能返回空
-        try:
-            r = self.m.format_recall('" OR 1=1 --')
-        except Exception:
-            r = "RAISED"
-        self.assertIn(r, ("", "RAISED"))
+        # 极端注入串也不能抛异常，只能返回空——真断言不抛，不是「抛了也算过」。
+        # v0.68.0 收尾：_recall_trigrams 调用已挪进 format_recall 自己的 try 块，
+        # 不再依赖调用方（chat_panel）外层 try 才能兜住。
+        r = self.m.format_recall('" OR 1=1 --')
+        self.assertEqual(r, "")
+
+    def test_recall_never_raises_on_non_string_query(self):
+        """类型异常也必须在 format_recall 自己的契约内吞掉，不靠调用方兜底。"""
+        self._seed()
+        for bad in (None, 123, 456.0, ["not", "a", "string"], {"k": "v"}):
+            with self.subTest(bad=bad):
+                r = self.m.format_recall(bad)
+                self.assertEqual(r, "")
 
     def test_backfill_indexes_existing_messages(self):
         # 模拟老库：先建表插消息，再新建 MemoryStore 触发回填

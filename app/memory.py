@@ -648,12 +648,16 @@ class MemoryStore:
         只召回 role='user'、非当前会话的消息（当前会话的可见历史已由上下文自带，
         不重复）；按 bm25 相关度排序，严格有界（max_items/max_chars）。FTS 不可用
         或召回失败一律返回空字符串（静默降级，绝不阻塞主流程、绝不说成「没问题」）。
+
+        v0.68.0 收尾加固：trigram 清洗（_recall_trigrams）本身也纳入这层 try——
+        调用方（chat_panel）外层还有一道 try 兜底，但「这个函数绝不抛异常」应该
+        是它自己的契约，不该依赖调用方兜底才成立。
         """
-        tokens = _recall_trigrams(query)
-        if not tokens:
-            return ""
-        match = " OR ".join('"%s"' % t for t in tokens)
         try:
+            tokens = _recall_trigrams(query)
+            if not tokens:
+                return ""
+            match = " OR ".join('"%s"' % t for t in tokens)
             with self._lock:
                 rows = self._conn.execute(
                     "SELECT m.id, m.content, m.created_at FROM " + _FTS_TABLE + " f "
