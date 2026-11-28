@@ -136,6 +136,16 @@ _READONLY_TOOLS = [
     {
         "type": "function",
         "function": {
+            "name": "analyze_blue_screen",
+            "description": "Read-only blue-screen dump report: lists crash dump file metadata (name/size/time in C:\\Windows\\Minidump and MEMORY.DMP) and summarizes recent BugCheck (Event ID 1001) and unexpected-shutdown (6008) events from the System log, including the raw bugcheck code and parameters. Use when the user reports a blue screen, crash, or unexpected restart. It does NOT parse .dmp binary contents (that needs WinDbg + symbols) and does NOT translate bugcheck codes or guess root causes — report the raw values as-is and tell the user where the dump files are. An empty event list does NOT mean no blue screen ever happened (logs can be cleared/rotated) — say so honestly. Read-only: never deletes or modifies any dump file.",
+            "parameters": {
+                "type": "object", "properties": {}, "required": [], "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "get_startup_entries",
             "description": "Read the names and source locations of startup apps from Run/RunOnce registry keys and Startup folders. Does not execute, disable, or change anything; command-line arguments are omitted for privacy. Use for requests to inspect startup apps.",
             "parameters": {
@@ -431,6 +441,7 @@ TOOL_LABELS = {
     "get_device_driver_status": "读取设备驱动状态",
     "get_power_plan_report": "查看当前电源计划",
     "get_service_status": "查看服务状态",
+    "analyze_blue_screen": "分析蓝屏记录",
     "get_startup_entries": "读取启动项",
     "browser_read": "读取浏览器页面",
     "bsk_read": "读取已登录浏览器页面",
@@ -584,6 +595,7 @@ SYSTEM_PROMPT = (
     "用户报告某个硬件/设备不工作（没声音、USB 不识别、外接显示器认不到等）时，调用 get_device_driver_status 查设备管理器里标了问题的设备（黄色感叹号/红叉/问号状态）。返回的错误码只说明「这个设备有问题」，不说明根因——同一个错误码可能是驱动缺失、驱动冲突或硬件故障，不要替用户猜测具体原因，照实带回设备名称和错误码，建议用户按设备名称去设备管理器里看详细说明或联系厂商驱动支持。"
     "用户问电源计划、当前是什么电源模式、费电、想省电或想要更高性能时，先调用只读的 get_power_plan_report 拿当前计划、可用计划和睡眠超时，按返回如实汇报；查不到的项说「未读到」，绝不说成「没有计划」或「设置正常」。用户看完状态明确要求切换模式时，才调用 set_power_plan，plan 只能是 balanced/平衡、high/高性能、power_saver/节能 三个之一，不要传 GUID 或其他字符串。它会弹一次管理员授权窗口，执行后回读当前计划核对；以回读结果为准，不要凭命令退出码声称已切换。"
     "用户问某个服务是否在跑、要不要重启服务时，先用 get_service_status 传准确的服务名（如 Dnscache、W32Time）查真实状态；查不到就说查不到，不要说成服务正常。用户看完状态明确要求重启时，才调用 restart_service，service 只能是 dnscache、w32time、dhcp、spooler 四个白名单服务之一——系统核心服务（RPC、登录、事件日志、杀毒、电源管理等）和其他服务名一律拒绝，改启动类型/依赖更不允许。它会弹一次管理员授权窗口、先停后起（会短暂中断该服务），执行后回读服务状态核对；停止成功但启动失败会明确告警要求人工处理，不要含糊带过。"
+    "用户报告蓝屏、死机或意外重启时，调用只读的 analyze_blue_screen 拿转储文件清单和 BugCheck/意外关机事件摘要。它只列 .dmp 文件的名字、大小、时间，不解析文件内容——如实告诉用户转储文件在哪、多大、什么时候生成的，并说明要看具体崩溃原因需要 WinDbg 等专业工具 + 符号表，不要假装已经分析出根因。返回的 bugcheck 码和参数原样念给用户，不要翻译错误码含义、不要猜是哪个驱动或硬件导致的。事件列表为空不代表没蓝过屏（事件日志可能被清理或轮转），如实说明。"
     "系统维护遵循「先诊断、后修复、再复测」闭环：综合请求先用 maintenance_checkup，针对性请求再用对应只读工具拿证据（磁盘用 get_system_status 的 disks，进程用 get_top_processes 的 name/PID/cpu_percent，启动项用 get_startup_entries，临时文件用 scan_temp_cleanup，索引用 search_files 返回的 index），把实测数值讲清楚，再问用户要不要修。用户同意后调用对应修复动作，工具结果会带 verification 结论和 acceptance_note；按 acceptance_note 选择对应的只读回读，用「修复前 X → 修复后 Y」如实汇报，不要把诊断数据当成已经修复。"
     "结束进程只能用 end_process：PID 和名称必须来自刚刚 get_top_processes 的真实结果，绝不编造 PID；要结束某个具体应用时，先给 get_top_processes 传 name 参数按名称查找（空闲应用 CPU≈0，永远进不了 CPU 排名，只按 CPU 查会误报「应用没在运行」）；它只允许结束常见桌面应用，系统关键进程、Windows 目录里的程序和小伴自己都会被拒绝，执行前有单独确认。用户没有明确说要结束某个进程时，只报告占用情况，不要主动结束。"
     "禁用开机自启只能用 toggle_startup，名称必须来自 get_startup_entries 里来源为「注册表·当前用户·Run」的真实项目；原命令会保留，用户可用「撤销上次用户操作」恢复。它不能改其他位置或别人的启动项。"

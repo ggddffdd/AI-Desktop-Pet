@@ -63,6 +63,7 @@ READONLY = frozenset({
     "get_device_driver_status",  # v0.59.0：设备驱动状态诊断（只读）
     "get_power_plan_report",  # v0.63.0：电源计划只读报告（当前计划/可用计划/睡眠超时）
     "get_service_status",  # v0.64.0：服务状态只读查询（WMI Win32_Service）
+    "analyze_blue_screen",  # v0.65.0：蓝屏/转储只读报告（转储清单 + BugCheck 事件）
 })
 
 
@@ -152,10 +153,11 @@ class BrainToolSurfaceTests(unittest.TestCase):
         # get_device_driver_status 两个只读诊断工具，v0.61.0 加入 search_chat_conversation
         # 搜索并打开会话动作，v0.62.0 加入 click_text_in_window 看图点字一步式动作，
         # v0.63.0 加入 set_power_plan 提权动作 + get_power_plan_report 只读诊断工具，
-        # v0.64.0 加入 restart_service 提权动作 + get_service_status 只读诊断工具）。
+        # v0.64.0 加入 restart_service 提权动作 + get_service_status 只读诊断工具，
+        # v0.65.0 加入 analyze_blue_screen 只读诊断工具（纯只读，无新动作））。
         # 方法名保留旧名，避免变异脚本按名定位失效。
-        self.assertEqual(len(ai_client.TOOLS), 81)
-        self.assertEqual(len(_tool_names(ai_client.TOOLS)), 81)
+        self.assertEqual(len(ai_client.TOOLS), 82)
+        self.assertEqual(len(_tool_names(ai_client.TOOLS)), 82)
 
     def test_propose_plan_enum_is_full_actions(self):
         spec = next(

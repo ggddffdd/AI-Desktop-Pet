@@ -1,5 +1,27 @@
 # 更新日志
 
+## v0.65.0 — 2026-11-28 — 系统级助手 阶段 2 第八包：蓝屏/转储分析（纯只读诊断）
+
+按 `docs/PHASE2-PACKAGE8-PROPOSAL.md`。补代码审查报告第五节「故障排查」缺口 + P1 第 6 条。
+
+- **新增只读工具 `analyze_blue_screen`（分析蓝屏记录）**：纯只读、无提权、无副作用、无确认，
+  两路数据：①转储文件清单（`C:\Windows\Minidump\*.dmp` + `MEMORY.DMP` 的名字/大小/修改时间，
+  **只列元数据不读 .dmp 内容**——那是 WinDbg + 符号表的专业活）；②System 日志的
+  BugCheck(1001)/意外关机(6008) 事件摘要，从事件 XML 里取 bugcheck 码 + 四个参数，
+  **原样带回、不翻译含义、不猜根因**。隐私精简：不取 Computer 名/用户路径。
+  分项独立降级：转储目录或事件日志读不到各自标 unavailable，**空列表 ≠ 没蓝过屏**
+  （日志可能被清/轮转），如实说明。
+- **六接触点**：environment（XML 解析纯函数 + 转储清单 + EvtQuery 事件读取 + 注入点）+
+  prompts（schema/标签/SYSTEM_PROMPT 指引）+ ai_client（只读分派）+ 两个计数测试。
+  **纯只读工具不碰 capabilities/elevation/maintenance/config/settings_panel**（无新权限键）。
+- **顺带修**：事件句柄用 `query.close()`（PyHANDLE 的正确关法；v0.60 boot_time_report 里的
+  `win32evtlog.EvtClose` 其实不存在，被 try/except 吞了——本包没沿用这个错法）。
+- **验证**：新增 `tests/test_v065_blue_screen.py` 17 条（XML 解析中英文结构/码与参数原样
+  带回/隐私字段/转储清单/两源独立降级/空数据非 unavailable/分派拒绝参数/工具面）；
+  `tools/mutation_check_v065.py` 8 点全红全绿（码与参数写死/时间丢弃/两源降级/失败掩盖/
+  MEMORY.DMP 误报/提示词不猜根因/标签）；全量 **1999 passed / 3 skipped / 600 subtests**；
+  真机干净机器报告正确（转储目录可读但空、无蓝屏事件、无伪造错误）。
+
 ## v0.64.0 — 2026-11-28 — 系统级助手 阶段 2 第七包：Windows 服务管理（只读状态 + 白名单重启）
 
 按 `docs/PHASE2-PACKAGE7-PROPOSAL.md`。补代码审查报告第五节「系统优化」缺口第二项+P1 第 5 条。

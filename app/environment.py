@@ -1053,6 +1053,190 @@ def service_status(name):
                 pass
 
 
+# ---- 蓝屏/转储只读报告（阶段2第八包）-------------------------------------
+#
+# 纯只读诊断：列转储文件清单 + 读 System 日志里的 BugCheck(1001)/意外关机(6008)
+# 事件精简摘要。不解析 .dmp 二进制内容（那是 WinDbg + 符号表的专业活），
+# 不翻译 bugcheck 码含义、不猜根因，原样带回、诚实降级。
+_BUGCHECK_EVENT_IDS = {1001, 6008}
+
+
+def _parse_blue_screen_event_xml(xml_text):
+    """从一条事件 XML 里解析蓝屏摘要，失败返回 None。
+
+    只取：event_id / 时间 / bugcheck 码 + 参数（EventData 里的十六进制，
+    原样带回）。不取 Computer 名、用户路径等隐私字段。
+    """
+
+    if not isinstance(xml_text, str) or not xml_text.strip():
+        return None
+
+    def _tag(name):
+        m = re.search(rf"<{name}[^>]*>([^<]{{1,80}})</{name}>", xml_text)
+        return m.group(1).strip() if m else None
+
+    def _attr_time():
+        m = re.search(r"<TimeCreated[^>]*SystemTime='([^']+)'", xml_text)
+        return m.group(1) if m else None
+
+    eid = _tag("EventID")
+    try:
+        event_id = int(eid)
+    except (TypeError, ValueError):
+        return None
+    item = {"event_id": event_id, "time": _attr_time()}
+    if event_id == 1001:
+        # BugCheck 事件把 bugcheck 码和四个参数放在 EventData 的 Data 元素里，
+        # 名称通常是 BugCheckCode / BugCheckParameter1..4，值是十六进制文本。
+        data = {}
+        for name, value in re.findall(
+            r"<Data[^>]*Name='([^']+)'[^>]*>([^<]{1,64})</Data>", xml_text
+        ):
+            data[name] = value.strip()
+        code = data.get("BugCheckCode") or _tag("BugCheckCode")
+        item["bugcheck_code"] = code or None
+        params = [
+            data.get(f"BugCheckParameter{i}") or data.get(f"Param{i}")
+            for i in range(1, 5)
+        ]
+        item["bugcheck_parameters"] = [p for p in params if p] or None
+    return item
+
+
+def _collect_dump_files(minidump_dir=None, memory_path=None, lister=None, stater=None):
+    """列转储文件元数据（只列 name/size/修改时间，绝不读内容）。
+
+    ``lister``/``stater`` 可注入便于测试；真实调用用 glob + os.stat。
+    """
+    import glob as _glob
+
+    minidump_dir = minidump_dir or os.path.join(
+        os.environ.get("SystemRoot", r"C:\Windows"), "Minidump"
+    )
+    memory_path = memory_path or os.path.join(
+        os.environ.get("SystemRoot", r"C:\Windows"), "MEMORY.DMP"
+    )
+    do_list = lister or (lambda pat: _glob.glob(pat))
+    do_stat = stater or os.stat
+    dumps = []
+    errors = []
+    try:
+        for path in sorted(do_list(os.path.join(minidump_dir, "*.dmp"))):
+            try:
+                info = do_stat(path)
+                dumps.append({
+                    "name": os.path.basename(path),
+                    "size_bytes": int(info.st_size),
+                    "modified": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(info.st_mtime)),
+                })
+            except Exception as exc:
+                errors.append(f"minidump stat: {type(exc).__name__}")
+    except Exception as exc:
+        errors.append(f"minidump list: {type(exc).__name__}")
+    try:
+        info = do_stat(memory_path)
+        dumps.append({
+            "name": os.path.basename(memory_path),
+            "size_bytes": int(info.st_size),
+            "modified": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(info.st_mtime)),
+        })
+    except Exception:
+        pass  # MEMORY.DMP 不存在是常态，不算错误
+    return dumps, errors
+
+
+def blue_screen_report(hours=720, limit=15, dump_scanner=None, event_reader=None):
+    """只读蓝屏/转储报告（阶段2第八包）。
+
+    ``dump_scanner``/``event_reader`` 可注入便于测试。两项各自降级，
+    转储目录或事件日志读不到只标 unavailable，绝不说成「没有蓝屏」。
+    """
+    result = {
+        "dump_files": [], "dump_available": False,
+        "events": [], "events_available": False,
+        "unavailable": True, "errors": [],
+    }
+    if not _WIN and dump_scanner is None and event_reader is None:
+        result["errors"].append("非 Windows 环境")
+        return result
+
+    # 1) 转储文件清单
+    try:
+        if dump_scanner is not None:
+            dumps, errors = dump_scanner()
+        else:
+            dumps, errors = _collect_dump_files()
+        result["dump_files"] = dumps
+        result["dump_available"] = True
+        result["errors"].extend(errors)
+    except Exception as exc:
+        result["errors"].append(f"dump: {type(exc).__name__}: {exc}")
+
+    # 2) 蓝屏事件
+    try:
+        if event_reader is not None:
+            events = event_reader(hours, limit)
+        else:
+            events = _read_blue_screen_events(hours, limit)
+        result["events"] = events
+        result["events_available"] = True
+    except Exception as exc:
+        result["errors"].append(f"events: {type(exc).__name__}: {exc}")
+
+    result["unavailable"] = not (result["dump_available"] or result["events_available"])
+    result["note"] = (
+        "只列转储文件元数据、不解析 .dmp 内容（需要 WinDbg 等专业工具 + 符号表）；"
+        "bugcheck 码/参数原样带回、不翻译含义、不猜根因。查不到事件不代表没蓝过屏"
+        "（日志可能被清理或轮转）。"
+    )
+    return result
+
+
+def _read_blue_screen_events(hours=720, limit=15):
+    """从 System 日志读 1001/6008 事件精简摘要（只读）。"""
+    import win32evtlog
+
+    cutoff = time.time() - max(1, min(int(hours), 24 * 30)) * 3600
+    flag = win32evtlog.EvtQueryChannelPath | win32evtlog.EvtQueryReverseDirection
+    query = win32evtlog.EvtQuery(
+        "System", flag,
+        "*[System[(EventID=1001 or EventID=6008)]]", None,
+    )
+    events = []
+    scanned = 0
+    try:
+        while len(events) < max(1, min(int(limit), 50)) and scanned < 5000:
+            batch = win32evtlog.EvtNext(query, 1)
+            if not batch:
+                break
+            scanned += 1
+            try:
+                xml = win32evtlog.EvtRender(batch[0], win32evtlog.EvtRenderEventXml)
+            except Exception:
+                continue
+            item = _parse_blue_screen_event_xml(xml)
+            if not item:
+                continue
+            # 按 SystemTime 粗筛时间窗（ISO UTC），解析不了就保留，交由上层判断。
+            stamp = item.get("time")
+            if stamp:
+                try:
+                    epoch = datetime.datetime.fromisoformat(
+                        stamp.replace("Z", "+00:00")
+                    ).timestamp()
+                    if epoch < cutoff:
+                        break
+                except Exception:
+                    pass
+            events.append(item)
+    finally:
+        try:
+            query.close()  # PyHANDLE.close() 才是正确关法（EvtClose 不存在）
+        except Exception:
+            pass
+    return events
+
+
 def card_snapshot(interval=0.5, with_top=False):
     """一次采齐卡片面板常显数据，返回 dict。
 

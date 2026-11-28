@@ -1559,6 +1559,10 @@ def run_readonly_tool(name, arguments):
         if not isinstance(service, str) or not service.strip():
             raise ValueError("服务状态读取工具需要一个服务名")
         return environment.service_status(service.strip())
+    if name == "analyze_blue_screen":
+        if arguments:
+            raise ValueError("蓝屏分析工具不接受额外参数")
+        return environment.blue_screen_report()
     if name == "get_top_processes":
         limit = arguments.get("limit")
         if limit is None:
