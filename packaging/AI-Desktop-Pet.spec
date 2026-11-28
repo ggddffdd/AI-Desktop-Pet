@@ -89,6 +89,7 @@ hiddenimports = [
     "app.brain.delegation_note",
     "app.brain.route_fallback",  # v0.57.0 失败换路线提示
     "app.undo_prompt",
+    "app.app_profiles",  # v0.58.0 软件档案（run_readonly_tool 内延迟导入）
     "openpyxl",
     "openpyxl.utils.cell",
     "docx",

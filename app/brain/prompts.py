@@ -131,6 +131,20 @@ _READONLY_TOOLS = [
     {
         "type": "function",
         "function": {
+            "name": "app_profile",
+            "description": "Read the local software profile for a common app (WeChat, Excel, Edge, File Explorer, Notepad): which control level to use first, verified step-by-step recipes using existing tools, how to verify, and forbidden zones. Call this BEFORE operating one of these apps. Read-only, no system access.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "app": {"type": "string", "minLength": 1, "maxLength": 40},
+                },
+                "required": ["app"], "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "site_lookup",
             "description": "Resolve a brand name or Chinese product name into verified official website URLs from a local registry. Use this BEFORE open_website/bsk_navigate whenever the user names a platform instead of giving a full URL. Never invent or spell domains from pronunciation (e.g. 艾根尼斯 is NOT aigenesis.com). Read-only, no network or browser access. If nothing is found, ask the user for the exact URL instead of guessing.",
             "parameters": {
@@ -373,6 +387,7 @@ TOOL_LABELS = {
     "browser_read": "读取浏览器页面",
     "bsk_read": "读取已登录浏览器页面",
     "site_lookup": "查询网站官方入口",
+    "app_profile": "查看软件档案",
     "clipboard_read": "读取剪贴板",
     "list_start_menu_apps": "查找开始菜单应用",
     "search_files": "搜索文件",
@@ -642,6 +657,9 @@ SYSTEM_PROMPT = (
     "工具结果 verified=false 或 status 不是 completed 的，先用只读工具核对；核对不了就如实说「已执行，未确认」。"
     "换路线铁律（v0.57.0）：动作失败时看工具结果里的 route_hint，按它换一种方式，不要用原参数重试；"
     "换路线时用一句话告诉用户换成了什么，看屏幕这一级也不行就停下，说明卡在哪一步、需要用户做什么。"
+    "软件档案铁律（v0.58.0）：要操作微信、Excel、Edge、资源管理器、记事本时，先调用只读的 app_profile 拿档案，"
+    "按档案的 route 先用最稳的一级、照 recipes 的已验证路径做，按 verify 核对，forbidden 里的事一律不做；"
+    "档案没收录的软件，先 read_ui_tree，读不到再 observe_screen / find_text_on_screen。"
     "信息齐了就动手（v0.57.0）：用户已经说清位置、文件名或内容（如「在桌面建个记事本写上今天待办」），"
     "直接调用工具，不要先复述一遍让用户确认——确认框本身就是确认；只有真缺一项时才问，而且只问那一项。"
 )

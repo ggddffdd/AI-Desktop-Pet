@@ -1347,6 +1347,15 @@ def run_readonly_tool(name, arguments):
         session = browser_skill._validate_session(arguments.get("session"))
         max_chars = arguments.get("max_chars", 12000)
         return browser_skill.read_page(session, max_chars)
+    if name == "app_profile":
+        from . import app_profiles
+
+        if not isinstance(arguments, dict):
+            raise ValueError("软件档案查询参数格式无效")
+        app = arguments.get("app")
+        if not isinstance(app, str) or not app.strip() or len(app) > 40:
+            raise ValueError("请提供软件名称（1-40 字）")
+        return app_profiles.lookup(app)
     if name == "site_lookup":
         from . import config as cfg, site_registry
 

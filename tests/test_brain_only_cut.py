@@ -126,11 +126,12 @@ class BrainToolSurfaceTests(unittest.TestCase):
         self.assertTrue(READONLY.issubset(names))
 
     def test_tools_count_is_70(self):
-        # 48 动作 + 22 只读 = 70（v0.40.0 加入 clipboard_write_files 文件进剪贴板，
+        # 48 动作 + 23 只读 = 71（v0.40.0 加入 clipboard_write_files 文件进剪贴板，
         # v0.50.0 加入 find_text_on_screen 画面文字定位，v0.51.0 加入 open_chat_conversation，
-        # v0.54.0 加入 network_diagnose 网络诊断只读工具）。
-        self.assertEqual(len(ai_client.TOOLS), 70)
-        self.assertEqual(len(_tool_names(ai_client.TOOLS)), 70)
+        # v0.54.0 加入 network_diagnose 网络诊断只读工具，v0.58.0 加入 app_profile 软件档案）。
+        # 方法名保留旧名，避免变异脚本按名定位失效。
+        self.assertEqual(len(ai_client.TOOLS), 71)
+        self.assertEqual(len(_tool_names(ai_client.TOOLS)), 71)
 
     def test_propose_plan_enum_is_full_actions(self):
         spec = next(
