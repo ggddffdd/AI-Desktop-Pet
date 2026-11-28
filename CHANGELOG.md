@@ -1,5 +1,33 @@
 # 更新日志
 
+## v0.62.0 — 2026-11-28 — 系统级助手 阶段 2 第五包：看屏幕通用流程串成一个动作（click_text_in_window）
+
+按 `docs/PHASE2-PACKAGE5-PROPOSAL.md`。把"截图→找字→点→再截图核对"从模型自己拼
+`find_text_on_screen` + `mouse_click` 两步，收成一个原子动作。
+
+- **新增动作 `click_text_in_window`（在窗口里找到文字并点击）**：一次确认，内部完成
+  窗口四元指纹绑定 → 置前台 → 现场截图 + 多倍数 OCR 投票 → 唯一命中才点（歧义停手、
+  列候选）→ 点击瞬间重采几何 + `coord_guard` 红区/窗口矩形护栏 → 左键单击 → 复扫核对。
+  **参数里没有 x/y**：坐标只由本次 OCR 的 `found["best"]` 产生，模型既看不到也传不进来，
+  从根上堵住猜坐标 / 抄旧坐标 / 两步之间窗口漂移打错目标。
+- **点后核对三档**（和 v0.57 完成证据闸衔接）：`expect_text` 唯一命中 = `True` 强核对；
+  无 `expect_text` 但画面文字集合变化 = `"partial"` 弱核对；无变化 / 复扫失败 = `False`
+  如实未确认。绝不把"点击成功"说成"效果达成"。复扫最多 3 次、间隔 0.5s，不无限重试。
+- **安全**：高风险档（auto 不豁免、逐项确认）+ 复用 `allow_mouse_click`（不新增开关）
+  + 含删除/发送/支付/卸载等危险词的按钮**直接拒绝**（守住微信发送/支付禁区）
+  + 窗口绑定只截/只点目标客户区 + 只点左键不输入。
+- **分工**：聊天会话仍优先 `open_chat_conversation` / `search_chat_conversation`（更快更准）；
+  其它自绘软件的按钮/菜单用本动作；提示词明令禁止再拼两步。`route_fallback` 的 `_SCREEN`
+  集合同步纳入。
+
+验证：
+- 新增 `tests/test_v062_click_text.py` 11 条（schema 无坐标 / 危险词拒绝 / 权限闸 /
+  核对三档 / 歧义停手 / 几何护栏 fail closed）；新增 `tools/mutation_check_v062.py` 7 点。
+- 全仓同步动作清单：`app/actions.py` 的 `ACTION_NAMES`、`tests/test_v049_elevation.py`
+  的高风险快照、`test_brain_only_cut` / `test_maintenance_health` 的工具数判据。
+- 全量 pytest：1919 passed / 3 skipped / 521 subtests（Python312 本机实跑）。
+- 真机四场景（隔离桌面通道）：见工作日志。
+
 ## v0.61.0 — 2026-11-28 — 系统级助手 阶段 2 第四包：搜索并打开会话（search_chat_conversation）
 
 补齐"打开会话"能力在微信这类 Qt 自绘 IM 上的最后一个缺口：`open_chat_conversation`

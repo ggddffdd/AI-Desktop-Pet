@@ -33,6 +33,7 @@ _HIGH_RISK_SNAPSHOT = frozenset({
     "send_hotkey", "ui_click", "ui_select", "ui_fill", "mouse_click",
     "open_chat_conversation",  # v0.51.0：打开会话（会点开，高危逐项确认）
     "search_chat_conversation",  # v0.61.0：搜索并打开会话（会点开，高危逐项确认）
+    "click_text_in_window",  # v0.62.0：看图点字一步式（会点开，高危逐项确认）
     # v0.53.0（B9）：打开网页/软件/设置进高风险清单，auto 档也不豁免。
     "open_website", "open_app", "open_settings",
     "append_text_file", "overwrite_text_file", "make_dir", "copy_file",
@@ -539,7 +540,8 @@ class HighRiskSingleSourceTests(unittest.TestCase):
         # v0.51.0：新增 open_chat_conversation，32→33；
         # v0.53.0：open_website/open_app/open_settings 进清单，33→36；
         # v0.59.0：新增 sfc_scan + firewall_rule_lookup，36→38；
-        # v0.61.0：新增 search_chat_conversation，38→39。
+        # v0.61.0：新增 search_chat_conversation，38→39；
+        # v0.62.0：新增 click_text_in_window，39→40。
         # 方法名保留旧名，避免变异脚本按名定位失效。
         self.assertEqual(frozenset(capabilities.high_risk_names()), _HIGH_RISK_SNAPSHOT)
 

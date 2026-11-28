@@ -366,6 +366,25 @@ _ACTION_TOOL_SPECS = [
         ["title", "text"],
     ),
     _tool(
+        "click_text_in_window",
+        "Click a piece of text inside a bound window in one confirmed step: screenshot, "
+        "locate the text with on-device OCR, click only a unique match, then rescan to check "
+        "the result. Use it for Qt/custom-drawn apps (WeChat, etc.) whose control tree is empty, "
+        "to click a button/menu item by its visible label. Coordinates are produced internally "
+        "from this scan — the model never supplies x/y, cannot guess or reuse stale coordinates. "
+        "Dangerous labels (send/delete/pay/uninstall) are refused outright. Never use this to "
+        "type or send messages. Opens nothing else. Requires the coordinate-click permission "
+        "and a separate confirmation. Prefer open_chat_conversation / search_chat_conversation "
+        "for chat conversations (they are faster and safer).",
+        {
+            "title": {"type": "string", "minLength": 1, "maxLength": 300},
+            "text": {"type": "string", "minLength": 1, "maxLength": 80},
+            "region": {"type": "string", "enum": ["full", "top", "left-top"]},
+            "expect_text": {"type": "string", "minLength": 1, "maxLength": 80},
+        },
+        ["title", "text"],
+    ),
+    _tool(
         "open_chat_conversation",
         "Open one conversation in a chat app (WeChat and other Qt/custom-drawn IMs). "
         "Give the window title and the conversation name; the assistant scans ONLY the "
@@ -733,6 +752,9 @@ _ACTION_META = {
     "open_chat_conversation": ("high", "input", False),
     # v0.61.0 搜索打开会话：目标不在当前列表时先搜索；同样复用坐标点击档开关。
     "search_chat_conversation": ("high", "input", False),
+    # v0.62.0 阶段2第五包：看图点字一步式（截图→找字→唯一命中→护栏→点击→复扫核对）。
+    # 坐标内部产生、模型传不进 x/y；危险词直接拒绝；复用坐标点击档开关。
+    "click_text_in_window": ("high", "input", False),
     "ui_read_control": ("normal", "window", False),
     "ui_click": ("high", "input", False),
     "ui_select": ("high", "input", False),
@@ -786,7 +808,7 @@ _MAINTENANCE_ACTIONS = frozenset({
 _UI_ACTIONS = frozenset({
     "send_hotkey", "read_ui_tree", "diagnose_uia", "find_text_on_screen", "ui_read_control",
     "ui_click", "ui_select", "ui_fill", "mouse_click", "open_chat_conversation",
-    "search_chat_conversation",
+    "search_chat_conversation", "click_text_in_window",
 })
 # v0.9.0 文件操作 + 办公文档引擎（app/file_ops.py + app/office_ops.py）。
 _FILE_OPS_ACTIONS = frozenset({
@@ -976,6 +998,7 @@ class PermissionPolicy:
             "find_text_on_screen": self.allow_read_ui_tree,
             "open_chat_conversation": self.allow_mouse_click,
             "search_chat_conversation": self.allow_mouse_click,
+            "click_text_in_window": self.allow_mouse_click,
             "ui_read_control": self.allow_ui_read_control,
             "ui_click": self.allow_ui_click,
             "ui_select": self.allow_ui_select,

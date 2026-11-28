@@ -5,7 +5,7 @@
 """
 
 _UI = frozenset({"ui_click", "ui_select", "ui_fill", "send_hotkey"})
-_SCREEN = frozenset({"mouse_click", "open_chat_conversation", "search_chat_conversation"})
+_SCREEN = frozenset({"mouse_click", "open_chat_conversation", "search_chat_conversation", "click_text_in_window"})
 _APP = frozenset({"open_app", "focus_app", "start_menu_open", "window_control"})
 _FILE = frozenset({
     "create_text_file", "append_text_file", "overwrite_text_file", "make_dir",

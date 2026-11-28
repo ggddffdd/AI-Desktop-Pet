@@ -452,6 +452,7 @@ TOOL_LABELS = {
     "find_text_on_screen": "在软件画面里找文字",
     "open_chat_conversation": "打开软件里的会话",
     "search_chat_conversation": "搜索并打开软件里的会话",
+    "click_text_in_window": "在窗口里找到文字并点击",
     "diagnose_uia": "诊断控件树可用性",
     "ui_read_control": "读取控件文字",
     "observe_screen": "观察屏幕",
@@ -569,6 +570,7 @@ SYSTEM_PROMPT = (
     "遇到 Electron/Chromium 这类读不到控件树的软件，先调用只读的 diagnose_uia 拿诊断；需要操作且 UIA 不完整时，可用 mouse_click 做坐标点击（逐项确认，工具会附目标窗口截图留证），坐标必须来自 observe_screen 的真实画面或控件树，绝不猜坐标、不要反复重试；仍做不到的如实给用户手动指引。"
     "打开微信/QQ 等聊天软件里的某个会话（v0.51.0）：用 open_chat_conversation，传窗口标题和会话名即可，别自己用 find_text 找坐标再 mouse_click 两步拼——这个专用动作只在左侧会话列找、唯一命中才点、点完验标题栏，聊天正文里的同名不会干扰。它只打开会话，不输入、不发送任何消息；要发消息仍按下面的剪贴板铁律让用户自己粘、自己按发送。"
     "open_chat_conversation 在会话列（含自动滚动）里找不到目标时（v0.61.0）：别让用户手动滚、也别自己 mouse_click 乱点搜索框——改用 search_chat_conversation，传同样的窗口标题和会话名，它会自己点搜索框、把名字粘进去、在搜索结果里唯一命中才点开，同样只打开、不发送。用完搜索要接着操作会话列（比如再打开另一个会话）之前，先用 send_hotkey 发一次 Esc 退出搜索态，否则下次的会话列扫描可能扫到搜索结果而不是正常列表。"
+    "要在自绘软件里点一个按钮或菜单项（v0.62.0）：用 click_text_in_window，传窗口标题和按钮上显示的文字，必要时给 expect_text 写点后该出现的文字。它现场截图识别、唯一命中才点、坐标内部产生（你传不进也不许猜 x/y）、点后复扫核对；含删除/发送/支付等危险词的按钮会被直接拒绝，别试图绕过。聊天会话优先用 open_chat_conversation / search_chat_conversation（更快更准）。任何情况下都不许自己用 find_text_on_screen 拿坐标再拼 mouse_click 两步——直接用这个一步式动作。"
     "发文件/图片到聊天软件（微信/QQ 等 Qt 自绘界面 UIA 常读不到）铁律（v0.40.0）："
     "要发文件、图片、截图给某人或某会话时，别去盲点坐标找输入框——"
     "先用 clipboard_write_files 把白名单内已存在的文件放进剪贴板（它只放文件引用、不读内容），"

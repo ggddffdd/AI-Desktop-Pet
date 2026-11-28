@@ -664,6 +664,45 @@ def _validate_search_chat_conversation(arguments):
     )
 
 
+def _validate_click_text_in_window(arguments):
+    """v0.62.0：看图点字一步式——绑定窗口与文字，危险词直接拒绝。
+
+    坐标不进参数，也不在确认数据里：执行阶段现场截图 OCR 得出唯一命中中心点。
+    这里只绑窗口/文字/区域/点后期望文字，确认框写明「唯一命中才点、点后复扫核对」。
+    """
+    args = arguments if isinstance(arguments, dict) else {}
+    title = str(args.get("title") or "").strip()
+    if not title:
+        raise ValueError("必须指定目标窗口标题（先用 read_ui_tree 或读前台窗口确认）")
+    hwnd = _find_window_by_title(title)
+    if not hwnd:
+        raise ValueError("找不到标题匹配的窗口，请先确认目标应用已打开")
+    fp = _window_fingerprint(hwnd)
+    name = screen_text.validate_target_name(args.get("text"))
+    if _looks_dangerous(name):
+        raise ValueError(
+            f"拒绝点击「{name}」：文字含删除/发送/支付等高风险词，"
+            "这类按钮请用控件操作并逐项确认，本一步式点字动作一律不点"
+        )
+    region = str(args.get("region") or "full")
+    screen_text.relative_region((0, 0, 1, 1), region)
+    expect = ""
+    if args.get("expect_text") is not None:
+        expect = screen_text.validate_target_name(args.get("expect_text"))
+    label = (
+        f"在窗口【{fp['title']}]({fp['process']}) 的画面里找到文字「{name}」并点击"
+        f"（现场截图识别、唯一命中才点、坐标不来自模型；危险词已拒绝）"
+    )
+    if expect:
+        label += f"；点后复扫期望出现「{expect}」，认不出就如实说未确认"
+    else:
+        label += "；点后复扫画面变化，无变化就说未确认"
+    value = {**fp, "text": name, "region": region}
+    if expect:
+        value["expect_text"] = expect
+    return label, value
+
+
 def _validate_ui_read_control(arguments):
     args = arguments or {}
     locator = args.get("locator")
@@ -801,6 +840,7 @@ _VALIDATORS = {
     "find_text_on_screen": _validate_find_text,
     "open_chat_conversation": _validate_open_chat_conversation,
     "search_chat_conversation": _validate_search_chat_conversation,
+    "click_text_in_window": _validate_click_text_in_window,
     "ui_read_control": _validate_ui_read_control,
     "ui_click": _validate_ui_click,
     "ui_select": _validate_ui_select,
@@ -882,6 +922,7 @@ _REVALIDATORS = {
     "find_text_on_screen": _revalidate_window,
     "open_chat_conversation": _revalidate_window,
     "search_chat_conversation": _revalidate_window,
+    "click_text_in_window": _revalidate_window,
     "ui_read_control": _revalidate_ui_read_control,
     "ui_click": _revalidate_ui_click,
     "ui_select": _revalidate_ui_select,
@@ -1251,6 +1292,122 @@ def _execute_find_text(value):
     return {"summary": _find_text_summary(found, value["text"]), **result}
 
 
+def _classify_click_verify(before_scan, after_scan, text, region, expect_text):
+    """点后核对的纯判定（可单测、无 Qt）：返回 (verified, note)。
+
+    verified 三档：
+      True      —— expect_text 在点后复扫里唯一命中（强核对）
+      "partial" —— 无 expect_text，但点后画面文字集合有变化（弱核对：确实动了，效果未定）
+      False     —— expect_text 没认出 / 画面无变化 / 复扫失败（如实未确认）
+    """
+    expect = str(expect_text or "").strip()
+    if expect:
+        try:
+            hit = screen_text.locate(after_scan, expect, region=None)
+        except Exception:
+            return False, f"点后复扫失败，无法确认「{expect}」是否出现"
+        if hit["ambiguous"]:
+            return False, f"点后画面有多处像「{expect}」，无法确认效果"
+        if not hit["found"]:
+            return False, f"点后画面没有认出「{expect}」，未确认效果"
+        return True, f"点后画面出现「{expect}」，核对通过"
+
+    def _lines(scan):
+        out = []
+        for _scale, rows in (scan.get("by_scale") or {}).items():
+            for row in rows or []:
+                out.append((row.get("text"), row.get("cx"), row.get("cy")))
+        return out
+
+    before = set(_lines(before_scan))
+    after = set(_lines(after_scan))
+    if after != before:
+        return "partial", "点后画面文字有变化，但没指定期望文字，效果未确认（可给 expect_text 做强核对）"
+    return False, "点后画面没有变化，未确认效果（可能没点上，也可能点了但无可见反馈）"
+
+
+def _execute_click_text_in_window(value):
+    """v0.62.0：看图点字一步式。截图→找字→唯一命中→几何护栏→点击→复扫核对。"""
+    fp = _check_fingerprint(value)
+    if _WIN and win32gui.GetForegroundWindow() != fp["hwnd"]:
+        _ensure_foreground(fp["hwnd"])
+
+    # 1) 现场截图 + 多倍数 OCR + 唯一命中（坐标只在这里产生，绝不来自模型）
+    before = _scan_window(fp["hwnd"])
+    region = screen_text.relative_region(before["bounds"], value.get("region") or "full")
+    found = screen_text.locate(before, value["text"], region=region)
+    if found["ambiguous"]:
+        cands = [
+            {"text": c["text"], "x": c["cx"], "y": c["cy"]}
+            for c in found["candidates"][:5]
+        ]
+        return {
+            "summary": f"画面里有不止一处像「{value['text']}」，已停手，没有点击任何东西",
+            "clicked": False,
+            "ambiguous": True,
+            "candidates": cands,
+            "window": fp,
+            "evidence": _capture_evidence(fp["hwnd"]),
+        }
+    if not found["found"]:
+        return {
+            "summary": f"画面里没有认出「{value['text']}」，已停手，没有点击任何东西",
+            "clicked": False,
+            "ambiguous": False,
+            "window": fp,
+            "evidence": _capture_evidence(fp["hwnd"]),
+        }
+
+    best = found["best"]
+    x, y = int(best["cx"]), int(best["cy"])
+    # 2) 点击瞬间重采几何 + 红区/窗口矩形护栏（确认→执行间窗口可能移动/缩放）
+    geometry = _collect_geometry(fp["hwnd"])
+    if geometry is None:
+        raise ValueError("无法采集屏幕几何，拒绝坐标点击（不猜坐标）")
+    reason = coord_guard.guard_point(x, y, geometry)
+    if reason:
+        raise ValueError(f"点击位置被几何护栏拒绝：{reason}；没有点击任何东西")
+
+    # 3) 下发左键单击（只读观察类步骤一律不走到这里）
+    from pywinauto.mouse import click
+    click(coords=(x, y))
+
+    # 4) 复扫核对（最多 3 次，间隔 0.5s；认不出就如实未确认，不无限重试、不谎报）
+    verified, note = False, "点击已下发，但复扫未执行"
+    after = None
+    try:
+        time.sleep(0.6)
+        for attempt in range(3):
+            after = _scan_window(fp["hwnd"])
+            verified, note = _classify_click_verify(
+                before, after, value["text"], value.get("region") or "full",
+                value.get("expect_text"),
+            )
+            if verified is True:
+                break
+            if attempt < 2:
+                time.sleep(0.5)
+    except Exception as exc:
+        verified, note = False, f"点后复扫失败：{exc}"
+
+    summary = (
+        f"已在【{fp['title']}】画面里点中文字「{value['text']}」"
+        f"（识别读作「{best['text']}」，坐标 ({x}, {y})，{found['votes']} 个倍数一致）。{note}"
+    )
+    return {
+        "summary": summary,
+        "clicked": True,
+        "verified": verified,
+        "verify_note": note,
+        "center": {"x": x, "y": y},
+        "seen_text": best["text"],
+        "votes": found["votes"],
+        "expect_text": value.get("expect_text") or "",
+        "window": fp,
+        "evidence": _capture_evidence(fp["hwnd"]),
+    }
+
+
 # v0.52.0：会话列表自动滚动查找的上限（防止 OCR 偶发漏读时无限滚）。每格代表
 # 一次「滚动 + 重扫」，不是一次点击；滚完仍找不到就如实报错，不猜、不硬点。
 _CHAT_LIST_SCROLL_MAX = 12
@@ -1484,6 +1641,7 @@ _EXECUTORS = {
     "find_text_on_screen": _execute_find_text,
     "open_chat_conversation": _execute_open_chat_conversation,
     "search_chat_conversation": _execute_search_chat_conversation,
+    "click_text_in_window": _execute_click_text_in_window,
     "ui_read_control": _execute_ui_read_control,
     "ui_click": _execute_ui_click,
     "ui_select": _execute_ui_select,
@@ -1540,6 +1698,15 @@ def _verify_open_chat_conversation(value):
     return True, f"目标窗口【{fp['title']}】仍在；会话打开状态以执行时标题栏读回为准"
 
 
+def _verify_click_text_in_window(value):
+    """后验：窗口仍在 + 执行时记下的点后核对结论（现场读回，不重扫）。"""
+    try:
+        fp = _check_fingerprint(value)
+    except Exception as exc:
+        return False, f"复核失败：{exc}"
+    return True, f"目标窗口【{fp['title']}】仍在；点击效果以执行时复扫核对结论为准"
+
+
 _VERIFIERS = {
     "send_hotkey": _verify_hotkey,
     "read_ui_tree": _verify_window_still_there,
@@ -1547,6 +1714,7 @@ _VERIFIERS = {
     "find_text_on_screen": _verify_window_still_there,
     "open_chat_conversation": _verify_open_chat_conversation,
     "search_chat_conversation": _verify_open_chat_conversation,
+    "click_text_in_window": _verify_click_text_in_window,
     "ui_read_control": _verify_window_still_there,
     "ui_click": _verify_window_still_there,
     "ui_select": _verify_window_still_there,
