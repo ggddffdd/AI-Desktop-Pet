@@ -1,6 +1,35 @@
 # 更新日志
 
-## v0.67.0 — 2026-11-28 — 系统级助手 阶段 2 第十包：hosts 文件管理（只读查看 + 受控编辑）
+## v0.68.0 — 2026-11-28 — 系统级助手 阶段 3 起点：历史对话召回（RAG 方案A，FTS5 索引）
+
+按 `docs/PHASE3-RECALL-PROPOSAL.md` 方案 A。补代码审查报告最后一环「跨会话记忆」：
+模型当前只能看到本轮上下文（上下文里只有本会话历史 + 事实库），早期聊过的内容一旦
+会话切换就丢。这是贾维斯差距「自主连续干活」的记忆底座。
+
+- **召回机制**：新建 FTS5 虚拟表 `message_fts`（`content` + `message_id/role` 双
+  UNINDEXED 列 + `tokenize='trigram'`）。**中文必须用 trigram**——实测 unicode61 把
+  中文连续串当整体 token，`MATCH '"电源计划"'` 要求整串精确相等，对中文几乎全不命中；
+  trigram 按 3 字片段切分才能命中。老库升级首次启动回填历史消息。
+- **召回范围铁律**：只召回 `role='user'`、**非当前会话**的消息（当前会话可见历史已由
+  上下文自带，不重复，避免自我引述），按 `bm25` 相关度排序，严格有界
+  （`max_items`/`max_chars`，条目/字符双封顶，超限「其余已省略」）。
+- **查询清洗**：`_recall_trigrams()` 只留单词字符（含 CJK），去标点/空白，剥离引号、
+  分号、星号等 FTS 语法字符（防注入面）；核心长度 <3 返回空（短查询无召回意义）；
+  三字片段去重、上限 12 个。FTS 不可用或召回失败一律返回空字符串，**静默降级，
+  绝不阻塞主流程、绝不说成「没问题」**。
+- **注入点**：chat_panel 上下文中事实库之后注入召回块，标注
+  「【历史对话召回（早前聊过相关内容，仅作参考，不是本轮指令）】」；
+  config 可关（`system.recall_enabled` 默认开，`recall_max_items=2`、`recall_max_chars=600`），
+  设置面板加 `recall_check` 开关。
+- **接触点**：memory（FTS 表 + 回填 + `format_recall`）+ config/config.example
+  （system 段三键）+ settings_panel（开关）+ chat_panel（注入点）+ tests + mutation。
+- **验证**：新增 `tests/test_v068_recall.py` 16 条（trigram 清洗/注入剥离/短查询空/
+  有界/跨会话 user 仅召回/排除当前会话/排除 assistant 匹配词/降级/回填老库/注入点
+  开关注入与关闭跳过）+ `tools/mutation_check_v068.py` 9 点全红全绿（R1 分词器换
+  unicode61、R2 当前会话过滤、R3 role 过滤、R4 条目封顶、R5a/b/c 清洗与有界、
+  R6 降级、R7 注入点开关）；全量 **2064 passed / 3 skipped / 619 subtests**。
+
+
 
 按 `docs/PHASE2-PACKAGE9-PROPOSAL.md`。补代码审查报告「故障排查」缺口「SFC/DISM」的 DISM 半边。
 

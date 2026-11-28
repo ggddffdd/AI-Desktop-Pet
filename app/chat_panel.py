@@ -1005,6 +1005,21 @@ class ChatPanel(QWidget):
         facts = self.memory.format_facts() if self.memory is not None else ""
         if facts:
             context_parts.append(facts)
+        # v0.68.0 历史对话召回：跨会话用户消息关键词召回，注入上下文作参考。
+        # 严格有界（config 可关）；FTS 不可用/失败一律空，绝不阻塞。
+        if self.memory is not None:
+            sys_cfg = self.config.get("system", {}) or {}
+            if sys_cfg.get("recall_enabled", True):
+                try:
+                    recall = self.memory.format_recall(
+                        text,
+                        max_items=int(sys_cfg.get("recall_max_items", 2) or 2),
+                        max_chars=int(sys_cfg.get("recall_max_chars", 600) or 600),
+                    )
+                except Exception:
+                    recall = ""
+                if recall:
+                    context_parts.append(recall)
         # 已知项目清单：让它知道自己在这台电脑的哪个项目里干活。
         projects = self.memory.format_projects() if self.memory is not None else ""
         if projects:

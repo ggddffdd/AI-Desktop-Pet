@@ -102,6 +102,13 @@ DEFAULTS = {
         # 0 = 关闭护栏；个别长动作可在 action_timeout_overrides 里单独放宽。
         "action_timeout_seconds": 120,
         "action_timeout_overrides": {},
+        # v0.68.0 历史对话召回（RAG 方案A）：跨会话召回用户消息注入上下文作参考。
+        # 默认开、严格有界（2 条/600 字符）；关了不影响其它功能。
+        # 注意：读取端（chat_panel/settings_panel）与 config.example.json 都在
+        # system 段，默认值必须放这里（曾误放 agent 段导致 test 假绿）。
+        "recall_enabled": True,
+        "recall_max_items": 2,
+        "recall_max_chars": 600,
     },
     "permissions": {
         "apps": ["notepad", "calculator", "explorer", "paint"],

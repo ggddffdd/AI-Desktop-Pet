@@ -690,6 +690,11 @@ class SettingsPanel(QDialog):
         self.env_check = QCheckBox("允许读取前台窗口标题等环境信息")
         form.addRow("", self.env_check)
 
+        self.recall_check = QCheckBox(
+            "历史对话召回（跨会话记住早前聊过的内容，自动注入上下文作参考；关掉即不注入）"
+        )
+        form.addRow("", self.recall_check)
+
         form.addRow(self._section("主动提醒（只提醒，不自动执行）"))
         self.reminders_check = QCheckBox("启用系统提醒")
         form.addRow("", self.reminders_check)
@@ -1231,6 +1236,7 @@ class SettingsPanel(QDialog):
         self.voiceprint_check.setChecked(bool(system.get("voiceprint_enabled", True)))
         self._refresh_voiceprint_status()
         self.env_check.setChecked(bool(system.get("enable_env_awareness", True)))
+        self.recall_check.setChecked(bool(system.get("recall_enabled", True)))
         reminders = self.config.get("reminders", {})
         if not isinstance(reminders, dict):
             reminders = {}
@@ -1620,6 +1626,7 @@ class SettingsPanel(QDialog):
                 "auto_hide_fullscreen": bool(self.auto_hide_fullscreen_check.isChecked()),
                 "explorer_context_menu": want_explorer,
                 "autostart": bool(self.autostart_check.isChecked()),
+                "recall_enabled": bool(self.recall_check.isChecked()),
             }
         )
         # 隐藏的已收回能力仍供内部引擎兼容；只更新页面上的可见权限。
