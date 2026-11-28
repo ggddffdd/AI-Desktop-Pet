@@ -131,7 +131,7 @@ def job_command(job, param=None):
     才发现参数非法」的路径。
     """
     if not isinstance(job, str):
-        raise ValueError("这个任务不在可提权执行的白名单里")
+        raise ValueError("任务名必须是字符串")
     if job in ELEVATED_JOBS:
         return tuple(tuple(step) for step in ELEVATED_JOBS[job])
     if job in PARAMETERIZED_JOBS:

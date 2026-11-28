@@ -32,9 +32,12 @@ MUTATIONS = [
     {
         "name": "A. 白名单外的任务名也放行",
         "file": "app/elevation.py",
-        "old": ('    if not isinstance(job, str) or job not in ELEVATED_JOBS:\n'
-                '        raise ValueError("这个任务不在可提权执行的白名单里")\n'),
-        "new": '    if False:  # MUTATION\n        raise ValueError("这个任务不在可提权执行的白名单里")\n',
+        # v0.59.0：job_command 从单一 if 判断改成「先查 ELEVATED_JOBS 再查
+        # PARAMETERIZED_JOBS，都不在才拒绝」的两段式；真正兜底拒绝白名单外
+        # 任务名的是函数末尾这一行 raise。变异点改成删掉它（函数隐式返回
+        # None，相当于「不拒绝也不报错地放行」），意图不变。
+        "old": '    raise ValueError("这个任务不在可提权执行的白名单里")\n',
+        "new": '    pass  # MUTATION: 删掉兜底拒绝\n',
         "tests": [f"{W}.test_unknown_or_malformed_job_is_rejected",
                   f"{R}.test_job_outside_the_whitelist_never_launches_anything"],
     },
@@ -162,9 +165,16 @@ MUTATIONS = [
     {
         "name": "P. 用户拒绝授权被并进一般错误",
         "file": "app/maintenance.py",
-        "old": ('    except elevation.ElevationCancelled:\n'
+        # v0.59.0：sfc_scan / firewall_rule_lookup 的 _execute_* 也各有一份
+        # 同样的 except elevation.ElevationCancelled: raise，字符串替换会
+        # 匹配到三处而不是一处。这个变异点原意只验证 network_repair 这条
+        # 路径，加一行它独有的上下文（run_elevated(value) 不带 timeout=，
+        # 另两处都带）把锚点锁定到 _execute_network_repair 这一处。
+        "old": ('        result = elevation.run_elevated(value)\n'
+                '    except elevation.ElevationCancelled:\n'
                 '        raise  # 用户拒绝授权：交给上层按「未完成」记账\n'),
-        "new": '    # MUTATION: 删掉单独放行\n',
+        "new": ('        result = elevation.run_elevated(value)\n'
+                '    # MUTATION: 删掉单独放行\n'),
         "tests": [f"{MI}.test_declined_authorization_reaches_the_caller_as_cancelled"],
     },
     {
