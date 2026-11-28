@@ -45,6 +45,7 @@ ALWAYS_ON = frozenset({
     "restart_service",  # v0.64.0：重启白名单服务（提权、高风险、逐项确认）
     "dism_scan",  # v0.66.0：DISM 组件存储只读扫描（提权、高风险、逐项确认）
     "edit_hosts",  # v0.67.0：编辑 hosts 文件（提权、高风险、可撤销）
+    "empty_recycle_bin",  # v0.69.0：清空回收站（提权、高风险、不可撤销）
     # v0.59.0：系统文件只读校验 + 防火墙规则按名查询（首个参数化提权任务）
     "read_ui_tree", "diagnose_uia", "ui_read_control",
     "find_text_on_screen",  # v0.50.0：画面文字定位（只读）
@@ -87,8 +88,9 @@ class BrainSubsetTests(unittest.TestCase):
         # v0.63.0 加入 set_power_plan（切换电源计划）：52 → 53；
         # v0.64.0 加入 restart_service（重启白名单服务）：53 → 54；
         # v0.66.0 加入 dism_scan（DISM 组件存储只读扫描）：54 → 55；
-        # v0.67.0 加入 edit_hosts（编辑 hosts 文件）：55 → 56
-        self.assertEqual(len(capabilities.brain_action_names()), 56)
+        # v0.67.0 加入 edit_hosts（编辑 hosts 文件）：55 → 56；
+        # v0.69.0 加入 empty_recycle_bin（清空回收站）：56 → 57
+        self.assertEqual(len(capabilities.brain_action_names()), 57)
 
     def test_brain_action_names_equals_registry_minus_empty(self):
         self.assertEqual(
@@ -105,9 +107,10 @@ class BrainSubsetTests(unittest.TestCase):
         # v0.63.0 常驻新增 set_power_plan（切换电源计划）= 53；
         # v0.64.0 常驻新增 restart_service（重启白名单服务）= 54；
         # v0.66.0 常驻新增 dism_scan（DISM 组件存储只读扫描）= 55；
-        # v0.67.0 常驻新增 edit_hosts（编辑 hosts 文件）= 56，
+        # v0.67.0 常驻新增 edit_hosts（编辑 hosts 文件）= 56；
+        # v0.69.0 常驻新增 empty_recycle_bin（清空回收站）= 57，
         # 无交集、无遗漏。
-        self.assertEqual(len(capabilities.action_names()), 56)
+        self.assertEqual(len(capabilities.action_names()), 57)
         self.assertFalse(UNLOCKED & ALWAYS_ON)
         self.assertEqual(UNLOCKED | ALWAYS_ON, capabilities.action_names())
 
@@ -163,10 +166,11 @@ class BrainToolSurfaceTests(unittest.TestCase):
         # v0.64.0 加入 restart_service 提权动作 + get_service_status 只读诊断工具，
         # v0.65.0 加入 analyze_blue_screen 只读诊断工具（纯只读，无新动作），
         # v0.66.0 加入 dism_scan 提权动作（无新只读工具），
-        # v0.67.0 加入 edit_hosts 提权动作 + view_hosts 只读诊断工具）。
+        # v0.67.0 加入 edit_hosts 提权动作 + view_hosts 只读诊断工具，
+        # v0.69.0 加入 empty_recycle_bin 提权动作（无新只读工具）。
         # 方法名保留旧名，避免变异脚本按名定位失效。
-        self.assertEqual(len(ai_client.TOOLS), 85)
-        self.assertEqual(len(_tool_names(ai_client.TOOLS)), 85)
+        self.assertEqual(len(ai_client.TOOLS), 86)
+        self.assertEqual(len(_tool_names(ai_client.TOOLS)), 86)
 
     def test_propose_plan_enum_is_full_actions(self):
         spec = next(

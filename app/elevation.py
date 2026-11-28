@@ -179,8 +179,14 @@ _PARAM_VALIDATORS["hosts_write"] = _valid_hosts_content
 # 哪些动作需要管理员权限。确认框会据此多提示一句「系统会弹授权窗口」。
 ELEVATED_ACTIONS = frozenset({
     "network_repair", "sfc_scan", "firewall_rule_lookup", "set_power_plan",
-    "restart_service", "dism_scan", "edit_hosts",
+    "restart_service", "dism_scan", "edit_hosts", "empty_recycle_bin",
 })
+
+# v0.69.0：原生 API 调用任务——不是外部命令行程序，是直接调 Windows Shell API。
+# 和 ELEVATED_JOBS（命令元组）/ FILE_WRITE_JOBS（写死目标路径）并列的第三种
+# 任务形态，统一在 run_job 里按任务名分流到各自的执行函数，不拼 argv、
+# 不接受调用方传任何参数。目前仅 empty_recycle_bin 一项。
+NATIVE_CALL_JOBS = frozenset({"empty_recycle_bin"})
 
 # 单条命令超时覆盖：sfc /verifyonly 要扫描全部受保护系统文件，常规几秒级的
 # DNS/IP 命令等不来这么久，但也不能把全局超时放宽影响它们。只读不修复，
@@ -249,6 +255,9 @@ def job_command(job, param=None):
         if validator is None or not validator(param):
             raise ValueError("这个任务的内容不符合要求，已拒绝")
         return ()
+    if job in NATIVE_CALL_JOBS:
+        # 原生 API 调用任务：零参数，不拼 argv，由 run_job 的专门分支处理。
+        return ()
     if job in PARAMETERIZED_JOBS:
         validator = _PARAM_VALIDATORS.get(job)
         if validator is None or not validator(param):
@@ -300,7 +309,8 @@ def validate_result_path(path, job, directory=None, now=None):
     ``_PARAM_VALIDATORS`` 校验，双重把关。
     """
     if not isinstance(job, str) or (
-        job not in ELEVATED_JOBS and job not in PARAMETERIZED_JOBS and job not in FILE_WRITE_JOBS
+        job not in ELEVATED_JOBS and job not in PARAMETERIZED_JOBS
+        and job not in FILE_WRITE_JOBS and job not in NATIVE_CALL_JOBS
     ):
         raise ValueError("任务不在白名单里")
     if not isinstance(path, str) or not path:
@@ -431,6 +441,80 @@ def _run_file_write(job, param):
         }
 
 
+def query_recycle_bin(root_path=None):
+    """查询回收站当前状态（项目数 + 字节数）。普通权限可调，不需要提权。
+
+    返回 ``{"ok": True, "items": int, "bytes": int}`` 或
+    ``{"ok": False, "reason": str}``——失败如实标记，不假装回收站是空的。
+    """
+    import ctypes
+
+    class _SHQUERYRBINFO(ctypes.Structure):
+        _fields_ = [
+            ("cbSize", wintypes.DWORD),
+            ("i64Size", ctypes.c_int64),
+            ("i64NumItems", ctypes.c_int64),
+        ]
+
+    info = _SHQUERYRBINFO()
+    info.cbSize = ctypes.sizeof(_SHQUERYRBINFO)
+    try:
+        hresult = ctypes.windll.shell32.SHQueryRecycleBinW(root_path, ctypes.byref(info))
+    except Exception as exc:
+        return {"ok": False, "reason": f"{type(exc).__name__}: {exc}"}
+    if hresult != 0:
+        return {"ok": False, "reason": f"SHQueryRecycleBin 返回 0x{hresult & 0xFFFFFFFF:08X}"}
+    return {"ok": True, "items": int(info.i64NumItems), "bytes": int(info.i64Size)}
+
+
+def _run_empty_recycle_bin(job, param):
+    """清空回收站（所有驱动器）：原生 Shell API 调用，不是外部命令。
+
+    执行前后各查一次回收站状态——执行前的数字用于留痕（即使这次没加确认框
+    文案里带上这个数字，日志里也有据可查）；执行后的数字是唯一可信的
+    「是否真的清空了」判据，绝不凭 API 调用没报错就断言成功。
+    """
+    # SHERB_NOCONFIRMATION(0x1) | SHERB_NOPROGRESSUI(0x2) | SHERB_NOSOUND(0x4)：
+    # 抑制系统自己的二次确认/进度条/提示音——小伴自己的确认框已经承担了
+    #「问清楚」这一步，这里不需要再弹一层系统对话框。
+    _SHERB_NOCONFIRMATION = 0x1
+    _SHERB_NOPROGRESSUI = 0x2
+    _SHERB_NOSOUND = 0x4
+
+    before = query_recycle_bin()
+    step = {"command": "SHEmptyRecycleBinW(NULL, NULL, flags)", "returncode": None, "output": ""}
+    try:
+        hresult = ctypes.windll.shell32.SHEmptyRecycleBinW(
+            None, None,
+            _SHERB_NOCONFIRMATION | _SHERB_NOPROGRESSUI | _SHERB_NOSOUND,
+        )
+        step["returncode"] = int(hresult)
+    except Exception as exc:
+        step["output"] = f"{type(exc).__name__}: {exc}"[:2000]
+        return {
+            "job": job, "ok": False, "steps": [step],
+            "elevated": is_elevated(), "before": before, "after": None,
+        }
+    after = query_recycle_bin()
+    # S_OK(0) 和 S_FALSE(1，回收站本来就是空的，Windows 当作成功) 都算调用层面没出错；
+    # 真正的「清空成功」判据是 after 读回的项目数为 0，两者都要满足才算 ok。
+    call_ok = step["returncode"] in (0, 1)
+    emptied = bool(after.get("ok")) and after.get("items") == 0
+    step["output"] = (
+        f"调用返回 0x{step['returncode'] & 0xFFFFFFFF:08X}；"
+        f"清空前 {before.get('items', '?')} 项/{before.get('bytes', '?')} 字节，"
+        f"清空后 {after.get('items', '?')} 项/{after.get('bytes', '?')} 字节"
+    )
+    return {
+        "job": job,
+        "ok": bool(call_ok and emptied),
+        "steps": [step],
+        "elevated": is_elevated(),
+        "before": before,
+        "after": after,
+    }
+
+
 def run_job(job, param=None):
     """按白名单执行任务，返回结构化结果。不抛命令失败，只如实记下每一步。
 
@@ -439,6 +523,11 @@ def run_job(job, param=None):
     # 文件写入任务：走专门的备份 + 原子写分支，不执行任何外部命令。
     if job in FILE_WRITE_JOBS:
         return _run_file_write(job, param)
+    # 原生 API 调用任务：直接调 Windows Shell API，不走 subprocess。
+    if job in NATIVE_CALL_JOBS:
+        if job == "empty_recycle_bin":
+            return _run_empty_recycle_bin(job, param)
+        raise ValueError("原生调用任务未实现对应的执行函数")
 
     steps = []
     command_timeout = _JOB_TIMEOUT_OVERRIDES.get(job, _COMMAND_TIMEOUT)

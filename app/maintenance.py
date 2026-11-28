@@ -445,8 +445,69 @@ def _validate_sfc_scan(arguments):
     return "系统文件检查（只读，不修改任何文件，可能需要几分钟）", "sfc_verify"
 
 
+def _validate_empty_recycle_bin(arguments):
+    """v0.69.0：清空回收站。先查一次当前状态，把具体数字放进确认框文案——
+
+    「确定要清空吗」这种空泛问法等于没问；用户看到的是「当前有 N 个项目、
+    约 M MB，清空后无法恢复」这样可核对的具体内容。查询失败不阻断确认
+    （老机器/权限受限环境可能查不到），但要如实说明查不到，不假装是 0。
+    """
+    if not isinstance(arguments, dict):
+        raise ValueError("清空回收站的参数格式无效")
+    info = elevation.query_recycle_bin()
+    if info.get("ok"):
+        items = info.get("items", 0)
+        size_mb = info.get("bytes", 0) / (1024 ** 2)
+        detail = f"当前回收站里有 {items} 个项目，约 {size_mb:.1f} MB"
+    else:
+        detail = f"没能查到回收站当前有多少内容（{info.get('reason', '原因不明')}）"
+    return (
+        f"清空回收站（{detail}）。清空后这些内容无法恢复——"
+        f"这跟平时删除文件不同：平时删除会先进回收站、还能找回，"
+        f"清空回收站这一步本身没有「回收站的回收站」。"
+        f"执行时 Windows 会弹管理员授权窗口。",
+        "empty_recycle_bin",
+    )
+
+
 def _revalidate_sfc_scan(value):
     return _validate_sfc_scan({})
+
+
+def _revalidate_empty_recycle_bin(value):
+    return _validate_empty_recycle_bin({})
+
+
+def _execute_empty_recycle_bin(value):
+    try:
+        result = elevation.run_elevated(value, timeout=60.0)
+    except elevation.ElevationCancelled:
+        raise  # 用户拒绝授权：交给上层按「未完成」记账
+    except (elevation.ElevationError, OSError) as exc:
+        raise RuntimeError(f"清空回收站没有执行：{exc}") from exc
+    steps = list(result.get("steps") or [])
+    if not steps:
+        raise RuntimeError("清空回收站没有带回执行记录。")
+    before = result.get("before") or {}
+    after = result.get("after") or {}
+    via = "管理员权限" if result.get("elevated") else "当前权限"
+    if not result.get("ok"):
+        detail = str(steps[0].get("output") or "")
+        raise RuntimeError(f"已用{via}尝试清空回收站，但没有确认清空成功：{detail}")
+    return (
+        f"已用{via}清空回收站。清空前 {before.get('items', '?')} 个项目/"
+        f"约 {before.get('bytes', 0) / (1024 ** 2):.1f} MB，"
+        f"清空后回收站确认为空（{after.get('items', '?')} 个项目）。"
+    )
+
+
+def _verify_empty_recycle_bin(value):
+    info = elevation.query_recycle_bin()
+    if not info.get("ok"):
+        return None, f"清空后没能再查一次回收站状态核对（{info.get('reason', '原因不明')}）"
+    if info.get("items") == 0:
+        return True, "复核：回收站当前确认是空的。"
+    return False, f"复核：回收站当前仍有 {info.get('items')} 个项目，清空可能没有完全生效。"
 
 
 def _execute_sfc_scan(value):
@@ -864,6 +925,7 @@ _VALIDATORS = {
     "restart_service": _validate_restart_service,
     "dism_scan": _validate_dism_scan,
     "edit_hosts": _validate_edit_hosts,
+    "empty_recycle_bin": _validate_empty_recycle_bin,
 }
 _REVALIDATORS = {
     "end_process": _revalidate_end_process,
@@ -876,6 +938,7 @@ _REVALIDATORS = {
     "restart_service": _revalidate_restart_service,
     "dism_scan": _revalidate_dism_scan,
     "edit_hosts": _revalidate_edit_hosts,
+    "empty_recycle_bin": _revalidate_empty_recycle_bin,
 }
 _EXECUTORS = {
     "end_process": _execute_end_process,
@@ -888,6 +951,7 @@ _EXECUTORS = {
     "restart_service": _execute_restart_service,
     "dism_scan": _execute_dism_scan,
     "edit_hosts": _execute_edit_hosts,
+    "empty_recycle_bin": _execute_empty_recycle_bin,
 }
 _VERIFIERS = {
     "end_process": _verify_end_process,
@@ -900,6 +964,7 @@ _VERIFIERS = {
     "restart_service": _verify_restart_service,
     "dism_scan": _verify_dism_scan,
     "edit_hosts": _verify_edit_hosts,
+    "empty_recycle_bin": _verify_empty_recycle_bin,
 }
 _UNDOS = {
     "toggle_startup": _undo_toggle_startup,

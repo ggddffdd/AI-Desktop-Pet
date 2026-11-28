@@ -19,6 +19,7 @@ MAINTENANCE_ACTIONS = frozenset({
     "restart_service",  # v0.64.0：重启白名单服务（提权、高风险）
     "dism_scan",  # v0.66.0：DISM 组件存储只读扫描（提权、高风险）
     "edit_hosts",  # v0.67.0：编辑 hosts 文件（提权、高风险、可撤销）
+    "empty_recycle_bin",  # v0.69.0：清空回收站（提权、高风险、不可撤销）
 })
 
 
@@ -413,6 +414,12 @@ def maintenance_acceptance_note(name: str, arguments: Any, status: str) -> str:
             "用 view_hosts 回读当前映射，确认新增/删除的条目符合用户要求、原有映射"
             "（尤其 Docker 的 host.docker.internal 等）没被误删；写入已自动备份，"
             "若 DNS 异常用「撤销上次用户操作」从备份恢复。"
+        )
+    elif name == "empty_recycle_bin":
+        detail = (
+            "执行结果里已经带回清空前后回收站的项目数/大小，以这个回读数字为准，"
+            "不要只凭调用没报错就说已清空；这一步不可撤销，不要在用户没有明确"
+            "要求清空回收站时主动建议或代为执行。"
         )
     else:  # open_settings
         detail = (

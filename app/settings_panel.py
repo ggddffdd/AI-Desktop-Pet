@@ -894,6 +894,11 @@ class SettingsPanel(QDialog):
             "允许编辑 hosts 文件（⚠ 系统文件、风险最高；写前先看后备份可撤销；仍需逐项确认，执行时弹管理员授权窗口）"
         )
         form.addRow("", self.allow_edit_hosts_check)
+        self.allow_empty_recycle_bin_check = QCheckBox(
+            "允许清空回收站（⚠ 不可撤销，没有「回收站的回收站」；确认框会带上当前"
+            "项目数和大小；仍需逐项确认，执行时弹管理员授权窗口）"
+        )
+        form.addRow("", self.allow_empty_recycle_bin_check)
         self.allow_rebuild_index_check = QCheckBox("允许重建文件搜索索引（只更新本机元数据）")
         form.addRow("", self.allow_rebuild_index_check)
         form.addRow(
@@ -1331,6 +1336,9 @@ class SettingsPanel(QDialog):
         self.allow_edit_hosts_check.setChecked(
             bool(permissions.get("allow_edit_hosts", False))
         )
+        self.allow_empty_recycle_bin_check.setChecked(
+            bool(permissions.get("allow_empty_recycle_bin", False))
+        )
         self.allow_rebuild_index_check.setChecked(
             bool(permissions.get("allow_rebuild_index", True))
         )
@@ -1662,6 +1670,7 @@ class SettingsPanel(QDialog):
             "allow_restart_service": bool(self.allow_restart_service_check.isChecked()),
             "allow_dism_scan": bool(self.allow_dism_scan_check.isChecked()),
             "allow_edit_hosts": bool(self.allow_edit_hosts_check.isChecked()),
+            "allow_empty_recycle_bin": bool(self.allow_empty_recycle_bin_check.isChecked()),
             "allow_rebuild_index": bool(self.allow_rebuild_index_check.isChecked()),
             "ui_mode": str(self.ui_mode_combo.currentData() or "confirmed"),
             "allow_read_ui_tree": bool(self.allow_read_ui_tree_check.isChecked()),

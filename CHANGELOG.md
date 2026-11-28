@@ -1,5 +1,31 @@
 # 更新日志
 
+## v0.69.0 — 2026-11-29 — 系统级助手 阶段 3：清空回收站（原生 Shell API 提权动作）
+
+之前「清空回收站」只能给手动步骤（右键回收站图标），这次做成真正可执行的
+高风险提权动作——响应真实用户反馈「清空回收站」。
+
+- **核心机制**：新增提权任务类别 `elevation.NATIVE_CALL_JOBS`（原生 Shell API 调用，
+  与既有 `ELEVATED_JOBS` 命令行任务、`FILE_WRITE_JOBS` 文件写入任务并列），用
+  `SHEmptyRecycleBin` 清空所有驱动器回收站。**执行前后各查一次 `SHQueryRecycleBin`**：
+  确认框文案带具体数字（「当前有 N 个项目，约 M MB」，不是空泛的「确定要清空吗」）；
+  执行后**以回读项目数是否为 0 作为唯一成功判据**，不是凭 API 调用没报错就断言成功。
+- **安全铁律**：高风险档、**不接入可撤销集合**——这是真实不可逆操作（没有「回收站的
+  回收站」），不该假装能撤销；默认关闭，需用户在设置面板显式开启「允许清空回收站」；
+  auto 档不豁免；确认框/管理员授权窗口（UAC）流程照旧。
+- **数字**：高风险 44→45、动作 56→57、工具（`ai_client.TOOLS` 模型可见完整工具面）
+  85→86（57 动作 + 29 只读）。
+- **接触点**：elevation（核心 API + 任务注册）、maintenance（四件套）、capabilities
+  （schema/风险等级/权限闸）、actions、permission_audit、settings_panel、
+  config/config.example、brain/prompts（标签 + 两处「观察循环铁律」举例列表）、
+  maintenance_health（验收指引）+ 测试。
+- **验证**：新增 `tests/test_v069_recycle_bin.py`（查询失败降级、执行后回读核对核心不变量、
+  四件套、权限闸、不可撤销校验）+ `tools/mutation_check_v069.py` **9 点全红全绿**（E1 执行后
+  回读核对、E3 确认框带数字、E4 未确认成功必须抛、E5 verify 独立回读、E6 权限闸默认关闭、
+  E7 高风险档、E8 不接入可撤销集合、E9 NATIVE_CALL_JOBS 注册、E11 查询失败如实降级）；
+  全量 **2089 passed / 3 skipped / 624 subtests**；**真机三项全过**（确认框「当前回收站里
+  有 641 个项目，约 3704.5 MB」、管理员权限执行、清空后回读「确认为空（0 个项目）」）。
+
 ## v0.68.0 — 2026-11-28 — 系统级助手 阶段 3 起点：历史对话召回（RAG 方案A，FTS5 索引）
 
 按 `docs/PHASE3-RECALL-PROPOSAL.md` 方案 A。补代码审查报告最后一环「跨会话记忆」：

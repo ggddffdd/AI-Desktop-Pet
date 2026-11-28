@@ -45,6 +45,7 @@ _HIGH_RISK_SNAPSHOT = frozenset({
     "restart_service",  # v0.64.0：重启白名单服务（真实系统副作用，需管理员授权，逐项确认）
     "dism_scan",  # v0.66.0：DISM 组件存储只读扫描（需管理员授权，逐项确认）
     "edit_hosts",  # v0.67.0：编辑 hosts 系统文件（需管理员授权，可撤销）
+    "empty_recycle_bin",  # v0.69.0：清空回收站（需管理员授权，不可撤销）
 })
 
 
@@ -545,7 +546,9 @@ class HighRiskSingleSourceTests(unittest.TestCase):
         # v0.53.0：open_website/open_app/open_settings 进清单，33→36；
         # v0.59.0：新增 sfc_scan + firewall_rule_lookup，36→38；
         # v0.61.0：新增 search_chat_conversation，38→39；
-        # v0.62.0：新增 click_text_in_window，39→40。
+        # v0.62.0：新增 click_text_in_window，39→40；
+        # v0.63.0~v0.67.0：新增 set_power_plan/restart_service/dism_scan/edit_hosts，40→44；
+        # v0.69.0：新增 empty_recycle_bin，44→45。
         # 方法名保留旧名，避免变异脚本按名定位失效。
         self.assertEqual(frozenset(capabilities.high_risk_names()), _HIGH_RISK_SNAPSHOT)
 

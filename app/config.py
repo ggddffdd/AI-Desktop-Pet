@@ -138,6 +138,8 @@ DEFAULTS = {
         "allow_dism_scan": False,
         # v0.67.0 编辑 hosts 系统文件：风险最高、提权，默认关。
         "allow_edit_hosts": False,
+        # v0.69.0 清空回收站：不可撤销、提权，默认关。
+        "allow_empty_recycle_bin": False,
         # 重建索引只更新本机元数据，无外部副作用，默认开。
         "allow_rebuild_index": True,
         # 软件操作（短板①）：读控件树只读默认开；写操作默认关，需显式开启。

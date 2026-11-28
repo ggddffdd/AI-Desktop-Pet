@@ -381,6 +381,18 @@ _ACTION_TOOL_SPECS = [
         ["content", "observed_fingerprint"],
     ),
     _tool(
+        "empty_recycle_bin",
+        "Empty the Windows Recycle Bin on all drives (native Shell API call, not a command "
+        "line program). This is IRREVERSIBLE and HIGH-RISK: unlike a normal delete (which goes "
+        "to the Recycle Bin and can be recovered), emptying the Recycle Bin removes that last "
+        "safety net — there is no 'Recycle Bin for the Recycle Bin'. Before confirming, the "
+        "assistant reports the current item count and approximate size so the user confirms a "
+        "concrete action, not a vague one. Requires one-time administrator authorization plus "
+        "confirmation; cannot be undone. Use only when the user explicitly asks to empty the "
+        "Recycle Bin — never as a side effect of any other cleanup request.",
+        {}, [],
+    ),
+    _tool(
         "send_hotkey",
         "Send ONE keyboard shortcut to an explicitly bound target window. First call "
         "read_ui_tree (or read the foreground window) to confirm the target title. "
@@ -805,6 +817,9 @@ _ACTION_META = {
     "dism_scan": ("high", "system", False),
     # v0.67.0 阶段2第十包：编辑 hosts 系统文件（提权、高风险、可撤销）。
     "edit_hosts": ("high", "system", True),
+    # v0.69.0：清空回收站（原生 API 调用、提权、高风险、不可撤销——没有
+    # 「回收站的回收站」）。
+    "empty_recycle_bin": ("high", "system", False),
     # 软件操作：读树只读且风险低；写操作与坐标点击为高风险。
     "send_hotkey": ("high", "input", False),
     "read_ui_tree": ("normal", "window", False),
@@ -867,6 +882,7 @@ _SYSTEM_ACTIONS = frozenset({
 _MAINTENANCE_ACTIONS = frozenset({
     "end_process", "toggle_startup", "rebuild_index", "network_repair", "sfc_scan",
     "firewall_rule_lookup", "set_power_plan", "restart_service", "dism_scan", "edit_hosts",
+    "empty_recycle_bin",
 })
 _UI_ACTIONS = frozenset({
     "send_hotkey", "read_ui_tree", "diagnose_uia", "find_text_on_screen", "ui_read_control",
@@ -977,6 +993,9 @@ class PermissionPolicy:
     # v0.67.0 edit_hosts 写系统文件（风险最高），要弹管理员授权窗口，高风险逐项
     # 确认、auto 档不豁免；默认关闭，需用户在设置里显式打开。
     allow_edit_hosts: bool = False
+    # v0.69.0 empty_recycle_bin 不可撤销（没有「回收站的回收站」），要弹管理员
+    # 授权窗口，高风险逐项确认、auto 档不豁免；默认关闭，需用户在设置里显式打开。
+    allow_empty_recycle_bin: bool = False
     # 软件操作：读控件树/诊断/读单个控件只读默认开；快捷键/选择/点击/填表/坐标默认关。
     # ui_mode: off=全关 / confirmed=逐项确认（默认）/ trial=低风险随计划批量。
     allow_send_hotkey: bool = False
@@ -1055,6 +1074,8 @@ class PermissionPolicy:
             raise PermissionDenied("当前权限不允许执行 DISM 组件存储扫描")
         if name == "edit_hosts" and not self.allow_edit_hosts:
             raise PermissionDenied("当前权限不允许编辑 hosts 文件")
+        if name == "empty_recycle_bin" and not self.allow_empty_recycle_bin:
+            raise PermissionDenied("当前权限不允许清空回收站")
         if name == "rebuild_index" and not self.allow_rebuild_index:
             raise PermissionDenied("当前权限不允许重建文件索引")
         if name in ("delegate_cli", "delegate_stop", "agent_register") and not self.allow_delegate_cli:
@@ -1183,6 +1204,7 @@ def policy_from_config(config):
         allow_restart_service=bool(permissions.get("allow_restart_service", False)),
         allow_dism_scan=bool(permissions.get("allow_dism_scan", False)),
         allow_edit_hosts=bool(permissions.get("allow_edit_hosts", False)),
+        allow_empty_recycle_bin=bool(permissions.get("allow_empty_recycle_bin", False)),
         allow_rebuild_index=bool(permissions.get("allow_rebuild_index", True)),
         allow_send_hotkey=bool(permissions.get("allow_send_hotkey", False)),
         allow_read_ui_tree=bool(permissions.get("allow_read_ui_tree", True)),
@@ -1354,6 +1376,8 @@ class CapabilityRegistry:
                 return "system:dism_scanhealth"
             if name == "edit_hosts":
                 return "system:hosts"
+            if name == "empty_recycle_bin":
+                return "system:recycle_bin"
             if name == "rebuild_index":
                 return "system:index"
             if name in _UI_ACTIONS:
