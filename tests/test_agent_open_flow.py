@@ -111,6 +111,96 @@ class AsrNameCorrectionTests(unittest.TestCase):
             bar.shutdown()
 
 
+class AsrPinyinFallbackTests(unittest.TestCase):
+    """v0.70.0 L2：L1 同音字表没命中时的拼音编辑距离兜底。
+
+    用 patch 固定拼音映射（不依赖真实 pypinyin 的具体读音表），只验证
+    「编辑距离判定 + 候选分级」这套逻辑本身；真实中文读音的正确性交给
+    pypinyin 这个库本身负责，不是这层要测的东西。
+    """
+
+    @staticmethod
+    def _pinyin_map(mapping):
+        def _fake_pinyin_of(text):
+            return mapping.get(text)
+        return patch("app.voice._pinyin_of", side_effect=_fake_pinyin_of)
+
+    def test_l2_fires_only_when_l1_finds_nothing(self):
+        # “维信”不在 L1 的文/玩同音字表里，L1 走不通，应该落到 L2。
+        with self._pinyin_map({"微信": "weixin", "维信": "weixin"}):
+            self.assertEqual(
+                voice.correct_asr_app_names("帮我打开维信", ["微信"]),
+                "帮我打开微信",
+            )
+
+    def test_l2_two_char_name_requires_exact_pinyin_match(self):
+        # 2 字候选名收紧到编辑距离 0（必须拼音完全相同），不放宽到 1。
+        with self._pinyin_map({"微信": "weixin", "灰信": "huixin"}):
+            self.assertEqual(
+                voice.correct_asr_app_names("帮我打开灰信", ["微信"]),
+                "帮我打开灰信",
+            )
+
+    def test_l2_three_char_name_allows_distance_one(self):
+        with self._pinyin_map({"小臭玩": "xiaochouwan", "小臭万": "xiaochouwan"}):
+            self.assertEqual(
+                voice.correct_asr_app_names("帮我打开小臭万", ["小臭玩"]),
+                "帮我打开小臭玩",
+            )
+
+    def test_l2_ambiguous_candidates_not_replaced(self):
+        # 同一位置两个不同候选名的拼音都在容忍范围内——不猜，保持原文。
+        with self._pinyin_map({"微信": "weixin", "惟心": "weixin", "为信": "weixin"}):
+            self.assertEqual(
+                voice.correct_asr_app_names("帮我打开为信", ["微信", "惟心"]),
+                "帮我打开为信",
+            )
+
+    def test_l2_respects_action_intent_boundary(self):
+        with self._pinyin_map({"微信": "weixin", "维信": "weixin"}):
+            self.assertEqual(
+                voice.correct_asr_app_names("维信是什么软件", ["微信"]),
+                "维信是什么软件",
+            )
+
+    def test_l2_respects_rename_context_boundary(self):
+        with self._pinyin_map({"微信": "weixin", "维信": "weixin"}):
+            self.assertEqual(
+                voice.correct_asr_app_names("把维信改成微信", ["微信"]),
+                "把维信改成微信",
+            )
+
+    def test_l2_respects_quoted_context_boundary(self):
+        with self._pinyin_map({"微信": "weixin", "维信": "weixin"}):
+            quoted = '他说“维信”，帮我打开维信'
+            self.assertEqual(
+                voice.correct_asr_app_names(quoted, ["微信"]),
+                '他说“维信”，帮我打开微信',
+            )
+
+    def test_l1_still_takes_priority_over_l2(self):
+        # L1（文/玩同音字）命中时，根本不应该触发 L2 的拼音计算路径。
+        with patch("app.voice._pinyin_of") as mock_pinyin:
+            self.assertEqual(
+                voice.correct_asr_app_names("帮我打开小臭文AI", ["小臭玩AI"]),
+                "帮我打开小臭玩AI",
+            )
+            mock_pinyin.assert_not_called()
+
+    def test_l2_no_match_returns_original(self):
+        with self._pinyin_map({"微信": "weixin", "抖音": "douyin"}):
+            self.assertEqual(
+                voice.correct_asr_app_names("帮我打开抖音", ["微信"]),
+                "帮我打开抖音",
+            )
+
+    def test_edit_distance_helper(self):
+        self.assertTrue(voice._edit_distance_le("weixin", "weixin", 1))
+        self.assertTrue(voice._edit_distance_le("weixin", "weisin", 1))
+        self.assertFalse(voice._edit_distance_le("weixin", "qq", 1))
+        self.assertFalse(voice._edit_distance_le("weixin", "wexisn", 1))
+
+
 class NamedAgentRecoveryPromptTests(unittest.TestCase):
     def test_missing_named_agent_triggers_scan_not_path_question(self):
         from app import ai_client

@@ -13,3 +13,4 @@ rapidocr-onnxruntime>=1.4; sys_platform == "win32"
 websocket-client>=1.6
 edge-tts>=7.0
 send2trash>=1.8
+pypinyin>=0.49

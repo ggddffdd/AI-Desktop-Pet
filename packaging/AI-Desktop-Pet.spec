@@ -90,6 +90,9 @@ hiddenimports = [
     "app.brain.route_fallback",  # v0.57.0 失败换路线提示
     "app.undo_prompt",
     "app.app_profiles",  # v0.58.0 软件档案（run_readonly_tool 内延迟导入）
+    # v0.71.0 voice._pinyin_of 内延迟导入（from pypinyin import lazy_pinyin），
+    # 静态扫描扫不到，显式收录确保进包；否则打包后 L2 拼音兜底静默失效。
+    "pypinyin",
     "openpyxl",
     "openpyxl.utils.cell",
     "docx",

@@ -98,17 +98,149 @@ def _asr_name_variants(name):
     return tuple(variants)
 
 
-def correct_asr_app_names(text, candidates=None):
-    """按本机 GUI 应用名做保守 ASR 纠错，返回原文或精确替换后的文本。
+def _edit_distance_le(a, b, limit=1):
+    """标准动态规划编辑距离，判断是否 ≤ limit；超过立刻判负不继续算，省时间。"""
+    if abs(len(a) - len(b)) > limit:
+        return False
+    if a == b:
+        return True
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        curr = [i] + [0] * len(b)
+        for j, cb in enumerate(b, 1):
+            if ca == cb:
+                curr[j] = prev[j - 1]
+            else:
+                curr[j] = 1 + min(prev[j - 1], prev[j], curr[j - 1])
+        prev = curr
+        if min(prev) > limit:
+            return False
+    return prev[-1] <= limit
 
-    只接受长度不少于 4、含字母/数字、且与真实候选仅差一个「文/玩」的名字；
-    仅在有打开/启动/派单等明确意图时纠错，不猜测路径、不访问目标 Agent 配置、
-    不修改其它同音字。候选默认来自只读的开始菜单/桌面快捷方式扫描，并缓存
-    60 秒避免每句语音都全盘枚举。
+
+def _pinyin_of(text):
+    """中文转无声调拼音拼接串（纯离线，不依赖网络/模型）；非中文原样返回小写。
+
+    失败（缺库或非字符串）时返回 None，调用方据此跳过拼音层、不中断主流程——
+    拼音匹配是锦上添花的兜底，不是必须依赖项。
     """
     if not isinstance(text, str) or not text:
+        return None
+    try:
+        from pypinyin import lazy_pinyin
+        return "".join(lazy_pinyin(text)).lower()
+    except Exception:
+        return None
+
+
+def _pinyin_fuzzy_spans(text, names, exclude_spans=None, min_len=2):
+    """L2：在整句里找拼音编辑距离 ≤1 的候选片段（本机真实名册内）。
+
+    和 L1（文/玩同音字精确替换）找变体子串的思路对称，但反过来——L1 是从
+    候选名生成变体再去原文找；L2 不知道「哪个词被错听」，所以按每个候选名
+    的真实字数，在原文上开同长度的滑动窗口，逐窗口算拼音编辑距离。
+
+    长度分级收紧误配风险（短词拼音信息量低，模糊匹配更容易认错）：
+    - <min_len（2）个字不猜，信息量太小。
+    - 恰好 2 个字（如「微信」）：只接受拼音完全相同（距离 0），不接受近似——
+      常见中文软件名很多是 2 字，必须能命中「维信→微信」这类同音不同字，
+      但 2 字词拼音近似（距离 1）误配概率明显更高，不放宽。
+    - 3 个字及以上：按方案接受拼音编辑距离 ≤1。
+
+    exclude_spans（通常是引号内文字 + 已被 L1 精确命中的区域）一律跳过，
+    不重复判定。
+
+    返回 {(start, end): [(候选名, 原文片段), ...]}；同一个位置可能对应
+    多个候选名（都在容忍范围内），交给上层判「有歧义」。
+    """
+    exclude_spans = exclude_spans or []
+    seen_names = set()
+    unique_names = []
+    for raw_name in names or []:
+        name = "".join(str(raw_name or "").split())
+        if not name or name.lower() in seen_names or len(name) < min_len:
+            continue
+        seen_names.add(name.lower())
+        unique_names.append(name)
+
+    spans = {}
+    for name in unique_names:
+        name_py = _pinyin_of(name)
+        if not name_py:
+            continue
+        limit = 0 if len(name) == 2 else 1
+        window = len(name)
+        for start in range(0, len(text) - window + 1):
+            end = start + window
+            if any(start < right and end > left for left, right in exclude_spans):
+                continue
+            segment = text[start:end]
+            # 片段跨越非中文/标点边界时跳过——避免把半个英文单词卷进窗口。
+            if not all("\u4e00" <= ch <= "\u9fff" for ch in segment):
+                continue
+            if segment == name:
+                continue  # 原文就是这个名字，不算「纠错候选」
+            segment_py = _pinyin_of(segment)
+            if not segment_py:
+                continue
+            if _edit_distance_le(segment_py, name_py, limit=limit):
+                spans.setdefault((start, end), []).append((name, segment))
+    return spans
+
+
+def _apply_pinyin_fallback(text, names, quoted_spans):
+    """L2 拼音兜底：L1 精确替换没找到任何目标时才跑。
+
+    每个命中位置：候选数恰好 1 个才替换；≥2 个判「有歧义」，保持原文——
+    不比大小、不选第一个，宁可什么都不做也不猜错。多个不重叠的位置各自
+    独立判定，互不影响。
+    """
+    spans = _pinyin_fuzzy_spans(text, names, exclude_spans=quoted_spans)
+    if not spans:
         return text
-    if not any(char in text for char in _ASR_HOMOPHONE_REPLACEMENTS):
+    chosen = []
+    for (start, end), candidates_at_pos in spans.items():
+        unique_names_here = {name for name, _segment in candidates_at_pos}
+        if len(unique_names_here) != 1:
+            continue  # 同一位置多个不同候选名——有歧义，不猜，跳过这个位置
+        chosen.append((start, end, next(iter(unique_names_here))))
+    if not chosen:
+        return text
+    # 多个不重叠位置各自替换；重叠按起点+长度排序取舍，和 L1 同样的规则。
+    chosen.sort(key=lambda item: (item[0], -(item[1] - item[0])))
+    final = []
+    occupied = []
+    for start, end, name in chosen:
+        if any(start < right and end > left for left, right in occupied):
+            continue
+        final.append((start, end, name))
+        occupied.append((start, end))
+    if not final:
+        return text
+    out = []
+    cursor = 0
+    for start, end, name in sorted(final):
+        out.extend((text[cursor:start], name))
+        cursor = end
+    out.append(text[cursor:])
+    return "".join(out)
+
+
+def correct_asr_app_names(text, candidates=None):
+    """按本机 GUI 应用名做保守 ASR 纠错，返回原文或替换后的文本。
+
+    两层递进，边界原样保留——只在有打开/启动/派单等明确意图时纠错、不猜测
+    路径、不访问目标 Agent 配置、本机确有此名才会被考虑：
+    L1 同音字精确替换：长度不少于 4、含字母/数字、与真实候选仅差一个
+       「文/玩」的名字，直接替换（过去唯一的机制，继续优先生效）。
+    L2 拼音编辑距离兜底（v0.70.0）：L1 没找到任何替换时才跑，覆盖 L1 硬编码
+       表以外的同音/近音误听（如「维信」→「微信」）。唯一候选才替换；
+       同一位置有多个候选名都在容忍范围内时判「有歧义」，保持原文不猜，
+       不自动挑一个——这类情况留给模型在对话里反问用户确认。
+    候选默认来自只读的开始菜单/桌面快捷方式扫描，并缓存 60 秒避免每句语音
+    都全盘枚举。
+    """
+    if not isinstance(text, str) or not text:
         return text
     # 重命名/引用是在讨论名称本身，不是让助手打开它；纠错会破坏用户原意。
     if re.search(r"改成|改为|改名为|替换成|重命名为|重命名成|更名为", text):
@@ -124,6 +256,8 @@ def correct_asr_app_names(text, candidates=None):
         )
     ]
     names = _local_gui_app_names() if candidates is None else candidates
+    if not any(char in text for char in _ASR_HOMOPHONE_REPLACEMENTS):
+        return _apply_pinyin_fallback(text, names, quoted_spans)
     replacements = []
     exact_spans = []
     seen = set()
@@ -155,7 +289,7 @@ def correct_asr_app_names(text, candidates=None):
                     continue
                 replacements.append((start, end, name))
     if not replacements:
-        return text
+        return _apply_pinyin_fallback(text, names, quoted_spans)
     # 长候选优先；同一起点只取最长，重叠区域保持原样，避免两次替换互相踩踏。
     replacements.sort(key=lambda item: (item[0], -(item[1] - item[0])))
     chosen = []
@@ -166,7 +300,7 @@ def correct_asr_app_names(text, candidates=None):
         chosen.append((start, end, name))
         occupied.append((start, end))
     if not chosen:
-        return text
+        return _apply_pinyin_fallback(text, names, quoted_spans)
     out = []
     cursor = 0
     for start, end, name in sorted(chosen):
