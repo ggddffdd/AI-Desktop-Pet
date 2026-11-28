@@ -637,6 +637,33 @@ def _validate_open_chat_conversation(arguments):
     )
 
 
+def _validate_search_chat_conversation(arguments):
+    """v0.61.0：搜索并打开不在当前可见会话列表里的会话。
+
+    与 open_chat_conversation 的区别：那个只在当前会话列（含自动滚动）里找；
+    这个先点搜索框、粘贴关键词、再从搜索结果里找唯一命中——覆盖"没聊过几次、
+    不在列表前列"的联系人/群/公众号。
+
+    关键词通过剪贴板写入 + Ctrl+V 粘贴（复用发文字 recipe 的既有模式），不逐字
+    模拟键盘输入；搜索框坐标在 execute 阶段现场定位（找"搜索"占位文字），
+    这里只绑窗口与关键词。只搜索并打开唯一结果，不输入、不发送任何消息。
+    """
+    args = arguments if isinstance(arguments, dict) else {}
+    title = str(args.get("title") or "").strip()
+    if not title:
+        raise ValueError("必须指定目标窗口标题（先用 read_ui_tree 或读前台窗口确认）")
+    hwnd = _find_window_by_title(title)
+    if not hwnd:
+        raise ValueError("找不到标题匹配的窗口，请先确认目标应用已打开")
+    fp = _window_fingerprint(hwnd)
+    name = screen_text.validate_target_name(args.get("name"))
+    return (
+        f"在窗口【{fp['title']}]({fp['process']}) 里点搜索框、输入「{name}」并在搜索结果中"
+        f"唯一命中才打开（只搜索并打开会话，不输入、不发送任何消息）",
+        {**fp, "name": name},
+    )
+
+
 def _validate_ui_read_control(arguments):
     args = arguments or {}
     locator = args.get("locator")
@@ -773,6 +800,7 @@ _VALIDATORS = {
     "diagnose_uia": _validate_diagnose_uia,
     "find_text_on_screen": _validate_find_text,
     "open_chat_conversation": _validate_open_chat_conversation,
+    "search_chat_conversation": _validate_search_chat_conversation,
     "ui_read_control": _validate_ui_read_control,
     "ui_click": _validate_ui_click,
     "ui_select": _validate_ui_select,
@@ -853,6 +881,7 @@ _REVALIDATORS = {
     "diagnose_uia": _revalidate_window,
     "find_text_on_screen": _revalidate_window,
     "open_chat_conversation": _revalidate_window,
+    "search_chat_conversation": _revalidate_window,
     "ui_read_control": _revalidate_ui_read_control,
     "ui_click": _revalidate_ui_click,
     "ui_select": _revalidate_ui_select,
@@ -1338,12 +1367,123 @@ def _execute_open_chat_conversation(value):
     }
 
 
+
+def _execute_search_chat_conversation(value):
+    """v0.61.0：点搜索框 → 粘贴关键词 → 搜索结果区唯一命中才点开。
+
+    与 _execute_open_chat_conversation 的分工：那个只扫当前会话列（含自动滚动）；
+    这个用于目标不在当前列表里、必须先搜索的场景。搜索框坐标和结果坐标都来自
+    现场扫描（不经过模型），关键词走剪贴板写入 + Ctrl+V（与发文字 recipe 同一
+    模式），不逐字模拟键盘，避免中文输入法相关的不确定性。
+    """
+    fp = _check_fingerprint(value)
+    if _WIN and win32gui.GetForegroundWindow() != fp["hwnd"]:
+        _ensure_foreground(fp["hwnd"])
+
+    # 第一步：在搜索框角落区域找「搜索」占位文字，唯一命中才点开搜索态。
+    initial = _scan_window(fp["hwnd"])
+    search_box_region = screen_text.relative_region(initial["bounds"], "left-top")
+    box_found = screen_text.locate(initial, "搜索", region=search_box_region)
+    if box_found["ambiguous"]:
+        raise ValueError("搜索框角落区域里有不止一处像「搜索」的文字，分不清，没有点击任何东西")
+    if not box_found["found"]:
+        raise ValueError(
+            "左上角区域没找到「搜索」占位文字，可能窗口当前不是预期布局；没有点击任何东西"
+        )
+    box_best = box_found["best"]
+    bx, by = int(box_best["cx"]), int(box_best["cy"])
+    geometry = _collect_geometry(fp["hwnd"])
+    if geometry is None:
+        raise ValueError("无法采集屏幕几何，拒绝坐标点击（不猜坐标）")
+    reason = coord_guard.guard_point(bx, by, geometry)
+    if reason:
+        raise ValueError(f"搜索框位置被几何护栏拒绝：{reason}；没有点击任何东西")
+
+    from pywinauto.mouse import click
+    from pywinauto.keyboard import send_keys
+    from . import system_actions
+
+    click(coords=(bx, by))
+    time.sleep(0.3)
+
+    # 第二步：关键词走剪贴板 + Ctrl+V，不逐字敲键盘（复用发文字 recipe 的既有模式）。
+    try:
+        system_actions.write_clipboard(value["name"])
+    except Exception as exc:
+        raise ValueError(f"写入剪贴板失败，没有粘贴、没有点击任何会话：{exc}") from exc
+    _ensure_foreground(fp["hwnd"])
+    send_keys("^v")
+    time.sleep(0.6)
+
+    # 第三步：搜索结果区域找目标名称，唯一命中才点。
+    scan = _scan_window(fp["hwnd"])
+    result_region = screen_text.relative_region(scan["bounds"], "search-result")
+    found = screen_text.locate(scan, value["name"], region=result_region)
+    if found["ambiguous"]:
+        raise ValueError(
+            f"搜索结果里有不止一处像「{value['name']}」的名字，分不清要打开哪个；"
+            f"已粘贴关键词但没有点击任何结果"
+        )
+    if not found["found"]:
+        seen = "、".join(c["text"] for c in found.get("candidates", [])[:5] if c.get("text"))
+        detail = f"搜索结果里认到的相近名字是：{seen}。" if seen else "搜索结果区域没读到相近文字。"
+        raise ValueError(
+            f"已粘贴「{value['name']}」搜索，但结果区域没找到唯一匹配。{detail}"
+            f"没有点击任何结果"
+        )
+    best = found["best"]
+    x, y = int(best["cx"]), int(best["cy"])
+    geometry2 = _collect_geometry(fp["hwnd"])
+    if geometry2 is None:
+        raise ValueError("无法采集屏幕几何，拒绝坐标点击（不猜坐标）；已粘贴关键词但没有点击任何结果")
+    reason2 = coord_guard.guard_point(x, y, geometry2)
+    if reason2:
+        raise ValueError(f"搜索结果位置被几何护栏拒绝：{reason2}；没有点击任何结果")
+
+    click(coords=(x, y))
+
+    # 点开后同样复扫顶部标题带确认（与 open_chat_conversation 一致的二次验证）。
+    opened, title_note = False, ""
+    try:
+        time.sleep(0.8)
+        for attempt in range(3):
+            after = _scan_window(fp["hwnd"])
+            top_region = screen_text.relative_region(after["bounds"], "top")
+            title_hit = screen_text.locate(after, value["name"], region=top_region)
+            if title_hit["found"]:
+                opened = True
+                break
+            if attempt < 2:
+                time.sleep(0.5)
+        title_note = (
+            f"标题栏已出现「{value['name']}」，会话确认打开" if opened
+            else "已点击搜索结果，但标题带 3 次都没认出该名字，请核对画面"
+        )
+    except Exception as exc:
+        title_note = f"已点击搜索结果，但标题栏复核失败：{exc}"
+
+    summary = (f"已在【{fp['title']}】搜索并打开「{value['name']}」"
+               f"（识别读作「{best['text']}」，坐标 ({x}, {y})，{found['votes']} 个倍数一致）。"
+               f"{title_note}")
+    return {
+        "summary": summary,
+        "opened": bool(opened),
+        "name": value["name"],
+        "seen_text": best["text"],
+        "center": {"x": x, "y": y},
+        "window": fp,
+        "evidence": _capture_evidence(fp["hwnd"]),
+        "title_note": title_note,
+    }
+
+
 _EXECUTORS = {
     "send_hotkey": _execute_send_hotkey,
     "read_ui_tree": _execute_read_ui_tree,
     "diagnose_uia": _execute_diagnose_uia,
     "find_text_on_screen": _execute_find_text,
     "open_chat_conversation": _execute_open_chat_conversation,
+    "search_chat_conversation": _execute_search_chat_conversation,
     "ui_read_control": _execute_ui_read_control,
     "ui_click": _execute_ui_click,
     "ui_select": _execute_ui_select,
@@ -1406,6 +1546,7 @@ _VERIFIERS = {
     "diagnose_uia": _verify_window_still_there,
     "find_text_on_screen": _verify_window_still_there,
     "open_chat_conversation": _verify_open_chat_conversation,
+    "search_chat_conversation": _verify_open_chat_conversation,
     "ui_read_control": _verify_window_still_there,
     "ui_click": _verify_window_still_there,
     "ui_select": _verify_window_still_there,

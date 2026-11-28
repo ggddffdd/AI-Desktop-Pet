@@ -16,6 +16,8 @@ PROFILES = {
             "打开会话": [
                 ("window_control", "微信已开就按标题激活；没开用 open_app 打开"),
                 ("open_chat_conversation", "传窗口标题和会话名；只在左侧会话列找，会自动滚动"),
+                ("search_chat_conversation", "open_chat_conversation 滚完列表仍找不到时改用这个；"
+                 "它会点搜索框、粘贴会话名、在搜索结果里唯一命中才点开；用完记得发 Esc 退出搜索态"),
             ],
             "发文件或图片": [
                 ("open_chat_conversation", "先打开目标会话"),

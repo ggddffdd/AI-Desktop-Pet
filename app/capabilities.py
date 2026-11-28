@@ -381,6 +381,23 @@ _ACTION_TOOL_SPECS = [
         ["title", "name"],
     ),
     _tool(
+        "search_chat_conversation",
+        "Search for and open a conversation that is NOT visible in the current conversation "
+        "list (WeChat and other Qt/custom-drawn IMs) — use this instead of open_chat_conversation "
+        "when the target has not been found after scrolling, e.g. a rarely-contacted person, "
+        "group, or official account. Clicks the search box corner, pastes the keyword via the "
+        "clipboard (never types it character by character), then scans the search-result column "
+        "and clicks only a unique match. Checks the title strip afterwards. Opens the conversation "
+        "only — it never types or sends any message. After searching, send Esc (via send_hotkey) "
+        "to leave search mode and restore the normal conversation list before further list scans. "
+        "Requires the coordinate-click permission and a separate confirmation.",
+        {
+            "title": {"type": "string", "minLength": 1, "maxLength": 300},
+            "name": {"type": "string", "minLength": 1, "maxLength": 80},
+        },
+        ["title", "name"],
+    ),
+    _tool(
         "diagnose_uia",
         "Read-only: diagnose whether Windows UI Automation can see inside a target app. "
         "Returns control count, control-type breakdown and, when the tree is incomplete "
@@ -714,6 +731,8 @@ _ACTION_META = {
     "find_text_on_screen": ("normal", "window", False),
     # v0.51.0 打开会话：会话列唯一命中才点开，复用坐标点击档开关；高风险逐项确认、不撤销。
     "open_chat_conversation": ("high", "input", False),
+    # v0.61.0 搜索打开会话：目标不在当前列表时先搜索；同样复用坐标点击档开关。
+    "search_chat_conversation": ("high", "input", False),
     "ui_read_control": ("normal", "window", False),
     "ui_click": ("high", "input", False),
     "ui_select": ("high", "input", False),
@@ -767,6 +786,7 @@ _MAINTENANCE_ACTIONS = frozenset({
 _UI_ACTIONS = frozenset({
     "send_hotkey", "read_ui_tree", "diagnose_uia", "find_text_on_screen", "ui_read_control",
     "ui_click", "ui_select", "ui_fill", "mouse_click", "open_chat_conversation",
+    "search_chat_conversation",
 })
 # v0.9.0 文件操作 + 办公文档引擎（app/file_ops.py + app/office_ops.py）。
 _FILE_OPS_ACTIONS = frozenset({
@@ -955,6 +975,7 @@ class PermissionPolicy:
             "diagnose_uia": self.allow_diagnose_uia,
             "find_text_on_screen": self.allow_read_ui_tree,
             "open_chat_conversation": self.allow_mouse_click,
+            "search_chat_conversation": self.allow_mouse_click,
             "ui_read_control": self.allow_ui_read_control,
             "ui_click": self.allow_ui_click,
             "ui_select": self.allow_ui_select,

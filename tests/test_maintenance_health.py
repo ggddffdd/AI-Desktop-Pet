@@ -349,10 +349,11 @@ class MaintenanceToolSurfaceTests(unittest.TestCase):
         # + 22 只读（含 site_lookup、network_diagnose）= 70；v0.58.0 加 app_profile → 23 只读 = 71；
         # v0.59.0 加 sfc_scan + firewall_rule_lookup 两个动作 → 50 动作 + 23 只读 = 73；
         # 同版本再加 get_boot_time_report、get_device_driver_status 两个只读诊断工具
-        # → 50 动作 + 25 只读 = 75。
+        # → 50 动作 + 25 只读 = 75；v0.61.0 加 search_chat_conversation 动作
+        # → 51 动作 + 25 只读 = 76。
         names = {spec["function"]["name"] for spec in ai_client.TOOLS}
-        self.assertEqual(len(ai_client.TOOLS), 75)
-        self.assertEqual(len(names), 75)
+        self.assertEqual(len(ai_client.TOOLS), 76)
+        self.assertEqual(len(names), 76)
         self.assertIn("maintenance_checkup", names)
         self.assertIn("network_diagnose", names)
 

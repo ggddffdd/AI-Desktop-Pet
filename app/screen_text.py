@@ -284,19 +284,23 @@ def locate(scan_result, target, region=None, exclude=None, min_score=MIN_SCORE):
 def relative_region(bounds, part):
     """按截图区相对位置取子区域（屏幕坐标）。
 
-    top       上部 18%（会话标题所在带）
-    left-top  左上 45% 宽 × 30% 高（搜索框所在区域）
-    chat-list 左侧会话列表列：左边 38% 宽、搜索框以下（y 从 12% 起）到底部。
-              微信这类自绘 IM 的会话名只在左列出现；聊天正文里也会反复出现同一名字，
-              把查找范围锁在这一列，才能避免「整窗同名判歧义」。
-    full      整个截图区
+    top           上部 18%（会话标题所在带）
+    left-top      左上 45% 宽 × 30% 高（搜索框所在区域）
+    chat-list     左侧会话列表列：左边 38% 宽、搜索框以下（y 从 12% 起）到底部。
+                  微信这类自绘 IM 的会话名只在左列出现；聊天正文里也会反复出现同一名字，
+                  把查找范围锁在这一列，才能避免「整窗同名判歧义」。
+    search-result 搜索态下的结果列：与 chat-list 同一矩形（微信搜索通常是把左侧
+                  会话列表原地替换成搜索结果，不是另开一层）。两者坐标目前相同，
+                  分开命名是为了日后两者渲染位置被证实不同时能独立调整，不用
+                  回头改调用方传的区域名。
+    full          整个截图区
     """
     x, y, w, h = bounds
     if part == "top":
         return (x, y, w, max(1, int(h * 0.18)))
     if part == "left-top":
         return (x, y, max(1, int(w * 0.45)), max(1, int(h * 0.30)))
-    if part == "chat-list":
+    if part in ("chat-list", "search-result"):
         top = y + max(1, int(h * 0.12))
         return (x, top, max(1, int(w * 0.38)), max(1, h - (top - y)))
     if part in (None, "", "full"):

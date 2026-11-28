@@ -46,8 +46,8 @@ MUTATIONS = [
      "tests.test_v051_open_chat", "B3 权限闸失明"),
     # B4: 工具规格改成不写「不发送」承诺 → 规格判据红
     ("app/capabilities.py", ".bak-v051b4",
-     'never types or sends',
-     'can also send a short message',
+     'never come from the model. Opens the conversation only — it never types or sends',
+     'never come from the model. Opens the conversation only — it can also send',
      "tests.test_v051_open_chat", "B4 规格删掉「不发送」承诺"),
     # C1: 确认框文案删掉「不发送」→ 文案判据红
     ("app/ui_actions.py", ".bak-v051c1",
@@ -85,13 +85,13 @@ MUTATIONS = [
      "tests.test_v051_open_chat", "C4 查找范围放到整窗"),
     # C5: 标题栏验收改成「默认就算成功」→ 未确认测试红（3 次都没认出也不报失败）
     ("app/ui_actions.py", ".bak-v051c5",
-     '    opened, title_note = False, ""',
-     '    opened, title_note = True, ""',
+     '单次读不出，最多复扫 3 次（间隔 0.5s）再判未确认——不无限重试、不谎报成功。\n    opened, title_note = False, ""',
+     '单次读不出，最多复扫 3 次（间隔 0.5s）再判未确认——不无限重试、不谎报成功。\n    opened, title_note = True, ""',
      "tests.test_v051_open_chat", "C5 标题栏验收默认报成功"),
     # C6: 标题栏验收从「重试 3 次」改成只扫 1 次 → 单次漏读恢复测试红
     ("app/ui_actions.py", ".bak-v051c6",
-     '        for attempt in range(3):',
-     '        for attempt in range(1):',
+     '单次读不出，最多复扫 3 次（间隔 0.5s）再判未确认——不无限重试、不谎报成功。\n    opened, title_note = False, ""\n    try:\n        time.sleep(0.8)\n        for attempt in range(3):',
+     '单次读不出，最多复扫 3 次（间隔 0.5s）再判未确认——不无限重试、不谎报成功。\n    opened, title_note = False, ""\n    try:\n        time.sleep(0.8)\n        for attempt in range(1):',
      "tests.test_v051_open_chat", "C6 标题栏验收不重试"),
     # D1: 判据文件把动作从只读分区反向塞回（模拟少接线）→ brain_only 计数红
     ("tests/test_brain_only_cut.py", ".bak-v051d1",
