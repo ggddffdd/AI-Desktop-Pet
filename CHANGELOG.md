@@ -1,5 +1,31 @@
 # 更新日志
 
+## v0.63.0 — 2026-11-28 — 系统级助手 阶段 2 第六包：电源计划管理（只读诊断 + 提权切换）
+
+按 `docs/PHASE2-PACKAGE6-PROPOSAL.md`。补代码审查报告第五节「系统优化」缺口第一项。
+
+- **新增只读工具 `get_power_plan_report`（查看当前电源计划）**：普通权限、无提权、无确认，
+  读当前激活计划 + 全部可用计划 + 睡眠超时（AC/DC 分钟）。三项独立降级，查不到只标
+  `unavailable`，绝不说成「没有计划 / 设置正常」。中英文输出都兼容——**真机核过中文
+  Windows 的 `powercfg /list` 是「GUID 在前、名字在括号里、活动标记在行尾」格式**，
+  按假数据的「名字 (GUID)」解析会整表漏掉，已按真机输出修正。
+- **新增提权动作 `set_power_plan`（切换电源计划）**：只收三个语义关键词
+  `balanced`/`high`/`power_saver`（+ 中文别名），本层映射成 Windows 内置三计划固定
+  GUID；`elevation.PARAMETERIZED_JOBS` 走 `powercfg /setactive <GUID>`，validator 按
+  GUID 精确白名单二次校验。**模型/调用方传不进任意 GUID、命令或参数结构**。执行后只读
+  回读当前计划核对，不凭命令退出码嘴炮成功。真实系统副作用：高风险档（auto 不豁免、
+  逐项确认）+ 新开关 `allow_set_power_plan` 默认关 + UAC 授权弹窗，用户可在设置页开启。
+- **接触点**：environment（解析纯函数 + runner 注入）+ maintenance（四件套 + 四表注册）
+  + elevation（参数化白名单 + GUID 校验 + ELEVATED_ACTIONS）+ capabilities（spec/风险档/
+  权限闸/审计目标键）+ prompts（schema/标签/行为指引）+ ai_client（只读分派）+ config/
+  config.example/settings_panel/permission_audit（权限开关三处 + 审计快照）+ actions.
+  ACTION_NAMES + maintenance_health（体检动作集合 + acceptance_note 回读指引）。
+- **验证**：新增 `tests/test_v063_power_plan.py` 33 条（解析中英文/逐项降级/GUID 白名单/
+  关键词映射/回读核对诚实/权限闸/提示词）；`tools/mutation_check_v063.py` 8 点全红全绿
+  （风险档/GUID 白名单/命令模板/关键词映射/回读核对/降级标记/权限闸/工具标签）；
+  全量 **1953 passed / 3 skipped / 549 subtests**；真机只读报告三项全对。
+  提权切换的 UAC 真机需要管理员授权弹窗，沙箱内无法自动点，待大哥在场补验。
+
 ## v0.62.0 — 2026-11-28 — 系统级助手 阶段 2 第五包：看屏幕通用流程串成一个动作（click_text_in_window）
 
 按 `docs/PHASE2-PACKAGE5-PROPOSAL.md`。把"截图→找字→点→再截图核对"从模型自己拼

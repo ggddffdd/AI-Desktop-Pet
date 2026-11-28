@@ -14,6 +14,7 @@ import io
 import ipaddress
 import os
 import platform
+import re
 import stat
 import time
 
@@ -859,6 +860,131 @@ def device_driver_status(limit=_DRIVER_PROBLEM_LIMIT):
                 pythoncom.CoUninitialize()
             except Exception:
                 pass
+
+
+# ---- 电源计划只读报告（阶段2第六包）-------------------------------------
+#
+# 只做三条只读 powercfg 命令（getactivescheme / list / query），不改任何
+# 电源设置。切换计划是另一个「提权动作」（maintenance.set_power_plan），
+# 两者职责分开：这里只让模型/用户看清当前状态，不提供任何改变入口。
+# 命令写死、shell=False，不接受调用方指定参数，不存在被当成任意命令执行的路径。
+_POWER_GUID_RE = re.compile(
+    r"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})"
+)
+
+
+def _parse_powercfg_active(text):
+    """从 powercfg /getactivescheme 输出里解析当前计划 GUID + 名字。
+
+    中英文输出都形如 ``... GUID  (计划名)``；名字可能因系统语言而异，
+    原样带回，不翻译成中文，也不猜型号。
+    """
+    if not isinstance(text, str) or not text.strip():
+        return None
+    guid_match = _POWER_GUID_RE.search(text)
+    if not guid_match:
+        return None
+    tail = text[guid_match.end():]
+    name_match = re.search(r"\(([^)]{1,80})\)", tail)
+    return {
+        "guid": guid_match.group(1).lower(),
+        "name": name_match.group(1).strip() if name_match else "",
+    }
+
+
+def _parse_powercfg_list(text):
+    """解析 powercfg /list：返回 [{name, guid, active}, ...]，失败返回 None。
+
+    真实格式（中英文一致，v0.63.0 真机核过）是
+    ``电源方案 GUID: <GUID>  (计划名) *`` —— GUID 在前、名字在圆括号里，
+    活动标记 ``*`` 在行尾。别按「名字 (GUID)」去解析，那会把每一行都漏掉。
+    """
+    if not isinstance(text, str) or not text.strip():
+        return None
+    plans = []
+    for line in text.splitlines():
+        guid_match = _POWER_GUID_RE.search(line)
+        if not guid_match:
+            continue
+        guid = guid_match.group(1).lower()
+        tail = line[guid_match.end():]
+        name_match = re.search(r"\(([^)]{1,80})\)", tail)
+        name = name_match.group(1).strip() if name_match else ""
+        active = "*" in tail
+        plans.append({"name": name, "guid": guid, "active": active})
+    return plans or None
+
+
+def _parse_powercfg_sleep_timeout(text):
+    """解析 powercfg /query SCHEME_CURRENT SUB_SLEEP 的睡眠超时（分钟）。
+
+    Windows 中文版写「当前交流电源设置索引: 0x...」，英文版写
+    "Current AC Power Setting Index: 0x..."。十六进制值是分钟数；
+    0 表示「从不」。两边都取不到就返回 None，绝不当成某个具体值汇报。
+    """
+    if not isinstance(text, str) or not text.strip():
+        return None
+
+    def _pick(ac_patterns, dc_patterns):
+        def _find(patterns):
+            for pattern in patterns:
+                match = re.search(pattern, text, re.IGNORECASE)
+                if match:
+                    try:
+                        return int(match.group(1), 16)
+                    except (TypeError, ValueError):
+                        return None
+            return None
+        return _find(ac_patterns), _find(dc_patterns)
+
+    ac, dc = _pick(
+        [r"当前交流电源设置索引\s*:\s*0x([0-9a-f]+)", r"Current AC Power Setting Index\s*:\s*0x([0-9a-f]+)"],
+        [r"当前直流电源设置索引\s*:\s*0x([0-9a-f]+)", r"Current DC Power Setting Index\s*:\s*0x([0-9a-f]+)"],
+    )
+    if ac is None and dc is None:
+        return None
+    return {
+        "ac_minutes": ac,
+        "dc_minutes": dc,
+        "note": "0 表示「从不自动睡眠」；值为十六进制分钟数，已转成十进制。",
+    }
+
+
+def power_plan_report(runner=None):
+    """只读读取当前电源计划、全部可用计划与睡眠超时（阶段2第六包）。
+
+    三条命令都是只读的普通权限命令，不需要管理员授权。每项独立降级：
+    某项读不到只标 unavailable，不影响其它项，也绝不把「查不到」说成
+    「没有计划」或「设置正常」。``runner`` 可注入，便于单测与变异测试。
+    """
+    if not _WIN:
+        return {"active": None, "plans": None, "sleep_timeout": None, "unavailable": True}
+    import subprocess
+
+    def _default_run(argv):
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        proc = subprocess.run(
+            argv, capture_output=True, text=True, encoding="mbcs", errors="replace",
+            timeout=20, shell=False, creationflags=flags,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(f"退出码 {proc.returncode}")
+        return (proc.stdout or "") + (proc.stderr or "")
+
+    run = runner or _default_run
+    result = {"active": None, "plans": None, "sleep_timeout": None, "unavailable": False, "errors": []}
+    commands = (
+        ("active", ("powercfg", "/getactivescheme"), _parse_powercfg_active),
+        ("plans", ("powercfg", "/list"), _parse_powercfg_list),
+        ("sleep_timeout", ("powercfg", "/query", "SCHEME_CURRENT", "SUB_SLEEP"), _parse_powercfg_sleep_timeout),
+    )
+    for key, argv, parser in commands:
+        try:
+            result[key] = parser(run(argv))
+        except Exception as exc:
+            result["errors"].append(f"{key}: {type(exc).__name__}: {exc}")
+    result["unavailable"] = all(result[k] is None for k, _, _ in commands)
+    return result
 
 
 def card_snapshot(interval=0.5, with_top=False):

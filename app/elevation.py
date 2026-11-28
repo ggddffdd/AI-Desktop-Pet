@@ -55,6 +55,11 @@ PARAMETERIZED_JOBS = {
     "firewall_rule_lookup": (
         ("netsh", "advfirewall", "firewall", "show", "rule", "name=" + PARAM_TOKEN),
     ),
+    # v0.63.0 阶段2第六包：切换电源计划。参数只会是下面内置白名单里的 GUID
+    # （由 maintenance 层从语义关键词映射而来，调用方传不进任意 GUID）。
+    "set_power_plan": (
+        ("powercfg", "/setactive", PARAM_TOKEN),
+    ),
 }
 
 # 规则名关键词只收字母/数字/中文/空格/短横线/下划线/圆括号，拒绝一切
@@ -68,12 +73,35 @@ def _valid_firewall_rule_name(value):
     return bool(isinstance(value, str) and value and _FIREWALL_RULE_NAME_RE.match(value))
 
 
+# v0.63.0：电源计划 GUID 白名单——只认 Windows 内置三计划的固定 GUID。
+# powercfg /setactive 若给任意 GUID 会激活某个被改名的自定义计划，风险不可控；
+# 这里按 GUID 精确白名单卡死，只有内置平衡/高性能/节能三个可被激活。
+_BUILTIN_POWER_GUIDS = frozenset({
+    "381b4222-f694-41f0-9685-ff5bb260df2e",  # 平衡 / Balanced
+    "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c",  # 高性能 / High performance
+    "a1841308-3541-4fab-bc81-f71556f20b4a",  # 节能 / Power saver
+})
+_POWER_GUID_RE = re.compile(
+    r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+)
+
+
+def _valid_power_plan_guid(value):
+    if not isinstance(value, str):
+        return False
+    normalized = value.strip().lower()
+    return bool(_POWER_GUID_RE.match(normalized) and normalized in _BUILTIN_POWER_GUIDS)
+
+
 _PARAM_VALIDATORS = {
     "firewall_rule_lookup": _valid_firewall_rule_name,
+    "set_power_plan": _valid_power_plan_guid,
 }
 
 # 哪些动作需要管理员权限。确认框会据此多提示一句「系统会弹授权窗口」。
-ELEVATED_ACTIONS = frozenset({"network_repair", "sfc_scan", "firewall_rule_lookup"})
+ELEVATED_ACTIONS = frozenset({
+    "network_repair", "sfc_scan", "firewall_rule_lookup", "set_power_plan",
+})
 
 # 单条命令超时覆盖：sfc /verifyonly 要扫描全部受保护系统文件，常规几秒级的
 # DNS/IP 命令等不来这么久，但也不能把全局超时放宽影响它们。只读不修复，

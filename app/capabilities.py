@@ -326,6 +326,20 @@ _ACTION_TOOL_SPECS = [
         ["rule_name"],
     ),
     _tool(
+        "set_power_plan",
+        "Switch the Windows power plan to one of three built-in presets: balanced, high "
+        "(high performance), or power_saver. Accepts ONLY those semantic keywords (and their "
+        "Chinese aliases 平衡/高性能/节能); arbitrary GUIDs or command strings are refused. "
+        "This is a real system change and REQUIRES one-time administrator authorization via a "
+        "system prompt plus a separate confirmation. Use only when the user explicitly asks to "
+        "change the power mode (e.g. for more performance or to save battery). The result is "
+        "verified by reading back the active plan. Call get_power_plan_report first if you need "
+        "to see the current plan or timeout settings.",
+        {"plan": {"type": "string", "enum": ["balanced", "high", "power_saver", "平衡", "高性能", "节能"],
+                  "description": "Which built-in power plan to switch to"}},
+        ["plan"],
+    ),
+    _tool(
         "send_hotkey",
         "Send ONE keyboard shortcut to an explicitly bound target window. First call "
         "read_ui_tree (or read the foreground window) to confirm the target title. "
@@ -742,6 +756,8 @@ _ACTION_META = {
     "network_repair": ("high", "network", False),
     "sfc_scan": ("high", "system", False),
     "firewall_rule_lookup": ("high", "network", False),
+    # v0.63.0 阶段2第六包：切换电源计划（真实系统副作用、提权、高风险逐项确认）。
+    "set_power_plan": ("high", "system", False),
     # 软件操作：读树只读且风险低；写操作与坐标点击为高风险。
     "send_hotkey": ("high", "input", False),
     "read_ui_tree": ("normal", "window", False),
@@ -803,7 +819,7 @@ _SYSTEM_ACTIONS = frozenset({
 })
 _MAINTENANCE_ACTIONS = frozenset({
     "end_process", "toggle_startup", "rebuild_index", "network_repair", "sfc_scan",
-    "firewall_rule_lookup",
+    "firewall_rule_lookup", "set_power_plan",
 })
 _UI_ACTIONS = frozenset({
     "send_hotkey", "read_ui_tree", "diagnose_uia", "find_text_on_screen", "ui_read_control",
@@ -902,6 +918,9 @@ class PermissionPolicy:
     # firewall_rule_lookup 只读查询单条规则，同样要弹管理员授权窗口，
     # 默认关闭，需用户在设置里显式打开。
     allow_firewall_rule_lookup: bool = False
+    # v0.63.0 set_power_plan 是真实系统副作用（改电源计划），要弹管理员授权窗口，
+    # 高风险逐项确认、auto 档不豁免；默认关闭，需用户在设置里显式打开。
+    allow_set_power_plan: bool = False
     # 软件操作：读控件树/诊断/读单个控件只读默认开；快捷键/选择/点击/填表/坐标默认关。
     # ui_mode: off=全关 / confirmed=逐项确认（默认）/ trial=低风险随计划批量。
     allow_send_hotkey: bool = False
@@ -972,6 +991,8 @@ class PermissionPolicy:
             raise PermissionDenied("当前权限不允许执行系统文件检查")
         if name == "firewall_rule_lookup" and not self.allow_firewall_rule_lookup:
             raise PermissionDenied("当前权限不允许查询防火墙规则")
+        if name == "set_power_plan" and not self.allow_set_power_plan:
+            raise PermissionDenied("当前权限不允许切换电源计划")
         if name == "rebuild_index" and not self.allow_rebuild_index:
             raise PermissionDenied("当前权限不允许重建文件索引")
         if name in ("delegate_cli", "delegate_stop", "agent_register") and not self.allow_delegate_cli:
@@ -1096,6 +1117,7 @@ def policy_from_config(config):
         allow_network_repair=bool(permissions.get("allow_network_repair", False)),
         allow_sfc_scan=bool(permissions.get("allow_sfc_scan", False)),
         allow_firewall_rule_lookup=bool(permissions.get("allow_firewall_rule_lookup", False)),
+        allow_set_power_plan=bool(permissions.get("allow_set_power_plan", False)),
         allow_rebuild_index=bool(permissions.get("allow_rebuild_index", True)),
         allow_send_hotkey=bool(permissions.get("allow_send_hotkey", False)),
         allow_read_ui_tree=bool(permissions.get("allow_read_ui_tree", True)),
@@ -1259,6 +1281,8 @@ class CapabilityRegistry:
                 return "system:sfc_verify"
             if name == "firewall_rule_lookup":
                 return "firewall:" + str(value if isinstance(value, str) else "unknown")
+            if name == "set_power_plan":
+                return "power:" + str(value if isinstance(value, str) else "unknown")
             if name == "rebuild_index":
                 return "system:index"
             if name in _UI_ACTIONS:

@@ -7,6 +7,7 @@
 - network_repair  刷新 DNS 解析缓存 / 重新获取 IP
 - sfc_scan        系统文件完整性只读校验（sfc /verifyonly，不修改任何文件）
 - firewall_rule_lookup  按名称查询防火墙规则（只读，不支持列出全部）
+- set_power_plan  切换电源计划到内置平衡/高性能/节能之一（提权、高风险、逐项确认）
 
 所有动作都注册进 CapabilityRegistry，复用同一套 validate / revalidate /
 execute / verify / undo 链路；确认、复核、审计、撤销都由主程序统一处理。
@@ -31,6 +32,11 @@ execute / verify / undo 链路；确认、复核、审计、撤销都由主程�
    elevation.PARAMETERIZED_JOBS 里，规则名关键词先过字符白名单
    （elevation._valid_firewall_rule_name），不合规直接拒绝，不接受任意
    命令或任意参数结构；只读查询，不支持列出全部规则，不需要撤销逻辑。
+6. set_power_plan 只认三个语义关键词（平衡/高性能/节能），本层映射成内置
+   计划 GUID 后再走 elevation 参数化提权（powercfg /setactive <GUID>）——
+   validator 按 GUID 精确白名单二次校验，模型/调用方传不进任意 GUID 或命令；
+   执行后只读回读当前计划核对，不凭退出码嘴炮成功。改电源计划是真实系统
+   副作用，默认关闭、高风险逐项确认、auto 档不豁免。
 """
 import os
 import subprocess
@@ -508,6 +514,76 @@ def _verify_firewall_rule_lookup(value):
     return None, "已按名称查询防火墙规则，但「规则是否存在/是否启用」需要你自己看上面的原始输出判断，退出码不能单独说明这一点。"
 
 
+# ---- set_power_plan（切换电源计划，v0.63.0 阶段2第六包）-------------------
+#
+# 只认三个语义关键词（平衡/高性能/节能），由本层映射成 Windows 内置计划的
+# 固定 GUID；调用方（含模型）传不进任意 GUID、命令或参数结构。真正的提权
+# 执行走 elevation.PARAMETERIZED_JOBS["set_power_plan"]，再在白名单里按 GUID
+# 精确校验一次。执行后用只读 powercfg /getactivescheme 回读核对，不嘴炮成功。
+_POWER_PLAN_KEYWORDS = {
+    "balanced": ("381b4222-f694-41f0-9685-ff5bb260df2e", "平衡 / Balanced"),
+    "high": ("8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c", "高性能 / High performance"),
+    "power_saver": ("a1841308-3541-4fab-bc81-f71556f20b4a", "节能 / Power saver"),
+    # 中文别名一并接受，避免模型硬记英文关键词。
+    "平衡": ("381b4222-f694-41f0-9685-ff5bb260df2e", "平衡 / Balanced"),
+    "高性能": ("8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c", "高性能 / High performance"),
+    "节能": ("a1841308-3541-4fab-bc81-f71556f20b4a", "节能 / Power saver"),
+}
+
+
+def _validate_set_power_plan(arguments):
+    if not isinstance(arguments, dict):
+        raise ValueError("切换电源计划的参数格式无效")
+    plan = arguments.get("plan")
+    key = str(plan).strip().lower() if isinstance(plan, str) else ""
+    if key not in _POWER_PLAN_KEYWORDS:
+        raise ValueError("电源计划只支持：balanced/平衡、high/高性能、power_saver/节能")
+    guid, label = _POWER_PLAN_KEYWORDS[key]
+    if not elevation._valid_power_plan_guid(guid):
+        raise ValueError("目标电源计划不在内置白名单里，已拒绝")
+    return f"切换电源计划到「{label}」（执行时 Windows 会弹管理员授权窗口）", guid
+
+
+def _revalidate_set_power_plan(value):
+    if not elevation._valid_power_plan_guid(value):
+        raise ValueError("确认时电源计划参数已变化或不在白名单里，已拒绝")
+    label = next((lab for guid, lab in _POWER_PLAN_KEYWORDS.values() if guid == value), value)
+    return f"切换电源计划到「{label}」", value
+
+
+def _execute_set_power_plan(value):
+    try:
+        result = elevation.run_elevated("set_power_plan", param=value, timeout=90.0)
+    except elevation.ElevationCancelled:
+        raise  # 用户拒绝授权：交给上层按「未完成」记账
+    except (elevation.ElevationError, OSError) as exc:
+        raise RuntimeError(f"电源计划切换没有执行：{exc}") from exc
+    steps = list(result.get("steps") or [])
+    returncode = steps[0].get("returncode") if steps else None
+    if returncode is None:
+        raise RuntimeError("电源计划切换没有带回执行记录。")
+    output = str(steps[0].get("output") or "").strip()
+    if returncode != 0:
+        raise RuntimeError(f"电源计划切换失败（退出码 {returncode}）：{output[:200]}")
+    via = "管理员权限" if result.get("elevated") else "当前权限"
+    # 回读核对：只读查当前激活计划，确认已切到目标 GUID，不嘴炮成功。
+    from . import environment
+    try:
+        report = environment.power_plan_report()
+        active = report.get("active")
+    except Exception:
+        active = None
+    if active and str(active.get("guid", "")).lower() == value:
+        verified = f"回读核对通过：当前计划为「{active.get('name') or value}」。"
+    else:
+        verified = "切换命令已执行，但回读当前计划未能确认目标 GUID（可能系统尚未刷新）；请用「查看当前电源计划」复查。"
+    return f"已用{via}执行 powercfg /setactive（退出码 0）。{verified}"
+
+
+def _verify_set_power_plan(value):
+    return None, "电源计划切换命令已执行；是否在系统层面真正生效，以「查看当前电源计划」的回读结果为准，不凭命令退出码下结论。"
+
+
 # ---- Capability 引擎入口 -------------------------------------------------
 
 _VALIDATORS = {
@@ -517,6 +593,7 @@ _VALIDATORS = {
     "network_repair": _validate_network_repair,
     "sfc_scan": _validate_sfc_scan,
     "firewall_rule_lookup": _validate_firewall_rule_lookup,
+    "set_power_plan": _validate_set_power_plan,
 }
 _REVALIDATORS = {
     "end_process": _revalidate_end_process,
@@ -525,6 +602,7 @@ _REVALIDATORS = {
     "network_repair": _revalidate_network_repair,
     "sfc_scan": _revalidate_sfc_scan,
     "firewall_rule_lookup": _revalidate_firewall_rule_lookup,
+    "set_power_plan": _revalidate_set_power_plan,
 }
 _EXECUTORS = {
     "end_process": _execute_end_process,
@@ -533,6 +611,7 @@ _EXECUTORS = {
     "network_repair": _execute_network_repair,
     "sfc_scan": _execute_sfc_scan,
     "firewall_rule_lookup": _execute_firewall_rule_lookup,
+    "set_power_plan": _execute_set_power_plan,
 }
 _VERIFIERS = {
     "end_process": _verify_end_process,
@@ -541,6 +620,7 @@ _VERIFIERS = {
     "network_repair": _verify_network_repair,
     "sfc_scan": _verify_sfc_scan,
     "firewall_rule_lookup": _verify_firewall_rule_lookup,
+    "set_power_plan": _verify_set_power_plan,
 }
 _UNDOS = {
     "toggle_startup": _undo_toggle_startup,

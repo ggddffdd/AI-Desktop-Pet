@@ -41,6 +41,7 @@ _HIGH_RISK_SNAPSHOT = frozenset({
     "delegate_cli", "delegate_gui", "agent_register",
     "sfc_scan",  # v0.59.0：系统文件只读校验，需管理员授权，逐项确认
     "firewall_rule_lookup",  # v0.59.0：防火墙规则按名查询，需管理员授权，逐项确认
+    "set_power_plan",  # v0.63.0：切换电源计划（真实系统副作用，需管理员授权，逐项确认）
 })
 
 

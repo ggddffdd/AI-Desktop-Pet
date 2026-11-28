@@ -15,6 +15,7 @@ from . import environment
 MAINTENANCE_ACTIONS = frozenset({
     "clean_temp_files", "end_process", "toggle_startup", "rebuild_index",
     "network_repair", "sfc_scan", "firewall_rule_lookup", "open_settings",
+    "set_power_plan",  # v0.63.0：切换电源计划（提权、高风险）
 })
 
 
@@ -384,6 +385,12 @@ def maintenance_acceptance_note(name: str, arguments: Any, status: str) -> str:
             "netsh 查不到同名规则时通常仍返回退出码 0，只在输出文字里说明"
             "「未找到匹配条件的规则」；不要靠退出码判断规则是否存在，"
             "把原始输出转述给用户让其自行判断。"
+        )
+    elif name == "set_power_plan":
+        detail = (
+            "用 get_power_plan_report 回读当前激活计划，确认已切到目标；"
+            "电源计划的生效以回读结果为准，不要凭命令退出码声称已切换。"
+            "如回读未确认，让用户自己在设置里核对。"
         )
     else:  # open_settings
         detail = (

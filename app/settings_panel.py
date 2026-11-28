@@ -861,6 +861,10 @@ class SettingsPanel(QDialog):
             "允许按名称查询防火墙规则（只读，不支持列出全部，不修改任何规则；执行时 Windows 会弹管理员授权窗口）"
         )
         form.addRow("", self.allow_firewall_rule_lookup_check)
+        self.allow_set_power_plan_check = QCheckBox(
+            "允许切换电源计划（平衡/高性能/节能，真实系统改动；仍需逐项确认，执行时 Windows 会弹管理员授权窗口）"
+        )
+        form.addRow("", self.allow_set_power_plan_check)
         self.allow_rebuild_index_check = QCheckBox("允许重建文件搜索索引（只更新本机元数据）")
         form.addRow("", self.allow_rebuild_index_check)
         form.addRow(
@@ -1280,6 +1284,9 @@ class SettingsPanel(QDialog):
         self.allow_firewall_rule_lookup_check.setChecked(
             bool(permissions.get("allow_firewall_rule_lookup", False))
         )
+        self.allow_set_power_plan_check.setChecked(
+            bool(permissions.get("allow_set_power_plan", False))
+        )
         self.allow_rebuild_index_check.setChecked(
             bool(permissions.get("allow_rebuild_index", True))
         )
@@ -1605,6 +1612,7 @@ class SettingsPanel(QDialog):
             "allow_network_repair": bool(self.allow_network_repair_check.isChecked()),
             "allow_sfc_scan": bool(self.allow_sfc_scan_check.isChecked()),
             "allow_firewall_rule_lookup": bool(self.allow_firewall_rule_lookup_check.isChecked()),
+            "allow_set_power_plan": bool(self.allow_set_power_plan_check.isChecked()),
             "allow_rebuild_index": bool(self.allow_rebuild_index_check.isChecked()),
             "ui_mode": str(self.ui_mode_combo.currentData() or "confirmed"),
             "allow_read_ui_tree": bool(self.allow_read_ui_tree_check.isChecked()),

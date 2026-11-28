@@ -41,6 +41,7 @@ ALWAYS_ON = frozenset({
     "delegate_cli", "delegate_stop", "delegate_gui", "agent_register",
     "clean_temp_files", "end_process", "toggle_startup", "rebuild_index",
     "network_repair", "sfc_scan", "firewall_rule_lookup", "open_settings",
+    "set_power_plan",  # v0.63.0：切换电源计划（提权、高风险、逐项确认）
     # v0.59.0：系统文件只读校验 + 防火墙规则按名查询（首个参数化提权任务）
     "read_ui_tree", "diagnose_uia", "ui_read_control",
     "find_text_on_screen",  # v0.50.0：画面文字定位（只读）
@@ -59,6 +60,7 @@ READONLY = frozenset({
     "bsk_read",  # v0.34.0：只读 BrowserSkill 页面快照
     "get_boot_time_report",  # v0.59.0：开机耗时诊断（只读）
     "get_device_driver_status",  # v0.59.0：设备驱动状态诊断（只读）
+    "get_power_plan_report",  # v0.63.0：电源计划只读报告（当前计划/可用计划/睡眠超时）
 })
 
 
@@ -75,8 +77,9 @@ class BrainSubsetTests(unittest.TestCase):
     def test_brain_action_names_is_full_registry(self):
         self.assertEqual(capabilities.brain_action_names(), capabilities.action_names())
         # v0.61.0 加入 search_chat_conversation（搜索并打开会话）：50 → 51；
-        # v0.62.0 加入 click_text_in_window（看图点字一步式）：51 → 52
-        self.assertEqual(len(capabilities.brain_action_names()), 52)
+        # v0.62.0 加入 click_text_in_window（看图点字一步式）：51 → 52；
+        # v0.63.0 加入 set_power_plan（切换电源计划）：52 → 53
+        self.assertEqual(len(capabilities.brain_action_names()), 53)
 
     def test_brain_action_names_equals_registry_minus_empty(self):
         self.assertEqual(
@@ -89,9 +92,10 @@ class BrainSubsetTests(unittest.TestCase):
         # + v0.51.0 的 open_chat_conversation（解封）= 48；v0.59.0 常驻新增 sfc_scan、
         # firewall_rule_lookup（系统文件只读校验 + 防火墙规则查询）= 注册表 50；
         # v0.61.0 解封新增 search_chat_conversation（搜索并打开会话）= 51；
-        # v0.62.0 解封新增 click_text_in_window（看图点字一步式）= 52，
+        # v0.62.0 解封新增 click_text_in_window（看图点字一步式）= 52；
+        # v0.63.0 常驻新增 set_power_plan（切换电源计划）= 53，
         # 无交集、无遗漏。
-        self.assertEqual(len(capabilities.action_names()), 52)
+        self.assertEqual(len(capabilities.action_names()), 53)
         self.assertFalse(UNLOCKED & ALWAYS_ON)
         self.assertEqual(UNLOCKED | ALWAYS_ON, capabilities.action_names())
 
@@ -142,10 +146,11 @@ class BrainToolSurfaceTests(unittest.TestCase):
         # v0.54.0 加入 network_diagnose 网络诊断只读工具，v0.58.0 加入 app_profile 软件档案，
         # v0.59.0 加入 sfc_scan + firewall_rule_lookup 两个系统维护动作 + get_boot_time_report、
         # get_device_driver_status 两个只读诊断工具，v0.61.0 加入 search_chat_conversation
-        # 搜索并打开会话动作，v0.62.0 加入 click_text_in_window 看图点字一步式动作）。
+        # 搜索并打开会话动作，v0.62.0 加入 click_text_in_window 看图点字一步式动作，
+        # v0.63.0 加入 set_power_plan 提权动作 + get_power_plan_report 只读诊断工具）。
         # 方法名保留旧名，避免变异脚本按名定位失效。
-        self.assertEqual(len(ai_client.TOOLS), 77)
-        self.assertEqual(len(_tool_names(ai_client.TOOLS)), 77)
+        self.assertEqual(len(ai_client.TOOLS), 79)
+        self.assertEqual(len(_tool_names(ai_client.TOOLS)), 79)
 
     def test_propose_plan_enum_is_full_actions(self):
         spec = next(

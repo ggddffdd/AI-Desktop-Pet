@@ -1550,6 +1550,10 @@ def run_readonly_tool(name, arguments):
         if arguments:
             raise ValueError("设备驱动状态读取工具不接受额外参数")
         return environment.device_driver_status()
+    if name == "get_power_plan_report":
+        if arguments:
+            raise ValueError("电源计划读取工具不接受额外参数")
+        return environment.power_plan_report()
     if name == "get_top_processes":
         limit = arguments.get("limit")
         if limit is None:
