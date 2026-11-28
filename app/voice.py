@@ -54,6 +54,12 @@ _ASR_NAME_CACHE_TTL = 60.0
 _asr_name_cache = []
 _asr_name_cache_at = 0.0
 
+# 一句话说完的静音判定：每帧 20ms，连续多少帧安静就认为说完了。原为 35 帧
+# （700ms）；真机反馈说话中间的自然停顿（想词/换气）常被提前切断，导致后半句
+# 丢了没送 ASR。调到 50 帧（1000ms）减少误切，代价是说完话到开始识别的
+# 等待时间也长了 300ms，这是有意识的取舍，不是无成本的改进。
+_UTTERANCE_SILENCE_FRAMES = 50
+
 _CONTINUOUS_END_WORDS = (
     "结束连续对话", "结束对话", "退出连续对话", "关闭连续对话",
     "停止连续对话", "不用聊了", "先这样", "再见",
@@ -1087,9 +1093,11 @@ class VoiceBar(QWidget):
         # noise between syllables. Speech frames remain untouched.
         self._speech_frames.extend(frame if voice else bytes(len(frame)))
         self._silence_frames = 0 if voice else self._silence_frames + 1
-        # 20 ms frames; 700 ms quiet ends an utterance. The upload size cap also
-        # bounds an unusually long turn on high-rate stereo devices.
-        if self._silence_frames >= 35 or len(self._speech_frames) >= self._max_utterance_bytes:
+        # 20 ms frames; _UTTERANCE_SILENCE_FRAMES frames quiet ends an utterance.
+        # The upload size cap also bounds an unusually long turn on high-rate
+        # stereo devices.
+        if (self._silence_frames >= _UTTERANCE_SILENCE_FRAMES
+                or len(self._speech_frames) >= self._max_utterance_bytes):
             self._finish_utterance()
 
     def start_enrollment(self):

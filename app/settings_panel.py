@@ -687,6 +687,18 @@ class SettingsPanel(QDialog):
         form.addRow("主人声纹", enroll_row)
         self.enroll_voiceprint_btn.clicked.connect(self._on_enroll_voiceprint)
 
+        self.voiceprint_threshold_spin = QDoubleSpinBox()
+        self.voiceprint_threshold_spin.setRange(0.20, 0.90)
+        self.voiceprint_threshold_spin.setSingleStep(0.05)
+        self.voiceprint_threshold_spin.setDecimals(2)
+        self.voiceprint_threshold_spin.setToolTip(
+            "声纹比对的通过门槛，默认 0.50。总觉得「明明是我说的话却被忽略」，\n"
+            "调低一点（比如 0.35～0.40）更容易通过；调太低会增加旁人/电视声被误认成"
+            "主人的风险。\n每次「不是主人声音，已忽略」的提示里会带上这次实际算出的"
+            "相似度分数，可参考着调。"
+        )
+        form.addRow("声纹通过门槛", self.voiceprint_threshold_spin)
+
         self.env_check = QCheckBox("允许读取前台窗口标题等环境信息")
         form.addRow("", self.env_check)
 
@@ -1234,6 +1246,11 @@ class SettingsPanel(QDialog):
         )
         self.tts_voice_combo.setCurrentIndex(voice_index if voice_index >= 0 else 0)
         self.voiceprint_check.setChecked(bool(system.get("voiceprint_enabled", True)))
+        try:
+            vp_threshold = float(system.get("voiceprint_threshold", 0.5) or 0.5)
+        except (TypeError, ValueError):
+            vp_threshold = 0.5
+        self.voiceprint_threshold_spin.setValue(max(0.20, min(0.90, vp_threshold)))
         self._refresh_voiceprint_status()
         self.env_check.setChecked(bool(system.get("enable_env_awareness", True)))
         self.recall_check.setChecked(bool(system.get("recall_enabled", True)))
@@ -1623,6 +1640,7 @@ class SettingsPanel(QDialog):
                 "enable_intent_recognition": bool(self.intent_check.isChecked()),
                 "tts_voice": self.tts_voice_combo.currentData() or "tide",
                 "voiceprint_enabled": bool(self.voiceprint_check.isChecked()),
+                "voiceprint_threshold": float(self.voiceprint_threshold_spin.value()),
                 "auto_hide_fullscreen": bool(self.auto_hide_fullscreen_check.isChecked()),
                 "explorer_context_menu": want_explorer,
                 "autostart": bool(self.autostart_check.isChecked()),
