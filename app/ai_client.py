@@ -1542,6 +1542,14 @@ def run_readonly_tool(name, arguments):
         if arguments:
             raise ValueError("故障事件读取工具不接受额外参数")
         return environment.recent_fault_events()
+    if name == "get_boot_time_report":
+        if arguments:
+            raise ValueError("开机耗时读取工具不接受额外参数")
+        return environment.boot_time_report()
+    if name == "get_device_driver_status":
+        if arguments:
+            raise ValueError("设备驱动状态读取工具不接受额外参数")
+        return environment.device_driver_status()
     if name == "get_top_processes":
         limit = arguments.get("limit")
         if limit is None:

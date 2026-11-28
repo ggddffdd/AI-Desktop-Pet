@@ -683,6 +683,184 @@ def recent_fault_events(hours=168, limit=15):
     }
 
 
+# Microsoft-Windows-Diagnostics-Performance/Operational 日志的事件 ID 100
+# 记录每次开机的耗时拆解（BootTime=总耗时，MainPathBootTime=主启动路径，
+# BootPostBootTime=启动后续工作）。本版本只做总耗时拆解，不查事件 101-110
+# （拖慢开机的具体应用/驱动/服务，字段结构不同，留作后续扩展）；
+# Windows 只在检测到性能降级时才记录事件 100，不是每次开机都有。
+_BOOT_EVENT_LOG = "Microsoft-Windows-Diagnostics-Performance/Operational"
+_BOOT_DURATION_EVENT_ID = 100
+_BOOT_XML_NS = "{http://schemas.microsoft.com/win/2004/08/events/event}"
+
+
+def _parse_boot_event_xml(xml_text):
+    """从单条事件的渲染 XML 里取 EventData/Data 的 Name->Text 映射。
+
+    解析失败（格式不符预期、字段缺失）一律返回空 dict，调用方按「这条事件
+    没有可用数据」处理，不编造字段值。
+    """
+    import xml.etree.ElementTree as ET
+
+    try:
+        root = ET.fromstring(xml_text)
+    except ET.ParseError:
+        return {}, None
+    time_created = None
+    system_el = root.find(f"{_BOOT_XML_NS}System")
+    if system_el is not None:
+        time_el = system_el.find(f"{_BOOT_XML_NS}TimeCreated")
+        if time_el is not None:
+            time_created = time_el.get("SystemTime")
+    fields = {}
+    event_data = root.find(f"{_BOOT_XML_NS}EventData")
+    if event_data is not None:
+        for data_el in event_data.findall(f"{_BOOT_XML_NS}Data"):
+            name = data_el.get("Name")
+            if name:
+                fields[name] = (data_el.text or "").strip()
+    return fields, time_created
+
+
+def _ms_to_seconds(value):
+    try:
+        ms = float(value)
+    except (TypeError, ValueError):
+        return None
+    if ms < 0:
+        return None
+    return round(ms / 1000.0, 1)
+
+
+def boot_time_report(limit=5):
+    """读最近几次开机的耗时拆解（只读，不执行任何修复）。
+
+    数据来源是 Windows 自带的 Diagnostics-Performance 诊断日志，不是本模块
+    主动测量——这个日志通道只在系统认为性能有降级时才写事件 100，不是每次
+    开机都有记录；查不到不代表开机很快，必须如实说明，不能当成"正常"汇报。
+    """
+    if not _WIN:
+        return {"records": [], "unavailable": True}
+    try:
+        import win32evtlog
+    except ImportError:
+        return {"records": [], "unavailable": True, "reason": "Windows Event Log API unavailable"}
+
+    try:
+        query = win32evtlog.EvtQuery(
+            _BOOT_EVENT_LOG, win32evtlog.EvtQueryChannelPath | win32evtlog.EvtQueryReverseDirection,
+            f"*[System[EventID={_BOOT_DURATION_EVENT_ID}]]", None,
+        )
+    except Exception as exc:
+        return {
+            "records": [], "unavailable": True,
+            "reason": f"{type(exc).__name__}: 打不开开机耗时诊断日志（可能被禁用或清空）",
+        }
+
+    records = []
+    try:
+        while len(records) < max(1, min(int(limit), 20)):
+            try:
+                events = win32evtlog.EvtNext(query, 1)
+            except Exception:
+                break
+            if not events:
+                break
+            try:
+                xml_text = win32evtlog.EvtRender(events[0], win32evtlog.EvtRenderEventXml)
+            except Exception:
+                continue
+            fields, time_created = _parse_boot_event_xml(xml_text)
+            if not fields:
+                continue
+            records.append({
+                "time": time_created,
+                "boot_seconds": _ms_to_seconds(fields.get("BootTime")),
+                "main_path_seconds": _ms_to_seconds(fields.get("MainPathBootTime")),
+                "post_boot_seconds": _ms_to_seconds(fields.get("BootPostBootTime")),
+            })
+    except Exception as exc:
+        return {
+            "records": records, "unavailable": not records,
+            "reason": f"{type(exc).__name__}: 读取过程中意外中断，以下为已读到的部分",
+        }
+    finally:
+        try:
+            win32evtlog.EvtClose(query)
+        except Exception:
+            pass
+
+    return {
+        "records": records,
+        "unavailable": False,
+        "note": (
+            "数据来自 Windows 自带的开机耗时诊断日志，只在系统认为性能降级时才记录，"
+            "不是每次开机都有；没有记录不代表开机很快，只代表这段时间没有被系统标记为慢。"
+        ),
+    }
+
+
+# Win32_PnPEntity.ConfigManagerErrorCode：0 = 设备正常；非 0 = 设备管理器会显示
+# 感叹号/红叉/问号一类的问题标记。非零码本身只说明"有问题"，不说明根因
+# （驱动缺失/冲突/硬件故障都可能导致同一个码），不做错误码含义翻译，原样带回。
+_DRIVER_PROBLEM_LIMIT = 30
+
+
+def device_driver_status(limit=_DRIVER_PROBLEM_LIMIT):
+    """查设备管理器里标记为有问题的设备（只读，不安装/卸载/更新任何驱动）。"""
+    if not _WIN:
+        return {"devices": [], "unavailable": True}
+    try:
+        import pythoncom
+        import win32com.client
+    except ImportError:
+        return {"devices": [], "unavailable": True, "reason": "WMI/COM API unavailable"}
+
+    com_ready = False
+    try:
+        pythoncom.CoInitialize()
+        com_ready = True
+        wmi = win32com.client.GetObject("winmgmts:")
+        entities = wmi.ExecQuery(
+            "SELECT Name, DeviceID, ConfigManagerErrorCode FROM Win32_PnPEntity "
+            "WHERE ConfigManagerErrorCode != 0"
+        )
+        devices = []
+        for entity in entities:
+            if len(devices) >= max(1, min(int(limit), 100)):
+                break
+            try:
+                code = int(entity.ConfigManagerErrorCode)
+            except (TypeError, ValueError):
+                continue
+            if code == 0:
+                continue
+            devices.append({
+                "name": str(entity.Name or "未知设备")[:160],
+                "device_id": str(entity.DeviceID or "")[:160],
+                "config_manager_error_code": code,
+            })
+        return {
+            "devices": devices,
+            "unavailable": False,
+            "note": (
+                "ConfigManagerErrorCode 非 0 表示设备管理器标记了问题，"
+                "但同一个错误码可能对应驱动缺失、驱动冲突或硬件故障等不同根因，"
+                "这里不翻译码的具体含义，需要结合设备名称和用户描述进一步判断。"
+            ),
+        }
+    except Exception as exc:
+        return {
+            "devices": [], "unavailable": True,
+            "reason": f"{type(exc).__name__}: WMI 查询失败",
+        }
+    finally:
+        if com_ready:
+            try:
+                pythoncom.CoUninitialize()
+            except Exception:
+                pass
+
+
 def card_snapshot(interval=0.5, with_top=False):
     """一次采齐卡片面板常显数据，返回 dict。
 

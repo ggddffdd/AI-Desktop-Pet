@@ -47,7 +47,7 @@ ALWAYS_ON = frozenset({
     # v0.40.0：文件进剪贴板（发图片到聊天软件）。
     "clipboard_write_files",
 })
-# 19 个只读感知/记忆/计划/名册工具。
+# 19 个只读感知/记忆/计划/名册工具；v0.59.0 新增 get_boot_time_report（开机耗时诊断）。
 READONLY = frozenset({
     "get_system_status", "maintenance_checkup", "observe_screen", "get_active_window_text",
     "get_top_processes", "get_recent_fault_events", "get_startup_entries",
@@ -55,6 +55,8 @@ READONLY = frozenset({
     "remember_fact", "remember_project", "list_projects", "clipboard_read",
     "list_start_menu_apps", "scan_temp_cleanup", "agent_scan", "list_agents",
     "bsk_read",  # v0.34.0：只读 BrowserSkill 页面快照
+    "get_boot_time_report",  # v0.59.0：开机耗时诊断（只读）
+    "get_device_driver_status",  # v0.59.0：设备驱动状态诊断（只读）
 })
 
 
@@ -129,13 +131,13 @@ class BrainToolSurfaceTests(unittest.TestCase):
         self.assertTrue(READONLY.issubset(names))
 
     def test_tools_count_is_70(self):
-        # 50 动作 + 23 只读 = 73（v0.40.0 加入 clipboard_write_files 文件进剪贴板，
+        # 50 动作 + 25 只读 = 75（v0.40.0 加入 clipboard_write_files 文件进剪贴板，
         # v0.50.0 加入 find_text_on_screen 画面文字定位，v0.51.0 加入 open_chat_conversation，
         # v0.54.0 加入 network_diagnose 网络诊断只读工具，v0.58.0 加入 app_profile 软件档案，
-        # v0.59.0 加入 sfc_scan + firewall_rule_lookup 两个系统维护动作）。
-        # 方法名保留旧名，避免变异脚本按名定位失效。
-        self.assertEqual(len(ai_client.TOOLS), 73)
-        self.assertEqual(len(_tool_names(ai_client.TOOLS)), 73)
+        # v0.59.0 加入 sfc_scan + firewall_rule_lookup 两个系统维护动作 + get_boot_time_report、
+        # get_device_driver_status 两个只读诊断工具）。方法名保留旧名，避免变异脚本按名定位失效。
+        self.assertEqual(len(ai_client.TOOLS), 75)
+        self.assertEqual(len(_tool_names(ai_client.TOOLS)), 75)
 
     def test_propose_plan_enum_is_full_actions(self):
         spec = next(
