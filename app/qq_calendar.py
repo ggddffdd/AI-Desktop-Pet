@@ -376,7 +376,10 @@ def delete_event(calendar_name, event_url):
         raise ValueError(f"没找到名为「{calendar_name}」的日历，先用 list_calendars 核对真实名字")
 
     try:
-        events = target.search(event=True, expand=True)
+        # 真机踩坑（v0.75.0）：expand=True 必须带 start/end，否则 caldav 直接抛
+        # "can't expand without a date range"。按 url 精确删除不需要展开——返回
+        # 真实资源对象（每个自带 .url），删的是「资源」而不是「实例」，语义正确。
+        events = target.search(event=True)
     except Exception as exc:  # noqa: BLE001
         raise QQCalendarError(f"查询日历「{calendar_name}」的日程失败：{exc}") from exc
 

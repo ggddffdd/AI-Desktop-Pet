@@ -1,5 +1,24 @@
 # 更新日志
 
+## v0.75.1 — 2026-11-29 — 修复：delete_calendar_event 真机报错
+
+v0.75.0 真机删除日程时报错：`查询日历「工作」的日程失败：ReportError at 'can't
+expand without a date range', reason no reason`（删两条都报，带副作用未重放，如实
+转述——行为正确）。
+
+**根因**：`delete_event` 里 `target.search(event=True, expand=True)`，caldav 的
+`expand=True` 必须带 `start`/`end`，否则直接抛 `can't expand without a date range`
+（`caldav/search.py:172-173`）。删除按 url 精确定位，根本不需要展开。
+
+**修复**：改 `target.search(event=True)`——不传 expand、不传日期范围。返回真实
+资源对象（每个自带 `.url`），按 url 匹配后删「资源」而非「实例」，语义正确。
+
+**测试**：新增 `test_search_not_called_with_expand_without_range`，断言 delete_event
+调 search 不带 `expand`/`start`/`end` 参数（真机踩坑回归锁）。66/66 绿，全量
+**2220 passed, 3 skipped**。
+
+---
+
 ## v0.75.0 — 2026-11-29 — QQ 邮箱日历：删除日程 + 幂等去重 + hollow_promise 误伤收窄
 
 v0.74.3 真机验收后，大哥贴出完整对话，暴露三件事（都已实地核查代码确认）：

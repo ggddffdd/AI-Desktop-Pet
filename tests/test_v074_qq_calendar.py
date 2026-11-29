@@ -385,6 +385,22 @@ class DeleteEventTests(unittest.TestCase):
         self.assertEqual(result["url"], target_url)
         event.delete.assert_called_once()  # 只删匹配 url 的那条
 
+    def test_search_not_called_with_expand_without_range(self):
+        # 真机踩坑（v0.75.0）：expand=True 必须带 start/end，否则 caldav 直接抛
+        # "can't expand without a date range"。删除按 url 定位，绝不传 expand。
+        cal = MagicMock()
+        cal.search.return_value = []
+        with patch("app.qq_calendar._client", return_value=MagicMock()), \
+             patch("app.qq_calendar._get_calendars", return_value=[cal]), \
+             patch("app.qq_calendar._find_calendar", return_value=cal):
+            with self.assertRaises(ValueError):  # url 不存在 → 报错
+                qq_calendar.delete_event("工作", "https://x/nothere.ics")
+        args, kwargs = cal.search.call_args
+        self.assertNotIn("expand", kwargs)
+        self.assertNotIn("start", kwargs)
+        self.assertNotIn("end", kwargs)
+        self.assertTrue(kwargs.get("event"))
+
     def test_url_not_found_raises(self):
         cal = MagicMock()
         cal.search.return_value = [_fake_event("赶飞机", None, None, "https://x/1.ics")]
