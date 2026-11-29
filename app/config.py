@@ -229,6 +229,9 @@ DEFAULTS = {
         "readonly_retries": 2,
         "readonly_retry_delay": 0.4,
         "history_char_budget": 24000,
+        # v0.76.0：按 provider 档位覆盖全局预算（key=provider 名，value=字符数）。
+        # 未配置的 provider 落回 history_char_budget。示例：{"deepseek": 24000, "agnes": 18000}
+        "history_char_budget_by_provider": {},
         "summary_after_messages": 20,
         "summary_after_chars": 6000,
         "summary_keep_recent": 12,

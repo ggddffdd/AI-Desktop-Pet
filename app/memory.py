@@ -198,7 +198,10 @@ class MemoryStore:
         self.session_id = self._latest_or_new_session()
 
     def _init_fts(self):
-        """建 FTS5 表并回填历史消息；FTS 不可用时置 _fts_ok=False 静默降级。
+        """建 FTS5 表并按 message_id 差集回填；FTS 不可用时置 _fts_ok=False 静默降级。
+
+        v0.76.0 自愈：不再只当表为空（cnt==0）才回填——改用差集回填，FTS 中途
+        翻 False 后重启能恢复（_fts_ok 每次启动都从 False 重试，成功即恢复）。
 
         FTS 只是召回的辅助索引，绝不阻塞主流程（聊天/审计不依赖它）。
         """
@@ -206,19 +209,23 @@ class MemoryStore:
         try:
             with self._lock:
                 self._conn.execute(_FTS_DDL)
-                cnt = self._conn.execute(
-                    "SELECT count(*) FROM " + _FTS_TABLE
-                ).fetchone()[0]
-                if cnt == 0:
-                    # 老库升级后首次启动：把已有消息索引进 FTS
-                    self._conn.execute(
-                        "INSERT INTO " + _FTS_TABLE + "(content, message_id, role) "
-                        "SELECT content, id, role FROM messages"
-                    )
-                    self._conn.commit()
+                self._backfill_fts()
                 self._fts_ok = True
         except Exception:
             self._fts_ok = False
+
+    def _backfill_fts(self):
+        """把 messages 里 FTS 缺失的 id 差集回填（幂等，覆盖三种情况）：
+        老库首启（FTS 空，全量补）、FTS 中途翻 False 后重启（补缺失的增量）、
+        已全量且一致（NOT EXISTS 全空，无操作）。
+        """
+        self._conn.execute(
+            "INSERT INTO " + _FTS_TABLE + "(content, message_id, role) "
+            "SELECT m.content, m.id, m.role FROM messages m "
+            "WHERE NOT EXISTS (SELECT 1 FROM " + _FTS_TABLE + " f "
+            "WHERE f.message_id = m.id)"
+        )
+        self._conn.commit()
 
     def _init_schema(self):
         with self._lock:
@@ -353,7 +360,15 @@ class MemoryStore:
         return int(row["n"]) if row else 0
 
     def prune_messages(self, keep=2000):
-        """Keep the newest ``keep`` messages for the current session."""
+        """Keep the newest ``keep`` messages for the current session.
+
+        v0.76.0：补两件事——
+        ① FTS 删除同步：剪掉的消息同步从 FTS 索引删除（否则 FTS 留下孤儿
+           message_id，召回 JOIN messages 时查不到但索引仍膨胀）。
+        ② 摘要覆盖检查：若剪掉的消息里有尚未被摘要概括的（cutoff > until_id，
+           即 until_id 的消息本身被剪、且摘要没覆盖到被剪区间），摘要作废，
+           清掉让下次重新概括，不丢信息。
+        """
         keep = max(100, int(keep))
         with self._lock:
             rows = self._conn.execute(
@@ -363,11 +378,52 @@ class MemoryStore:
             if len(rows) < keep:
                 return
             cutoff = int(rows[-1]["id"])
+            old_ids = [
+                int(r["id"])
+                for r in self._conn.execute(
+                    "SELECT id FROM messages WHERE session_id=? AND id<?",
+                    (self.session_id, cutoff),
+                ).fetchall()
+            ]
+            # ① FTS 删除同步：先删 FTS（此时 messages 还在，子查询/IN 集有效），再删 messages
+            if old_ids and getattr(self, "_fts_ok", False):
+                try:
+                    self._delete_fts_ids(old_ids)
+                except Exception:
+                    self._fts_ok = False
             self._conn.execute(
                 "DELETE FROM messages WHERE session_id=? AND id<?",
                 (self.session_id, cutoff),
             )
+            # ② 摘要覆盖检查
+            self._check_summary_coverage(cutoff)
             self._conn.commit()
+
+    def _delete_fts_ids(self, ids):
+        """按 message_id 批量删 FTS 条目（分批避免 IN 子句过长）。"""
+        for i in range(0, len(ids), 500):
+            chunk = ids[i:i + 500]
+            marks = ",".join("?" * len(chunk))
+            self._conn.execute(
+                "DELETE FROM " + _FTS_TABLE + " WHERE message_id IN (" + marks + ")",
+                chunk,
+            )
+
+    def _check_summary_coverage(self, cutoff):
+        """摘要覆盖检查：若摘要声称覆盖到 until_id，但 until_id < cutoff（剪掉的
+        消息里有未被概括的），摘要已失效，清掉让下次重新概括。"""
+        row = self._conn.execute(
+            "SELECT until_id FROM session_summaries WHERE session_id=?",
+            (self.session_id,),
+        ).fetchone()
+        if row is None:
+            return
+        until_id = int(row["until_id"] or 0)
+        if until_id > 0 and until_id < cutoff:
+            self._conn.execute(
+                "DELETE FROM session_summaries WHERE session_id=?",
+                (self.session_id,),
+            )
 
     # ---------- rolling summary ----------
     def get_summary(self):
@@ -488,6 +544,40 @@ class MemoryStore:
                 "SELECT value FROM facts WHERE key=?", (key,)
             ).fetchone()
         return str(row["value"]) if row is not None else None
+
+    def similar_fact_keys(self, key, max_hits=3):
+        """get_fact 查不到时，找「一字之差（同音）」的近似 key 候选（v0.76.0）。
+
+        复用 v0.71 基建 voice._pinyin_of（lazy_pinyin 无声调）：候选与查询
+        长度相同、恰好一个字符不同、且该字符拼音相同（中文同音错别字，如
+        「称呼」vs「称户」）才算命中，避免拼音相同但多字差异的误配。非中文
+        pypinyin 原样返回，因此「大小写记错」（Name/name）也会被捕捉。
+
+        FTS 不可用/拼音库缺失/任何异常都返回空列表（锦上添花，绝不阻塞主流程）。
+        """
+        key = str(key or "").strip()[:120]
+        if len(key) < 2:
+            return []
+        from .voice import _pinyin_of
+        try:
+            target_py = _pinyin_of(key)
+            if not target_py:
+                return []
+            with self._lock:
+                rows = self._conn.execute("SELECT key FROM facts").fetchall()
+        except Exception:
+            return []
+        hits = []
+        for row in rows:
+            k = str(row["key"] or "")
+            if k == key or len(k) != len(key):
+                continue
+            if _pinyin_of(k) != target_py:
+                continue
+            diff = sum(1 for a, b in zip(k, key) if a != b)
+            if diff == 1:
+                hits.append(k)
+        return hits[:max_hits]
 
     def delete_fact(self, key):
         with self._lock:

@@ -1,5 +1,36 @@
 # 更新日志
 
+## v0.76.0 — 2026-11-29 — 记忆层三处优化：FTS 自愈 + 近似 key + provider 档位预算
+
+大哥拍板三处记忆层优化，全部落地并测试覆盖。
+
+**① FTS 索引自愈**
+- `_init_fts` 不再只在表空（cnt==0）时回填——改成**按 message_id 差集回填**
+  （`_backfill_fts`：messages 有、FTS 没有的 id 补上，幂等）。FTS 中途翻 False
+  后重启能恢复（`_fts_ok` 每次启动从 False 重试，成功即 True）。
+- `prune_messages` 补两件事：**FTS 删除同步**（剪掉的消息同步删 FTS，避免孤儿
+  message_id 撑索引）+ **摘要覆盖检查**（若剪掉的消息里有未被摘要概括的，
+  即 cutoff > until_id，摘要作废清空，让下次重新概括，不丢信息）。
+
+**② get_fact 查不到 → 一字之差近似 key**
+- 新增 `similar_fact_keys`：复用 v0.71 基建 `voice._pinyin_of`（lazy_pinyin 无声调）。
+  候选与查询长度相同、恰好一个字符不同、且该字符拼音相同（中文同音错别字，
+  如「称呼」vs「称户」）才命中；非中文原样返回，大小写记错（Name/name）也捕捉。
+  拼音库缺失/任何异常返回空（锦上添花，绝不阻塞主流程）。
+- `_recall_fact` 查不到时回复带 **「是否有相近记忆：称呼（可试试这几个 key）」**，
+  模型如实转述，不替用户编值。
+
+**③ history_char_budget 按 provider 档位**
+- config agent 段新增 `history_char_budget_by_provider`（key=provider 名，value=字符数）。
+- 新增 `brain.history.resolve_history_budget(config)`：优先取档位值，未配的 provider
+  落回全局 `history_char_budget`（24000），非法值回默认。chat_panel 改用该函数。
+
+**测试**：新增 `tests/test_v076_memory.py` 19 条（FTS 自愈 5 / 近似 key 9 / 档位 6，
+其中一条验收「FTS 中途翻 False 后新消息重启能召回」用真实 SQLite FTS5）。
+全量 **2242 passed, 3 skipped**。
+
+---
+
 ## v0.75.1 — 2026-11-29 — 修复：delete_calendar_event 真机报错
 
 v0.75.0 真机删除日程时报错：`查询日历「工作」的日程失败：ReportError at 'can't

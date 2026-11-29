@@ -1,6 +1,27 @@
 """对话历史裁剪、消息组装与文本提取（v0.56 S1 自 ai_client 拆出，逻辑未改）。"""
 from .prompts import SYSTEM_PROMPT
 
+_DEFAULT_HISTORY_BUDGET = 24000
+
+
+def resolve_history_budget(config):
+    """按当前 provider 档位解析 history_char_budget（v0.76.0）。
+
+    优先取 agent.history_char_budget_by_provider[provider]（provider 来自
+    ai.provider，默认 deepseek）；未配置的 provider 落回 agent.history_char_budget
+    （默认 24000）。任何非法值（非数字/0/None）落回默认，绝不带病传给 trim_history。
+    """
+    agent = (config or {}).get("agent", {}) or {}
+    ai = (config or {}).get("ai", {}) or {}
+    provider = ai.get("provider", "deepseek") or "deepseek"
+    by_provider = agent.get("history_char_budget_by_provider", {}) or {}
+    candidate = by_provider.get(provider) or agent.get("history_char_budget") or 0
+    try:
+        budget = int(candidate)
+    except (TypeError, ValueError):
+        return _DEFAULT_HISTORY_BUDGET
+    return budget if budget > 0 else _DEFAULT_HISTORY_BUDGET
+
 
 def trim_history(history, max_chars=24000):
     """Keep the newest complete messages within a character budget."""

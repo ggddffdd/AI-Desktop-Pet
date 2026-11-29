@@ -523,6 +523,24 @@ class ChatWorker(QThread):
         except Exception as exc:
             return {"ok": False, "error": f"查询失败：{exc}"}
         if value is None:
+            # v0.76.0：查不到时用拼音找一字之差的近似 key，回复带「是否有相近记忆」，
+            # 让模型如实转述（不替用户编值），而不是一句笼统的「没有这条」。
+            similar = []
+            try:
+                similar = self.memory_store.similar_fact_keys(key)
+            except Exception:
+                similar = []
+            if similar:
+                names = "、".join(similar)
+                return {
+                    "ok": False,
+                    "found": False,
+                    "similar": similar,
+                    "error": (
+                        f"没有找到 key 为「{key}」的记忆。"
+                        f"是否有相近记忆：{names}（可试试这几个 key）"
+                    ),
+                }
             return {"ok": False, "found": False, "error": f"没有找到 key 为「{key}」的记忆。"}
         return {"ok": True, "found": True, "key": key, "value": value}
 

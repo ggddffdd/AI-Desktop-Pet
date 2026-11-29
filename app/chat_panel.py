@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
 
 from . import ai_client, document_reader, environment, eval_recorder, observation, screen_ocr, config as cfg, memory, task_resume, usage as usage_utils
 from . import voice_control
+from .brain import history as history_util
 
 
 class EnvWorker(QThread):
@@ -1077,8 +1078,8 @@ class ChatPanel(QWidget):
             context_parts.append(projects)
         env_text = "\n\n".join(context_parts) if context_parts else None
 
-        agent = self.config.get("agent", {})
-        budget = int(agent.get("history_char_budget", 24000) or 24000)
+        # v0.76.0：按 provider 档位解析历史预算（未配落回全局默认 24000）
+        budget = history_util.resolve_history_budget(self.config)
         until_id = int(self.current_summary.get("until_id", 0) or 0)
         visible_history = [
             item for item in self.history[:-1]
