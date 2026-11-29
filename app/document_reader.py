@@ -493,6 +493,34 @@ def _extract_image(path, want_ocr):
     }
 
 
+def extract_full_text(path, max_chars=200000, ocr_enabled=False, require_user_root=True):
+    """Extract plain text for the local content index (no chunking or labels).
+
+    Reuses the same validated extractors as :func:`read` but returns the full
+    text up to ``max_chars`` in one pass, so indexing does not re-parse a PDF
+    once per offset.  Images are excluded (OCR is too costly for bulk indexing).
+    Read-only: nothing is written, executed or opened in a GUI app.
+    """
+    path, extension, size = _validate_path(path, require_user_root=require_user_root)
+    if extension in IMAGE_EXTENSIONS:
+        raise DocumentError("图片不参与内容索引")
+    if isinstance(max_chars, bool) or not isinstance(max_chars, int) or max_chars < 500:
+        max_chars = 200000
+    if extension in TEXT_EXTENSIONS:
+        text, _extra = _extract_text(path)
+    elif extension == ".docx":
+        text, _extra = _extract_docx(path)
+    elif extension == ".pptx":
+        text, _extra = _extract_pptx(path, None, None)
+    elif extension == ".xlsx":
+        text, _extra = _extract_xlsx(path, None)
+    elif extension == ".pdf":
+        text, _extra = _extract_pdf(path, None, None, ocr_enabled)
+    else:
+        raise DocumentError("暂不支持读取这种文件格式")
+    return text[:max_chars]
+
+
 def read(path, page_start=None, page_end=None, sheet=None, max_chars=DEFAULT_CHARS,
          require_user_root=True, offset=0, ocr_enabled=True):
     """Return bounded, labelled text and metadata for one supported document.

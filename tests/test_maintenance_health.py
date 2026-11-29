@@ -365,10 +365,11 @@ class MaintenanceToolSurfaceTests(unittest.TestCase):
         # → 59 动作 + 34 只读 = 93；v0.75.0 加 delete_calendar_event 动作
         # （QQ 邮箱日历删除日程，无新只读工具）→ 60 动作 + 34 只读 = 94；
         # v0.79.0 加 set_volume 动作（精确音量，无新只读工具）→ 61 动作 + 34 只读 = 95；
-        # v0.80.0 加 web_search/fetch_page 两个只读工具 → 61 动作 + 36 只读 = 97。
+        # v0.80.0 加 web_search/fetch_page 两个只读工具 → 61 动作 + 36 只读 = 97；
+        # v0.81.0 加 search_content 只读工具（文档正文全文检索）→ 61 动作 + 37 只读 = 98。
         names = {spec["function"]["name"] for spec in ai_client.TOOLS}
-        self.assertEqual(len(ai_client.TOOLS), 97)
-        self.assertEqual(len(names), 97)
+        self.assertEqual(len(ai_client.TOOLS), 98)
+        self.assertEqual(len(names), 98)
         self.assertIn("maintenance_checkup", names)
         self.assertIn("network_diagnose", names)
 

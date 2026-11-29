@@ -1,5 +1,15 @@
 # 更新日志
 
+## v0.81.0 — 2026-11-29 — 本地文档内容全文检索（search_content）：按「里面写了什么」找文件
+
+补 AI PC 差距报告的第一高频缺口——此前 `search_files` 只搜文件名/路径，"上个月那个报价方案在哪个文件里"只能猜文件名再盲翻。现在可以按正文关键词一步定位。
+
+- **新索引 `doc_chunks` + `doc_fts`**：在 `app/file_index.py` 的元数据索引之外，新增文档正文表（`path + chunk_index + text`）与 FTS5 trigram 镜像（触发器同步），`doc_state` 记 size+mtime 指纹做增量。只索引已在元数据索引里（Desktop/Documents/Downloads）、且是文本/DOCX/PPTX/XLSX/PDF 的文件；图片、>20MB、加密/损坏文件跳过或记录错误不中断。
+- **复用已验证的解析**：`document_reader.extract_full_text()` 复用 `read()` 的全部格式提取器（标准库 zipfile+ET 解 Office、PyMuPDF/pypdf 解 PDF、文本直读），一次取全文不按 offset 反复解析、不触发 OCR（批量索引不做图片 OCR）。切片 800 字/重叠 100，片段截取以命中词居中。
+- **接线**：新增只读工具 `search_content`（query/extension/days/limit），`ai_client.run_readonly_tool` 分支先 `ensure_indexed` 再 `index_content` 再 `search_content`；首次调用建本机索引，结果与片段只在本机生成、不上传；返回路径+命中片段+索引统计，再配 `read_document` 读全文。提示词补「按内容定位用 search_content、按文件名找用 search_files」分流，中文标签「按内容找文档」，路由核心集纳入；工具数 97→98（只读 36→37，动作仍 61）。
+- **验证**：新增 `tests/test_content_index.py` 18 条（索引/增量/删除清理/损坏文件不中断/超限跳过/图片不索引/FTS+LIKE 降级/片段居中/工具接线）；变异必红脚本 `tools/mutation_check_v081.py` **8/8 改坏必红**（选点避开双 fallback：FTS 回退 LIKE、超大文件还被 document_reader 2MB 上限兜底这两处都不选）；程序级真 DOCX 内容检索命中「违约金条款」。全量 **2322 passed / 3 skipped**（首轮一条真窗口偶发抖动，单跑与复跑全绿）。
+- 打包：v0.81.0（build.ps1 5m12s），onedir 输出 dist/AI-Desktop-Pet/；快捷方式校验指向新目录、未改动（保留原图标）；config 继承上一版 5 个自定义键（api_key 空、trump-video/152/agnes/ctrl+alt+b/asr_engine=local/权限全在）；zip AI-Desktop-Pet-0.81.0-win64.zip 2286 条 testzip OK；PYZ 3701 模块含 file_index/document_reader/web_tools/system_volume/brain.prompts/tool_routes；模型目录大小匹配。密钥扫描无泄露。旧包归档 dist/AI-Desktop-Pet.old-20261130-000305。
+
 ## v0.80.0 — 2026-11-29 — 联网检索 web_search + 网页正文 fetch_page
 
 补齐 AI PC 差距报告里的「信息检索断层」：查资料不用再拉起整个浏览器，也不用靠模型猜。

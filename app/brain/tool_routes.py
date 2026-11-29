@@ -15,7 +15,7 @@ from .prompts import TOOLS
 # 按工具名前缀/明确清单划领域（单一来源：工具名字符串，不复制 description）
 _CORE = frozenset({
     "get_system_status", "maintenance_checkup", "observe_screen",
-    "get_active_window_text", "search_files", "read_document",
+    "get_active_window_text", "search_files", "search_content", "read_document",
     "clipboard_read", "list_start_menu_apps",
     "propose_plan", "open_app", "focus_app", "start_menu_open",
     "open_file", "open_website", "site_lookup", "web_search", "fetch_page",

@@ -1,14 +1,17 @@
-"""Read-only metadata index for a few user folders.
+"""Read-only metadata index plus an opt-in document content index.
 
-The index intentionally stores only path/name/extension/size/mtime. It never
-reads file contents, never follows reparse points, and only scans the user's
-Desktop, Documents and Downloads by default. Search results are local paths
-that can be shown to the user or sent to the configured model only when the
-user explicitly asks to find a file.
+The metadata index stores only path/name/extension/size/mtime and never reads
+file contents.  :meth:`FileIndex.index_content` additionally extracts text
+from supported documents (reusing ``document_reader``'s validated extractors),
+slices it into chunks and stores them in a separate FTS5 table so
+:meth:`FileIndex.search_content` can locate a file by *what is inside it*.
+Content indexing only ever runs over files already present in the metadata
+index (i.e. inside the user's Desktop/Documents/Downloads); it never follows
+reparse points, never opens a GUI app, never executes anything, and skips
+images/encrypted/oversized files.  Nothing is uploaded by this module.
 
 SQLite FTS5 is used for substring search when available (trigram tokenizer);
-older SQLite builds transparently fall back to LIKE.  FTS rows contain only
-the same metadata, never document text.
+older SQLite builds transparently fall back to LIKE.
 """
 import os
 import sqlite3
@@ -50,6 +53,75 @@ CREATE TRIGGER IF NOT EXISTS files_fts_au AFTER UPDATE ON files BEGIN
     INSERT INTO files_fts(rowid, name, path) VALUES (new.rowid, new.name, new.path);
 END;
 """
+
+# Content index: one row per (path, chunk).  doc_chunks stores the readable
+# snippet text; doc_fts is the trigram FTS mirror.  The same trigger pattern
+# as files_fts keeps the mirror in sync; deletions cascade via triggers.
+CONTENT_SCHEMA = """
+CREATE TABLE IF NOT EXISTS doc_chunks (
+    path TEXT NOT NULL,
+    chunk_index INTEGER NOT NULL,
+    text TEXT NOT NULL,
+    PRIMARY KEY (path, chunk_index)
+);
+CREATE INDEX IF NOT EXISTS idx_doc_chunks_path ON doc_chunks(path);
+CREATE TABLE IF NOT EXISTS doc_state (
+    path TEXT PRIMARY KEY,
+    fingerprint TEXT NOT NULL DEFAULT '',
+    chunks INTEGER NOT NULL DEFAULT 0,
+    error TEXT NOT NULL DEFAULT ''
+);
+"""
+
+CONTENT_FTS_SCHEMA = """
+CREATE VIRTUAL TABLE IF NOT EXISTS doc_fts USING fts5(
+    text, path UNINDEXED, tokenize='trigram'
+);
+CREATE TRIGGER IF NOT EXISTS doc_fts_ai AFTER INSERT ON doc_chunks BEGIN
+    INSERT INTO doc_fts(rowid, text, path) VALUES (new.rowid, new.text, new.path);
+END;
+CREATE TRIGGER IF NOT EXISTS doc_fts_ad AFTER DELETE ON doc_chunks BEGIN
+    DELETE FROM doc_fts WHERE rowid = old.rowid;
+END;
+CREATE TRIGGER IF NOT EXISTS doc_fts_au AFTER UPDATE ON doc_chunks BEGIN
+    DELETE FROM doc_fts WHERE rowid = old.rowid;
+    INSERT INTO doc_fts(rowid, text, path) VALUES (new.rowid, new.text, new.path);
+END;
+"""
+
+# Content extraction bounds: bounded bulk indexing, never a whole disk.
+CONTENT_MAX_FILE_BYTES = 20 * 1024 * 1024   # skip files larger than 20MB
+CONTENT_CHUNK_CHARS = 800                   # overlapping slices
+CONTENT_CHUNK_OVERLAP = 100
+CONTENT_MAX_CHARS_PER_FILE = 200000         # cap extracted text per document
+CONTENT_DEFAULT_MAX_FILES = 400             # per indexing run
+CONTENT_MAX_FILES_CAP = 5000
+
+
+def _content_fingerprint(size, mtime):
+    """mtime/size fingerprint for incremental re-indexing."""
+    return "%d:%d" % (int(size), int(mtime * 1_000_000))
+
+
+def _slice_text(text, size=CONTENT_CHUNK_CHARS, overlap=CONTENT_CHUNK_OVERLAP):
+    """Split text into overlapping chunks; whitespace/empties dropped."""
+    text = str(text or "")
+    if not text.strip():
+        return []
+    size = max(200, min(4000, int(size)))
+    overlap = max(0, min(size // 2, int(overlap)))
+    step = size - overlap
+    chunks = []
+    start = 0
+    total = len(text)
+    while start < total:
+        chunk = text[start:start + size].strip()
+        if chunk:
+            chunks.append(chunk)
+        if start + size >= total:
+            break
+        start += step
+    return chunks
 
 # Never walk into these even when a user folder contains them.
 SKIP_DIRS = {
@@ -136,8 +208,10 @@ class FileIndex:
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA synchronous=NORMAL")
         self._fts_enabled = False
+        self._content_fts_enabled = False
         with self._lock:
             self._conn.executescript(SCHEMA)
+            self._conn.executescript(CONTENT_SCHEMA)
             try:
                 self._conn.executescript(FTS_SCHEMA)
                 self._conn.execute(
@@ -150,6 +224,16 @@ class FileIndex:
                 # FTS5/trigram is optional.  Do not break search on a build
                 # without it; LIKE remains the compatibility path.
                 self._fts_enabled = False
+            try:
+                self._conn.executescript(CONTENT_FTS_SCHEMA)
+                self._conn.execute(
+                    "INSERT INTO doc_fts(rowid, text, path) "
+                    "SELECT rowid, text, path FROM doc_chunks "
+                    "WHERE rowid NOT IN (SELECT rowid FROM doc_fts)"
+                )
+                self._content_fts_enabled = True
+            except sqlite3.OperationalError:
+                self._content_fts_enabled = False
             self._conn.commit()
 
     def _meta(self, key, default=""):
@@ -171,12 +255,20 @@ class FileIndex:
     def status(self):
         with self._lock:
             count = self._conn.execute("SELECT COUNT(*) AS n FROM files").fetchone()["n"]
+            try:
+                cfiles = self._conn.execute("SELECT COUNT(*) AS n FROM doc_state").fetchone()["n"]
+                cchunks = self._conn.execute("SELECT COUNT(*) AS n FROM doc_chunks").fetchone()["n"]
+            except sqlite3.OperationalError:
+                cfiles, cchunks = 0, 0
         return {
             "indexed_count": int(count),
             "last_scan": float(self._meta("last_scan", "0") or 0),
             "roots": self._meta("roots", "").split("\n") if self._meta("roots", "") else [],
             "database": self.path,
             "fts5": bool(self._fts_enabled),
+            "content_files": int(cfiles),
+            "content_chunks": int(cchunks),
+            "content_fts": bool(self._content_fts_enabled),
         }
 
     def ensure_indexed(self, max_age=300, max_files=50000, roots=None):
@@ -432,6 +524,233 @@ class FileIndex:
                 )
                 self._conn.commit()
         return results
+
+    def index_content(self, roots=None, max_files=CONTENT_DEFAULT_MAX_FILES,
+                      require_user_root=True):
+        """Extract text from supported documents already in the metadata index.
+
+        Only files recorded in ``files`` (i.e. seen during a bounded scan of
+        the given/user roots) are considered.  Each file is re-extracted only
+        when its size/mtime fingerprint changed.  Extraction failures are
+        recorded per-file and never abort the run.  Returns a report with
+        counters; the caller decides whether to surface it.
+        """
+        from . import document_reader  # lazy: document_reader imports file_index
+
+        max_files = max(1, min(CONTENT_MAX_FILES_CAP, int(max_files or CONTENT_DEFAULT_MAX_FILES)))
+        if roots:
+            wanted = []
+            for raw in roots:
+                try:
+                    wanted.append(os.path.normcase(os.path.realpath(str(raw))))
+                except OSError:
+                    continue
+        else:
+            wanted = None
+
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT path, name, ext, size, mtime, root FROM files ORDER BY mtime DESC"
+            ).fetchall()
+            states = {
+                str(r["path"]): r for r in self._conn.execute(
+                    "SELECT path, fingerprint FROM doc_state"
+                ).fetchall()
+            }
+        candidates = []
+        for row in rows:
+            path = str(row["path"])
+            ext = str(row["ext"] or "")
+            if ext not in (document_reader.TEXT_EXTENSIONS
+                           | document_reader.OFFICE_EXTENSIONS
+                           | document_reader.PDF_EXTENSIONS):
+                continue
+            if wanted is not None:
+                try:
+                    root_key = os.path.normcase(os.path.realpath(str(row["root"])))
+                except OSError:
+                    continue
+                if root_key not in wanted:
+                    continue
+            if int(row["size"] or 0) > CONTENT_MAX_FILE_BYTES:
+                continue
+            fingerprint = _content_fingerprint(row["size"], row["mtime"])
+            state = states.get(path)
+            if state is not None and str(state["fingerprint"]) == fingerprint:
+                continue
+            candidates.append((path, fingerprint, ext))
+
+        indexed = 0
+        skipped = 0
+        failed = 0
+        chunks_written = 0
+        for path, fingerprint, _ext in candidates[:max_files]:
+            try:
+                text = document_reader.extract_full_text(
+                    path, max_chars=CONTENT_MAX_CHARS_PER_FILE,
+                    ocr_enabled=False, require_user_root=require_user_root,
+                )
+                chunks = _slice_text(text)
+            except (document_reader.DocumentError, OSError, ValueError):
+                failed += 1
+                chunks = None
+                error = "无法提取内容"
+            else:
+                error = ""
+            with self._lock:
+                self._conn.execute("DELETE FROM doc_chunks WHERE path=?", (path,))
+                if chunks is None:
+                    self._conn.execute(
+                        "INSERT INTO doc_state(path, fingerprint, chunks, error) "
+                        "VALUES (?, ?, 0, ?) ON CONFLICT(path) DO UPDATE SET "
+                        "fingerprint=excluded.fingerprint, chunks=0, error=excluded.error",
+                        (path, fingerprint, error),
+                    )
+                else:
+                    self._conn.executemany(
+                        "INSERT INTO doc_chunks(path, chunk_index, text) VALUES (?, ?, ?)",
+                        [(path, i, chunk) for i, chunk in enumerate(chunks)],
+                    )
+                    self._conn.execute(
+                        "INSERT INTO doc_state(path, fingerprint, chunks, error) "
+                        "VALUES (?, ?, ?, '') ON CONFLICT(path) DO UPDATE SET "
+                        "fingerprint=excluded.fingerprint, chunks=excluded.chunks, error=''",
+                        (path, fingerprint, len(chunks)),
+                    )
+                    chunks_written += len(chunks)
+                    indexed += 1
+            self._conn.commit()
+
+        # Prune content rows for files no longer in the metadata index.
+        pruned = 0
+        with self._lock:
+            live = {str(r["path"]) for r in self._conn.execute("SELECT path FROM files")}
+            stale = [p for p in states if p not in live]
+            for path in stale:
+                self._conn.execute("DELETE FROM doc_chunks WHERE path=?", (path,))
+                self._conn.execute("DELETE FROM doc_state WHERE path=?", (path,))
+                pruned += 1
+            self._conn.commit()
+
+        return {
+            "candidates": len(candidates),
+            "indexed": indexed,
+            "failed": failed,
+            "skipped": skipped,
+            "chunks_written": chunks_written,
+            "pruned": pruned,
+            "limited": len(candidates) > max_files,
+        }
+
+    def search_content(self, query="", extension="", days=None, limit=20):
+        """Find files by text inside them.  Returns path + matched snippet.
+
+        Falls back to LIKE when FTS5 is unavailable.  Only files still present
+        in the metadata index and on disk are returned.
+        """
+        query = str(query or "").strip()[:200]
+        if not query:
+            return []
+        extension = str(extension or "").strip().lower()
+        if extension and not extension.startswith("."):
+            extension = "." + extension
+        extension = extension[:20]
+        limit = max(1, min(30, int(limit or 20)))
+        if days is not None:
+            try:
+                days = max(1, min(3650, int(days)))
+            except (TypeError, ValueError):
+                days = None
+
+        phrase = _fts_phrase(query)
+        fts_clauses = ["doc_fts MATCH ?"]
+        like_clauses = ["dc.text LIKE ? ESCAPE '\\'"]
+        fts_params = [phrase]
+        like_params = ["%" + _escape_like(query) + "%"]
+        if extension:
+            fts_clauses.append("f.ext=?")
+            like_clauses.append("f.ext=?")
+            fts_params.append(extension)
+            like_params.append(extension)
+        if days is not None:
+            cutoff = time.time() - days * 86400
+            fts_clauses.append("f.mtime>=?")
+            like_clauses.append("f.mtime>=?")
+            fts_params.append(cutoff)
+            like_params.append(cutoff)
+        fts_sql = (
+            "SELECT doc_fts.path, f.name, f.ext, f.size, f.mtime, doc_fts.text AS snippet "
+            "FROM doc_fts JOIN files f ON f.path=doc_fts.path WHERE "
+            + " AND ".join(fts_clauses) + " ORDER BY f.mtime DESC LIMIT ?"
+        )
+        like_sql = (
+            "SELECT dc.path, f.name, f.ext, f.size, f.mtime, dc.text AS snippet "
+            "FROM doc_chunks dc JOIN files f ON f.path=dc.path WHERE "
+            + " AND ".join(like_clauses) + " ORDER BY f.mtime DESC LIMIT ?"
+        )
+        with self._lock:
+            rows = []
+            if self._content_fts_enabled:
+                try:
+                    rows = self._conn.execute(
+                        fts_sql, fts_params + [limit * 4]
+                    ).fetchall()
+                except sqlite3.OperationalError:
+                    rows = []
+            if not rows:
+                rows = self._conn.execute(
+                    like_sql, like_params + [limit * 4]
+                ).fetchall()
+
+        results = []
+        missing = []
+        seen = set()
+        for row in rows:
+            path = str(row["path"])
+            if path in seen:
+                continue
+            if not os.path.isfile(path):
+                missing.append(path)
+                continue
+            seen.add(path)
+            stamp = float(row["mtime"] or 0)
+            results.append({
+                "name": str(row["name"]),
+                "path": path,
+                "extension": str(row["ext"]),
+                "size": int(row["size"] or 0),
+                "modified": time.strftime("%Y-%m-%d %H:%M", time.localtime(stamp)) if stamp else "",
+                "mtime": stamp,
+                "snippet": self._make_snippet(str(row["snippet"] or ""), query),
+                "match_type": "content",
+            })
+            if len(results) >= limit:
+                break
+        if missing:
+            with self._lock:
+                self._conn.executemany(
+                    "DELETE FROM files WHERE path=?", [(p,) for p in missing]
+                )
+                self._conn.execute("DELETE FROM doc_chunks WHERE path=?", [(p,) for p in missing])
+                self._conn.execute("DELETE FROM doc_state WHERE path=?", [(p,) for p in missing])
+                self._conn.commit()
+        return results
+
+    @staticmethod
+    def _make_snippet(chunk, query, width=180):
+        """Center the snippet on the first query occurrence."""
+        text = " ".join(str(chunk or "").split())
+        if not text:
+            return ""
+        needle = str(query or "").strip()
+        pos = text.lower().find(needle.lower()) if needle else -1
+        if pos < 0:
+            return text[:width] + ("…" if len(text) > width else "")
+        start = max(0, pos - width // 2)
+        end = min(len(text), start + width)
+        prefix = "…" if start > 0 else ""
+        suffix = "…" if end < len(text) else ""
+        return prefix + text[start:end] + suffix
 
     def close(self):
         with self._lock:
