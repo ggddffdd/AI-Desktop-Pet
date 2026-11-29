@@ -216,6 +216,16 @@ _ACTION_TOOL_SPECS = [
         ["direction"],
     ),
     _tool(
+        "set_volume",
+        "Set the Windows system master volume to an exact percentage (0-100) when the user names "
+        "a specific level, e.g. 'set volume to 30 percent'. Use adjust_volume only for one-step "
+        "up/down or mute. The previous level is remembered and can be restored via 'undo'. "
+        "Always ask the user to confirm before doing so.",
+        {"level": {"type": "integer", "minimum": 0, "maximum": 100,
+                   "description": "Target master volume percentage, 0 to 100."}},
+        ["level"],
+    ),
+    _tool(
         "open_settings",
         "Propose opening a specific allowlisted Windows Settings page after the user explicitly "
         "asks to open it. This only navigates to the page; the user makes changes themselves. "
@@ -853,6 +863,7 @@ _ACTION_META = {
     "open_app": ("high", "app", False),
     "focus_app": ("normal", "app", False),
     "adjust_volume": ("normal", "system", False),
+    "set_volume": ("normal", "system", True),  # v0.79.0：精确音量，旧值可撤销
     "open_settings": ("high", "settings", False),
     "open_file": ("high", "file", False),
     "type_text": ("high", "input", False),

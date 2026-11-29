@@ -28,6 +28,16 @@ def undo_prompt(name, value):
             f"将恢复刚才禁用的启动项：\n\n{value.get('name', '')}\n\n"
             "按原命令和类型写回当前用户的启动清单。",
         )
+    if name == "set_volume":
+        # v0.79.0：旧音量经 undo_receipt 存进 value["result"]["backup"]，
+        # 缺这个凭据就不能撤销——绝不猜一个「大约 50%」去改用户系统。
+        backup = _backup_of(value)
+        if backup is None:
+            return None
+        return (
+            "撤销音量调整",
+            f"将把系统音量恢复到调整前的 {backup}%。",
+        )
     if name in {"append_text_file", "overwrite_text_file", "xlsx_write_cells", "docx_write_text"}:
         path = value.get("path")
         if not path or not _backup_of(value):

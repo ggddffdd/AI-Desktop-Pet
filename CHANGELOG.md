@@ -1,5 +1,14 @@
 # 更新日志
 
+## v0.79.0 — 2026-11-29 — 精确音量 set_volume：真机暴露缺口后补齐
+
+大哥真机用本地语音说「把音量调到 30%」，小伴如实回答音量工具只有上/下一格和静音、做不到精确值。按大哥拍板补上精确音量能力。
+
+- **新引擎 `app/system_volume.py`**：pycaw 封装 Windows Core Audio 默认输出设备的 0–100 百分比读写（真机实测读 49 → 设 42 读回 42 → 还原 49）。pycaw 纯 Python、只依赖 comtypes/psutil（都已进包）；新增进 `requirements.txt` 与 spec `hiddenimports`（pycaw + comtypes，函数内延迟导入静态扫不到）。
+- **接线 `set_volume` 动作全套**：`capabilities.py` 加 tool schema（level 0–100 整数）+ `_ACTION_META`（normal/system/可撤销）；`actions.py` 加 validate/revalidate/execute/verify/undo——执行前读旧值存 `undo_receipt`，执行后回读比对，撤销从 `value["result"]["backup"]` 恢复旧音量（缺凭据拒绝、绝不猜值）；`ACTION_NAMES` 单一来源同步。风险分级 normal（可批量免逐项确认），工具数 94→95、动作数 60→61。
+- **提示词分流铁律**：说具体百分比用 `set_volume`，「大声点/小声点」用 `adjust_volume`；禁止反复按档假装设成某个百分比、禁止只口头建议手动拖。`prompts.py`/`audit_panel.py`/`undo_prompt.py` 同步中文标签与撤销文案（更新两处工具数/动作数判据，改判据不删判据）。
+- **验证**：新增 `tests/test_set_volume.py` 15 条（纯逻辑 mock pycaw + 真机读写还原一条）；变异 `tools/mutation_check_v079.py` **7/7 改坏必红**；全量 **2291 passed, 3 skipped**。
+
 ## v0.78.0 — 2026-11-29 — 本地离线语音识别（SenseVoice）：整条语音链路不再依赖 API Key
 
 大哥从 AI PC 能力版图报告中拍板「本地离线 ASR」方向。落地后唤醒词 / 声纹 / 录音 / 转写全部在本机完成，**断网可用、零 API 费用、与模型供应商无关**，云端 DeepSeek 转写保留为可选档。

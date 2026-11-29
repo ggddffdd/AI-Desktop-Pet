@@ -17,6 +17,7 @@ class UndoPromptTests(unittest.TestCase):
             "move_path": {"src": "C:/a", "dst": "C:/b"},
             "xlsx_write_cells": {"path": "C:/x.xlsx", "result": {"backup": "C:/x.bak"}},
             "docx_write_text": {"path": "C:/x.docx", "result": {"backup": "C:/x.bak"}},
+            "set_volume": {"level": 30, "result": {"backup": "49"}},
         }
         for name in actions.UNDOABLE_ACTIONS:
             self.assertIn(name, samples, f"测试缺样例：{name}")

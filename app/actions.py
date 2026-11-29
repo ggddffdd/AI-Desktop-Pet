@@ -138,7 +138,7 @@ ACTION_NAMES = {
     "open_website", "browser_navigate", "browser_click", "browser_fill",
     "bsk_session_start", "bsk_session_stop", "bsk_navigate", "bsk_click", "bsk_fill",
     "clipboard_write", "clipboard_write_files", "start_menu_open", "window_control", "media_control",
-    "open_app", "focus_app", "adjust_volume", "open_settings", "open_file",
+    "open_app", "focus_app", "adjust_volume", "set_volume", "open_settings", "open_file",
     "type_text", "create_text_file", "clean_temp_files",
     "end_process", "toggle_startup", "rebuild_index", "network_repair", "sfc_scan",
     "firewall_rule_lookup", "set_power_plan",  # v0.63.0：切换电源计划
@@ -174,6 +174,7 @@ def __getattr__(name):
 UNDOABLE_ACTIONS = {
     "create_text_file", "append_text_file", "overwrite_text_file",
     "make_dir", "copy_file", "move_path", "xlsx_write_cells", "docx_write_text",
+    "set_volume",  # v0.79.0：精确音量，旧值存 undo_receipt，可一键恢复
 }
 OPENABLE_EXTENSIONS = {
     ".txt", ".md", ".csv", ".json", ".log", ".pdf",
@@ -337,6 +338,12 @@ def validate(name, arguments):
         labels = {"up": "系统音量增加一档", "down": "系统音量降低一档", "mute": "切换系统静音状态"}
         return labels[direction], direction
 
+    if name == "set_volume":
+        # v0.79.0：精确音量。level 必须是 0-100 整数，复用引擎的纯校验函数。
+        from . import system_volume
+        level = system_volume.clamp_level(arguments.get("level"))
+        return f"把系统音量设置为 {level}%", {"level": level}
+
     if name == "open_settings":
         page = arguments.get("page")
         if not isinstance(page, str) or page not in SETTINGS_PAGES:
@@ -422,6 +429,9 @@ def revalidate(name, value):
         return validate(name, {"app": value})
     if name == "adjust_volume":
         return validate(name, {"direction": value})
+    if name == "set_volume":
+        # value 可能带执行回写的 result；复核只认 level，避免旧值凭据干扰目标比对。
+        return validate(name, {"level": value.get("level") if isinstance(value, dict) else value})
     if name == "open_settings":
         if not isinstance(value, dict):
             raise ValueError("Windows 设置页面参数无效")
@@ -738,6 +748,18 @@ def undo(name, value):
     """
     import stat
 
+    if name == "set_volume":
+        # v0.79.0：旧音量存在 undo_receipt → main.py 注入 value["result"]["backup"]。
+        # 信息不全时拒绝撤销，绝不猜一个「大约 50%」去改用户系统。
+        from . import system_volume
+        backup = value.get("result", {}).get("backup") if isinstance(value, dict) else None
+        try:
+            old = system_volume.clamp_level(backup)
+        except ValueError:
+            raise ValueError("撤销音量所需的旧值不完整")
+        actual = system_volume.set_volume(old)
+        return f"已把系统音量恢复到调整前的 {actual}%。"
+
     if name != "create_text_file":
         raise ValueError("该操作不支持撤销")
     if not isinstance(value, dict):
@@ -843,6 +865,17 @@ def verify(name, value):
         return None, "已执行：系统已受理打开文件的请求；由哪个程序打开没有自动验证。"
     if name == "adjust_volume":
         return None, "已执行：音量按键已发出；当前音量没有自动验证。"
+    if name == "set_volume":
+        # 精确音量在 execute 里已读回实际值，这里再独立回读一次作为验证结论。
+        from . import system_volume
+        try:
+            actual = system_volume.get_volume()
+        except Exception as exc:
+            return None, f"执行后无法回读音量：{exc}"
+        target = value.get("level") if isinstance(value, dict) else value
+        if actual == target:
+            return True, f"已回读确认音量为 {actual}%。"
+        return False, f"音量回读为 {actual}%，与目标的 {target}% 不一致，请目视核对。"
     if name == "type_text":
         return None, "已执行：文字已模拟键盘输入；输入框里的实际内容没有自动验证。"
 
@@ -962,6 +995,17 @@ def execute(name, value):
         ctypes.windll.user32.keybd_event(vk, 0, 0, 0)
         ctypes.windll.user32.keybd_event(vk, 0, 0x0002, 0)  # KEYEVENTF_KEYUP
         return {"up": "系统音量已增加一档。", "down": "系统音量已降低一档。", "mute": "已切换系统静音状态。"}[value]
+    if name == "set_volume":
+        # v0.79.0：先读旧值存 undo_receipt（经 main.py 注入 value["result"]["backup"]），
+        # 再设置。失败不吞——COM 异常由引擎转成可读中文抛给调用方。
+        from . import system_volume
+        old = system_volume.get_volume()
+        level = system_volume.clamp_level(value["level"])
+        actual = system_volume.set_volume(level)
+        return {
+            "message": f"系统音量已从 {old}% 调整为 {actual}%。",
+            "backup": str(old),  # 撤销凭据：旧音量百分比
+        }
     if name == "open_settings":
         page = value.get("page") if isinstance(value, dict) else None
         if page not in SETTINGS_PAGES or value.get("uri") != SETTINGS_PAGES[page][1]:

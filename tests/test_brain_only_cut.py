@@ -28,7 +28,7 @@ from app import ai_client, capabilities
 UNLOCKED = frozenset({
     "open_website", "browser_navigate", "browser_click", "browser_fill",
     "clipboard_write", "start_menu_open", "window_control", "media_control",
-    "open_app", "focus_app", "adjust_volume", "open_file", "type_text",
+    "open_app", "focus_app", "adjust_volume", "set_volume", "open_file", "type_text",
     "create_text_file", "append_text_file", "overwrite_text_file", "make_dir",
     "copy_file", "move_path", "delete_path", "xlsx_write_cells", "docx_write_text",
     "send_hotkey", "ui_click", "ui_select", "ui_fill", "mouse_click",
@@ -96,7 +96,8 @@ class BrainSubsetTests(unittest.TestCase):
         # v0.73.0 加入 send_mail（QQ 邮箱发信）：57 → 58；
         # v0.74.0 加入 create_calendar_event（QQ 邮箱日历新建日程）：58 → 59；
         # v0.75.0 加入 delete_calendar_event（QQ 邮箱日历删除日程）：59 → 60
-        self.assertEqual(len(capabilities.brain_action_names()), 60)
+        # v0.79.0 加入 set_volume（精确音量百分比，亲手干活）：60 → 61
+        self.assertEqual(len(capabilities.brain_action_names()), 61)
 
     def test_brain_action_names_equals_registry_minus_empty(self):
         self.assertEqual(
@@ -118,8 +119,8 @@ class BrainSubsetTests(unittest.TestCase):
         # v0.73.0 常驻新增 send_mail（QQ 邮箱发信）= 58；
         # v0.74.0 常驻新增 create_calendar_event（QQ 邮箱日历新建日程）= 59，
         # v0.75.0 常驻新增 delete_calendar_event（QQ 邮箱日历删除日程）= 60，
-        # 无交集、无遗漏。
-        self.assertEqual(len(capabilities.action_names()), 60)
+        # v0.79.0 加入 set_volume（精确音量百分比）= 61，无交集、无遗漏。
+        self.assertEqual(len(capabilities.action_names()), 61)
         self.assertFalse(UNLOCKED & ALWAYS_ON)
         self.assertEqual(UNLOCKED | ALWAYS_ON, capabilities.action_names())
 
@@ -182,9 +183,10 @@ class BrainToolSurfaceTests(unittest.TestCase):
         # v0.74.0 加入 create_calendar_event 动作 + list_calendars/list_calendar_events
         # 两个只读工具（QQ 邮箱日历，CalDAV）；
         # v0.75.0 加入 delete_calendar_event 动作（QQ 邮箱日历删除日程，无新只读工具）。
+        # v0.79.0 加入 set_volume 动作（精确音量百分比，无新只读工具）。
         # 方法名保留旧名，避免变异脚本按名定位失效。
-        self.assertEqual(len(ai_client.TOOLS), 94)
-        self.assertEqual(len(_tool_names(ai_client.TOOLS)), 94)
+        self.assertEqual(len(ai_client.TOOLS), 95)
+        self.assertEqual(len(_tool_names(ai_client.TOOLS)), 95)
 
     def test_propose_plan_enum_is_full_actions(self):
         spec = next(

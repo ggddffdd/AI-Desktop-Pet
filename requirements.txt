@@ -15,3 +15,4 @@ edge-tts>=7.0
 send2trash>=1.8
 pypinyin>=0.49
 caldav>=2.0  # QQ 邮箱日历（CalDAV），v0.74.0 引入，本项目首个非标准库第三方依赖
+pycaw>=2024.8.0  # v0.79.0 精确音量（Core Audio 封装），依赖 comtypes/psutil

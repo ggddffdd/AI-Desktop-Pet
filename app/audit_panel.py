@@ -25,6 +25,7 @@ ACTION_LABELS = {
     "open_app": "打开应用",
     "focus_app": "切换窗口",
     "adjust_volume": "调整音量",
+    "set_volume": "精确设置音量",
     "open_settings": "打开设置",
     "browser_navigate": "浏览器导航",
     "browser_click": "点击网页",

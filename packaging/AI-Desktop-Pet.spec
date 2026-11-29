@@ -57,6 +57,12 @@ hiddenimports = [
     "send2trash",
     # v0.54.0 network_diag.listening_ports 内延迟导入，显式收录确保进包
     "psutil",
+    # v0.79.0 精确音量：system_volume 内延迟导入 pycaw，静态扫描扫不到，
+    # 显式收录 pycaw 及其传递依赖 comtypes（psutil 已在上方）
+    "pycaw",
+    "pycaw.pycaw",
+    "comtypes",
+    "comtypes.client",
     "aiohttp",
     # v0.50.0 画面文字定位默认引擎（离线开源 RapidOCR）
     "cv2",
