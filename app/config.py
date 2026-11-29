@@ -116,6 +116,13 @@ DEFAULTS = {
         "recall_max_items": 2,
         "recall_max_chars": 600,
     },
+    # v0.83.0：MCP 客户端（默认关闭、无 server，行为和 v0.82 完全一致）。
+    # enabled=true 且配了 servers 才挂载外部工具；所有外部工具按高风险逐项确认。
+    # transport: stdio（本地进程）/ streamable-http / sse。
+    "mcp": {
+        "enabled": False,
+        "servers": {},
+    },
     "permissions": {
         "apps": ["notepad", "calculator", "explorer", "paint"],
         "web_domains": [],
@@ -409,7 +416,7 @@ def _apply_env_api_key(data):
 # 提取成纯函数，便于测试直接验证归一化行为，不依赖 patch 全局路径造成测试污染。
 _SECTION_KEYS = (
     "ai", "pet", "system", "permissions", "reminders",
-    "background", "delegate", "agent", "proactive",
+    "background", "delegate", "agent", "proactive", "mcp",
 )
 
 

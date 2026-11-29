@@ -14,7 +14,7 @@ import uuid
 
 from PySide6.QtCore import QThread, Signal
 
-from . import agent_loop_guard, capabilities, delegate_gui, intent, maintenance_health, net, providers, task_resume, usage as usage_utils, workflow
+from . import agent_loop_guard, capabilities, delegate_gui, intent, maintenance_health, mcp_bridge, mcp_client, net, providers, task_resume, usage as usage_utils, workflow
 from .agent_runtime import AgentRuntime
 from .action_result import normalize_action_result
 from .provider_adapter import ProviderAdapter
@@ -649,6 +649,14 @@ class ChatWorker(QThread):
             # v0.77.0：按需工具路由（默认关 → 全量；开且单领域明确 → 裁剪）。
             # 每轮按最新用户文本算一次，纯函数无副作用。
             routed_tools = select_tools(self.config, _latest_user_text(messages))
+            # v0.83.0：MCP 动态工具——只发现+暴露一次（幂等），失败静默降级，
+            # 不影响内置工具面。MCP 工具已注册成 high 风险动作，走同一确认闸门。
+            if mcp_client.mcp_enabled(self.config):
+                try:
+                    mcp_bridge.enable_mcp(self.config)
+                    routed_tools = mcp_bridge.visible_tool_specs(routed_tools)
+                except Exception:
+                    pass  # 外部 server 挂掉不能拖垮对话主循环
             if system_cfg.get("enable_intent_recognition", False):
                 user_text = _latest_user_text(messages)
                 if user_text:

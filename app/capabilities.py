@@ -1656,8 +1656,19 @@ def is_high_risk(name):
 
 
 def high_risk_names():
-    """当前所有高风险动作名；用于确认文案，避免和权威清单漂移。"""
-    return tuple(sorted(name for name, meta in _ACTION_META.items() if meta[0] == "high"))
+    """当前所有高风险动作名；用于确认文案，避免和权威清单漂移。
+
+    v0.83.0：并入动态注册的 MCP 工具（它们 risk=high、逐项确认、auto 不豁免），
+    否则 trust.py 的 HIGH_RISK_ACTIONS 代理会漏掉外部工具。静态表仍是内置动作的权威源。
+    """
+    names = {name for name, meta in _ACTION_META.items() if meta[0] == "high"}
+    for name in _REGISTRY.names():
+        try:
+            if _REGISTRY.get(name).high_risk:
+                names.add(name)
+        except ValueError:
+            continue
+    return tuple(sorted(names))
 
 
 def value_key(value):

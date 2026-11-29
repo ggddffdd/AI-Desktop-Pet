@@ -120,9 +120,25 @@ hiddenimports = [
     "winsdk.windows.media.control",
     "winsdk.windows.media.ocr",
     "winsdk.windows.storage.streams",
+    # v0.83.0 MCP 客户端：mcp_client 内延迟导入 mcp（ClientSession/stdio_client/streamable_http/sse），
+    # 静态扫描扫不到，显式收录 mcp 及其传递依赖（anyio/httpx/pydantic/jsonschema 等），
+    # 否则源码能跑、打包后 MCP 工具静默失效（项目多次踩过这类坑）。
+    "mcp",
+    "anyio",
+    "httpx",
+    "httpx_sse",
+    "pydantic",
+    "pydantic_settings",
+    "jsonschema",
+    "sse_starlette",
+    "starlette",
+    "uvicorn",
+    "multipart",
+    "app.mcp_client",
+    "app.mcp_bridge",
 ]
 
-for package in ("sherpa_onnx", "edge_tts", "rapidocr_onnxruntime", "shapely", "cv2", "caldav"):
+for package in ("sherpa_onnx", "edge_tts", "rapidocr_onnxruntime", "shapely", "cv2", "caldav", "mcp"):
     try:
         package_datas, package_binaries, package_hidden = collect_all(package)
         datas += package_datas

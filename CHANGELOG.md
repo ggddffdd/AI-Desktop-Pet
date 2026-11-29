@@ -1,5 +1,16 @@
 # 更新日志
 
+## v0.83.0 — 2026-11-30 — MCP 客户端 + 工具动态挂载：外部能力即插即用
+
+补 AI PC 差距报告里价值/工程都最大的一项。此前小伴 103 个工具全内置、每轮全塞给模型；MCP 让它能接飞书/GitHub/笔记/文件系统等外部 server 的工具，用多少挂多少。
+
+- **官方 MCP SDK**：`mcp==1.26.0`（与本机 browser-use 配套，避免版本冲突），支持 stdio / streamable-http / sse 三种传输。真库端到端实测握手→工具发现→调用通过；第三方库不靠 mock 验证（项目铁律）。SDK 缺失时降级为不可用、不影响主程序启动。
+- **app/mcp_client.py（核心，纯逻辑无 Qt 依赖）**：配置解析（server 名/传输/超时/command 注入严格校验，禁 shell 语义）、`mcp__{server}__{tool}` 命名空间与反查、外部 inputSchema 清洗（强制 object + additionalProperties=False）、SDK 同步桥（独立线程 `anyio.run` + join 超时，**绝不在 Qt 主线程跑 loop**）、超时/崩溃/未配置一律结构化降级不抛异常。
+- **app/mcp_bridge.py（动态挂载）**：发现的外部工具注册成 `Capability`（risk=high、scope_kind=mcp、undoable=False），自动复用内置动作同一套确认闸门/审计/value_key 目标复核/熔断，不另起平行机制；`high_risk_names()` 并入注册表使 trust.py 也认；幂等注册/清理、默认全关、失败静默跳过（一个 server 挂了不影响其它工具）。
+- **接线**：config 加 `mcp` 段（默认关）+ `_SECTION_KEYS`；ai_client 每轮发现并合并 MCP 工具（不参与内置领域裁剪）；prompts 标签（`mcp__fs__read_file`→「外部工具 fs.read_file」）+ 系统提示词 MCP 铁律；requirements + spec hiddenimports/collect_all 收 mcp 及传递依赖（防打包后静默失效）。
+- **确认策略（大哥拍板）**：全部外部工具逐项确认、auto 档不豁免、不可撤销（不谎报能撤销）。配置入口先走 `config.example.json` 示例（设置页可视化留后续）。
+- **验证**：新增 tests/test_mcp_client.py 18 条；真机 E2E `tools/e2e_v083_live.py` **11/11**（真 stdio server，非 mock）；变异 `tools/mutation_check_v083.py` **8/8 改坏必红**；全量 **2367 passed / 3 skipped**（655 subtests）。
+
 ## v0.82.0 — 2026-11-30 — 桌面操控补齐：全局窗口列表 + 键鼠原语（滚轮/拖拽/双击/右键）
 
 补 AI PC 差距报告里的「桌面操控补齐」缺口。此前 `window_control` 只认前台窗口 + 四个内置应用，提示词一边让模型切微信一边又说"不能按任意标题激活"，自相矛盾；键鼠只有 `mouse_click`，长列表/表格/PDF 卡住只能让用户手动。

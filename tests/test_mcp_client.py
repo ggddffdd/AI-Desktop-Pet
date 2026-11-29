@@ -1,0 +1,224 @@
+"""v0.83.0 MCP 客户端 + 工具动态挂载的判据测试。
+
+覆盖：配置解析/命名空间/工具 schema 清洗/调用降级/动态注册/确认闸门接线/降级不污染。
+真 SDK 端到端（stdio 握手发现调用）见 tools/e2e_v083_live.py，不在单测里跑外部进程。
+"""
+import json
+import unittest
+
+from app import capabilities, mcp_bridge, mcp_client
+from app.brain import prompts
+from app import config as config_mod
+
+
+def _cfg(enabled=True, servers=None):
+    return {"mcp": {"enabled": enabled, "servers": servers if servers is not None else {}}}
+
+
+def _stdio(name="srv", tool="ping"):
+    return {name: {"transport": "stdio", "command": "python", "args": ["-c", "pass"], "timeout": 20}}
+
+
+class FakeTool:
+    def __init__(self, name, description="", schema=None):
+        self.name = name
+        self.description = description
+        self.inputSchema = schema if schema is not None else {"type": "object", "properties": {}, "required": []}
+
+
+class McpConfigTests(unittest.TestCase):
+    def test_default_disabled(self):
+        self.assertFalse(mcp_client.mcp_enabled(_cfg(enabled=False)))
+        # 开关打开但没有 server 时，mcp_enabled 只看开关；discover 结果为空由下方判据覆盖。
+        self.assertTrue(mcp_client.mcp_enabled(_cfg(enabled=True)))
+        self.assertEqual(mcp_client.discover_tools(_cfg(enabled=True)), [])
+        loaded = config_mod.load()
+        self.assertFalse(mcp_client.mcp_enabled(loaded))
+        self.assertIn("mcp", config_mod._SECTION_KEYS)
+
+    def test_parse_servers_valid_and_invalid(self):
+        cfg = _cfg(servers={
+            "good": {"transport": "stdio", "command": "npx", "args": ["-y", "x"]},
+            "bad_name!": {"transport": "stdio", "command": "npx"},
+            "bad_transport": {"transport": "telnet", "command": "npx"},
+            "shell_injection": {"transport": "stdio", "command": "npx & calc"},
+            "no_command": {"transport": "stdio"},
+            "http": {"transport": "sse", "url": "https://example.com/mcp", "headers": {"X": "1"}},
+        })
+        servers = mcp_client.parse_servers(cfg)
+        self.assertIn("good", servers)
+        self.assertIn("http", servers)
+        self.assertEqual(servers["http"]["transport"], "sse")
+        for bad in ("bad_name!", "bad_transport", "shell_injection", "no_command"):
+            self.assertNotIn(bad, servers)
+
+    def test_timeout_bounded(self):
+        servers = mcp_client.parse_servers(_cfg(servers={"s": {
+            "transport": "stdio", "command": "x", "timeout": 99999,
+        }}))
+        self.assertEqual(servers["s"]["timeout"], mcp_client._MAX_TIMEOUT)
+        servers = mcp_client.parse_servers(_cfg(servers={"s": {
+            "transport": "stdio", "command": "x", "timeout": "bad",
+        }}))
+        self.assertEqual(servers["s"]["timeout"], mcp_client._DEFAULT_TIMEOUT)
+
+
+class McpNamespaceTests(unittest.TestCase):
+    def test_qualified_roundtrip(self):
+        self.assertEqual(mcp_client.qualified_name("fs", "read_file"), "mcp__fs__read_file")
+        self.assertEqual(mcp_client.parse_qualified("mcp__fs__read_file"), ("fs", "read_file"))
+        self.assertEqual(mcp_client.parse_qualified("mcp__fs__a__b"), ("fs", "a__b"))
+
+    def test_parse_rejects_bad(self):
+        for bad in ("open_app", "mcp__", "mcp__fs", "mcp__bad!name__x", "mcp____x", None, 123):
+            self.assertIsNone(mcp_client.parse_qualified(bad))
+
+    def test_label_for_mcp_tool(self):
+        self.assertEqual(prompts.tool_label("mcp__fs__read_file"), "外部工具 fs.read_file")
+        self.assertEqual(prompts.tool_label("open_app"), prompts.TOOL_LABELS["open_app"])
+
+
+class McpSchemaTests(unittest.TestCase):
+    def test_sanitize_adds_prefix_and_closes_schema(self):
+        tool = FakeTool("read", "Read a file", {
+            "type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"],
+        })
+        spec = mcp_client.sanitize_tool_schema("fs", tool)
+        fn = spec["function"]
+        self.assertEqual(fn["name"], "mcp__fs__read")
+        self.assertIn("[MCP:fs]", fn["description"])
+        self.assertFalse(fn["parameters"]["additionalProperties"])
+        self.assertEqual(fn["parameters"]["required"], ["path"])
+
+    def test_sanitize_rejects_malformed_schema(self):
+        spec = mcp_client.sanitize_tool_schema("fs", FakeTool("bad", schema={"type": "array", "properties": 5, "required": "x"}))
+        params = spec["function"]["parameters"]
+        self.assertEqual(params["properties"], {})
+        self.assertEqual(params["required"], [])
+        self.assertIsNone(mcp_client.sanitize_tool_schema("fs", FakeTool("")))
+
+
+class McpDegradeTests(unittest.TestCase):
+    def test_call_rejects_unconfigured_and_disabled(self):
+        r = mcp_client.call_tool({"mcp": {"enabled": False}}, "mcp__srv__x", {})
+        self.assertFalse(r["ok"])
+        self.assertIn("未启用", r["error"])
+        r = mcp_client.call_tool(_cfg(servers=_stdio()), "not_mcp", {})
+        self.assertFalse(r["ok"])
+        r = mcp_client.call_tool(_cfg(servers=_stdio()), "mcp__ghost__x", {})
+        self.assertFalse(r["ok"])
+        self.assertIn("未配置", r["error"])
+
+    def test_injected_transport_discover_and_call(self):
+        cfg = _cfg(servers=_stdio())
+        def factory(name, spec, op, payload):
+            if op == "discover":
+                return [mcp_client.sanitize_tool_schema("srv", FakeTool("ping", "ping"))]
+            if op == "call":
+                return {"ok": True, "tool": payload["tool"], "text": "pong", "isError": False}
+            return None
+        specs = mcp_client.discover_tools(cfg, transport_factory=factory)
+        self.assertEqual(len(specs), 1)
+        self.assertEqual(specs[0]["function"]["name"], "mcp__srv__ping")
+        r = mcp_client.call_tool(cfg, "mcp__srv__ping", {}, transport_factory=factory)
+        self.assertTrue(r["ok"])
+        self.assertEqual(r["text"], "pong")
+
+    def test_discover_failure_does_not_raise(self):
+        cfg = _cfg(servers=_stdio())
+        def boom(name, spec, op, payload):
+            raise RuntimeError("server down")
+        self.assertEqual(mcp_client.discover_tools(cfg, transport_factory=boom), [])
+        r = mcp_client.call_tool(cfg, "mcp__srv__ping", {}, transport_factory=boom)
+        self.assertFalse(r["ok"])
+
+    def test_content_to_text(self):
+        class Res:
+            isError = True
+            class C:
+                type = "text"
+                text = "oops"
+            content = [C()]
+        text, is_err = mcp_client._content_to_text(Res())
+        self.assertTrue(is_err)
+        self.assertEqual(text, "oops")
+
+
+class McpBridgeTests(unittest.TestCase):
+    def tearDown(self):
+        mcp_bridge.unregister_mcp_tools()
+
+    def _factory(self):
+        def factory(name, spec, op, payload):
+            if op == "discover":
+                return [mcp_client.sanitize_tool_schema("srv", FakeTool("ping", "ping"))]
+            return {"ok": True, "tool": payload["tool"], "text": "pong", "isError": False}
+        return factory
+
+    def test_enable_registers_high_risk_action(self):
+        cfg = _cfg(servers=_stdio())
+        added = mcp_bridge.enable_mcp(cfg, transport_factory=self._factory())
+        self.assertIn("mcp__srv__ping", added)
+        self.assertIn("mcp__srv__ping", capabilities.action_names())
+        self.assertTrue(capabilities.is_high_risk("mcp__srv__ping"))
+        self.assertIn("mcp__srv__ping", capabilities.high_risk_names())
+        self.assertFalse(capabilities.has_undo("mcp__srv__ping"))  # 外部工具不谎报可撤销
+
+    def test_validate_and_revalidate_label(self):
+        cfg = _cfg(servers=_stdio())
+        mcp_bridge.enable_mcp(cfg, transport_factory=self._factory())
+        label, value = capabilities.validate("mcp__srv__ping", {"a": 1})
+        self.assertIn("外部工具", label)
+        self.assertIn("a", label)
+        self.assertEqual(value, {"a": 1})
+        label2, value2 = capabilities.revalidate("mcp__srv__ping", {"a": 1})
+        self.assertEqual(value2, {"a": 1})
+
+    def test_visible_tool_specs_merge(self):
+        cfg = _cfg(servers=_stdio())
+        mcp_bridge.enable_mcp(cfg, transport_factory=self._factory())
+        base = [t for t in prompts.TOOLS]
+        merged = mcp_bridge.visible_tool_specs(base)
+        names = [t["function"]["name"] for t in merged]
+        self.assertIn("mcp__srv__ping", names)
+        self.assertEqual(len(merged), len(base) + 1)
+        self.assertEqual(len(base), len(prompts.TOOLS))  # 不修改原列表
+
+    def test_high_risk_names_includes_registry_only_tool(self):
+        # 一条只在注册表、不在静态 _ACTION_META 的 high 工具；high_risk_names 必须
+        # 读注册表并入它（trust.py 的 HIGH_RISK_ACTIONS 代理依赖此行为）。
+        registry = capabilities.registry()
+        probe = "mcp__regonly__probe"
+        try:
+            cap = capabilities.Capability(
+                name=probe, risk="high", scope_kind="mcp",
+                tool={"type": "function", "function": {"name": probe, "description": "", "parameters": {}}},
+            )
+            registry.register(cap)
+            self.assertIn(probe, capabilities.high_risk_names())
+        finally:
+            registry._capabilities.pop(probe, None)
+
+    def test_unregister_is_idempotent_and_clean(self):
+        cfg = _cfg(servers=_stdio())
+        mcp_bridge.enable_mcp(cfg, transport_factory=self._factory())
+        self.assertTrue(mcp_bridge.is_mcp_tool("mcp__srv__ping"))
+        mcp_bridge.unregister_mcp_tools()
+        mcp_bridge.unregister_mcp_tools()
+        self.assertNotIn("mcp__srv__ping", capabilities.action_names())
+        self.assertNotIn("mcp__srv__ping", capabilities.high_risk_names())
+        self.assertEqual(mcp_bridge.registered_mcp_names(), [])
+
+    def test_disabled_mounts_nothing(self):
+        cfg = _cfg(enabled=False, servers=_stdio())
+        self.assertEqual(mcp_bridge.enable_mcp(cfg, transport_factory=self._factory()), [])
+        self.assertEqual(mcp_bridge.registered_mcp_names(), [])
+
+    def test_is_mcp_tool(self):
+        self.assertTrue(mcp_bridge.is_mcp_tool("mcp__srv__x"))
+        self.assertFalse(mcp_bridge.is_mcp_tool("open_app"))
+        self.assertFalse(mcp_bridge.is_mcp_tool(None))
+
+
+if __name__ == "__main__":
+    unittest.main()

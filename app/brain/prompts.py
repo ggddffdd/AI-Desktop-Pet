@@ -691,7 +691,15 @@ TOOL_LABELS = {
 
 def tool_label(name):
     """Human-readable progress label; never expose raw tool names to the user."""
-    return TOOL_LABELS.get(str(name or ""), "执行工具")
+    key = str(name or "")
+    # v0.83.0：MCP 外部工具名带前缀，转成可读标签（mcp__fs__read_file → 外部工具 fs.read_file）。
+    if key.startswith("mcp__"):
+        rest = key[5:]
+        if "__" in rest:
+            server, tool = rest.split("__", 1)
+            return f"外部工具 {server}.{tool}"
+        return "外部工具"
+    return TOOL_LABELS.get(key, "执行工具")
 
 
 SYSTEM_PROMPT = (
@@ -718,6 +726,11 @@ SYSTEM_PROMPT = (
     "只读感知（maintenance_checkup 统一体检、network_diagnose 网络诊断、系统状态/进程/磁盘/启动项/故障事件、observe_screen、get_active_window_text、"
     "read_ui_tree/ui_read_control/diagnose_uia、browser_read、search_files、read_document、"
     "clipboard_read、list_start_menu_apps、scan_temp_cleanup）。"
+    "外部工具（v0.83.0，名字以 mcp__ 开头，形如 mcp__服务器名__工具名）：只有用户在配置里启用了对应 MCP "
+    "server 才会出现，是接进来的第三方能力（如读写飞书/ notebooks / GitHub / 文件系统）。"
+    "它们和你内置工具一样可直接调用，但一律按高风险逐项确认，auto 档也不豁免；"
+    "调用后如实把返回结果告诉用户，外部工具没有本地验证手段，不要把返回文本当成本地已生效的证据。"
+    "不要凭印象编造 mcp__ 工具名——只用本轮 tools 列表里真实出现的那些。"
     "派单是可选手段，不是唯一出路：需要专门 Agent 的能力（命令行 Agent 跑批处理、GUI Agent 的专项任务），"
     "或用户明确点名「让 X 去干」时，才派给对应 Agent；普通操作你自己直接做更快。"
     "用户有些活自己说不清楚，你帮他想清楚：澄清意图、拆解任务；能自己做的就直接做，"

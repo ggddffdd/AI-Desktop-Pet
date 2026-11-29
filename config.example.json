@@ -155,5 +155,20 @@
     "min_chars": 40,
     "max_chars": 3000,
     "max_per_hour": 20
+  },
+  "mcp": {
+    "enabled": false,
+    "_说明": "MCP 外部工具（默认关）。enabled=true 才挂载；所有外部工具按高风险逐项确认，auto 档不豁免。server 名只用字母/数字/下划线/连字符，工具名自动加 mcp__ 前缀。",
+    "_传输类型": "stdio=本地进程（command+args+env+cwd）/ streamable-http=远程（url+headers）/ sse=远程（url+headers）",
+    "servers": {
+      "fs_example": {
+        "transport": "stdio",
+        "command": "npx",
+        "args": ["-y", "@modelcontextprotocol/server-filesystem", "D:\\notes"],
+        "env": {},
+        "cwd": "",
+        "timeout": 20
+      }
+    }
   }
 }
