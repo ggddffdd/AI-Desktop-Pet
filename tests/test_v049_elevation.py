@@ -39,6 +39,7 @@ _HIGH_RISK_SNAPSHOT = frozenset({
     "open_website", "open_app", "open_settings",
     "append_text_file", "overwrite_text_file", "make_dir", "copy_file",
     "move_path", "delete_path", "xlsx_write_cells", "docx_write_text",
+    "create_docx", "create_xlsx", "create_pptx", "create_pdf",  # v0.84.0 新建文档
     "delegate_cli", "delegate_gui", "agent_register",
     "sfc_scan",  # v0.59.0：系统文件只读校验，需管理员授权，逐项确认
     "firewall_rule_lookup",  # v0.59.0：防火墙规则按名查询，需管理员授权，逐项确认

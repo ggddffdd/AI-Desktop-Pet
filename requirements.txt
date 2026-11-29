@@ -8,6 +8,9 @@ Pillow>=10.0
 pypdf>=4.0
 pymupdf>=1.24
 reportlab>=4.0
+python-docx>=1.1  # v0.9.0 办公编辑 / v0.84.0 新建 docx（顶层依赖 lxml）
+openpyxl>=3.1  # v0.9.0 办公编辑 / v0.84.0 新建 xlsx
+python-pptx>=1.0  # v0.84.0 新建 pptx（依赖 lxml/Pillow/XlsxWriter）
 winsdk>=1.0.0b10; sys_platform == "win32"
 rapidocr-onnxruntime>=1.4; sys_platform == "win32"
 websocket-client>=1.6

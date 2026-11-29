@@ -48,6 +48,7 @@ _DOMAINS = {
         "create_text_file", "append_text_file", "overwrite_text_file",
         "make_dir", "copy_file", "move_path", "delete_path",
         "xlsx_write_cells", "docx_write_text",
+        "create_docx", "create_xlsx", "create_pptx", "create_pdf",  # v0.84.0
     }),
     "system": frozenset({
         "clean_temp_files", "end_process", "toggle_startup", "rebuild_index",
@@ -66,7 +67,8 @@ _DOMAIN_KEYWORDS = {
     "uia": ("窗口", "按钮", "控件", "点击", "填写", "微信", "qq", "软件界面",
             "click", "ui", "screen"),
     "file": ("文件", "文档", "excel", "word", "表格", "文件夹", "写入", "新建文档",
-             "file", "docx", "xlsx"),
+             "ppt", "演示", "幻灯片", "pdf", "创建文件",
+             "file", "docx", "xlsx", "pptx"),
     "system": ("系统", "网络", "磁盘", "进程", "启动项", "电源", "防火墙", "体检",
                "修复", "system", "disk", "network"),
 }

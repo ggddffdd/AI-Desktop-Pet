@@ -1,5 +1,15 @@
 # 更新日志
 
+## v0.84.0 — 2026-11-30 — 从零新建 docx/xlsx/pptx/pdf 四类办公文档
+
+补齐办公能力最后缺口：此前 `office_ops.py` 只能改已存在的文档（明确「不能新建」），本版新增 `app/document_creator.py` 支持从零创建四类文件。
+
+- **四个新动作**：`create_docx`（标题+段落）、`create_xlsx`（工作表+表头+数据行）、`create_pptx`（封面+每页标题要点）、`create_pdf`（标题+段落，reportlab 内置 STSong-Light 宋体，中文正常显示）。
+- **位置语义**：复用 `create_text_file` 的 location——`output`（小伴输出，默认）/ `desktop`（桌面），模型只能在这两处建。
+- **安全**：全部高风险逐项确认（auto 不豁免）、独占创建防覆盖（同名文件已存在或确认后出现即拒）、内容上限+控制字符校验+PDF XML 转义；撤销 = 新建文件移入回收站（可捡回）；写入失败清理半成品 fail closed。
+- **单一来源同步**：capabilities 工具表/_ACTION_META/引擎路由、actions.ACTION_NAMES/UNDOABLE_ACTIONS、tool_routes file 域、prompts 标签/提示词、confirm_detail 确认预览、undo_prompt 托盘文案全部更新；spec 收 pptx 及传递依赖；requirements 补齐 python-docx/openpyxl/python-pptx 声明。
+- **验证**：真库 API 实测（不靠 mock）；新测试 23 条；真机 E2E 25/25（真生成四格式+真读回+真回收站清理）；变异 8/8 改坏必红；全量回归 **2390 passed / 3 skipped**。工具数 103→107，动作 65→69。
+
 ## v0.83.0 — 2026-11-30 — MCP 客户端 + 工具动态挂载：外部能力即插即用
 
 补 AI PC 差距报告里价值/工程都最大的一项。此前小伴 103 个工具全内置、每轮全塞给模型；MCP 让它能接飞书/GitHub/笔记/文件系统等外部 server 的工具，用多少挂多少。

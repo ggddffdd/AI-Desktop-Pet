@@ -17,6 +17,10 @@ class UndoPromptTests(unittest.TestCase):
             "move_path": {"src": "C:/a", "dst": "C:/b"},
             "xlsx_write_cells": {"path": "C:/x.xlsx", "result": {"backup": "C:/x.bak"}},
             "docx_write_text": {"path": "C:/x.docx", "result": {"backup": "C:/x.bak"}},
+            "create_docx": {"path": "C:/new.docx"},
+            "create_xlsx": {"path": "C:/new.xlsx"},
+            "create_pptx": {"path": "C:/new.pptx"},
+            "create_pdf": {"path": "C:/new.pdf"},
             "set_volume": {"level": 30, "result": {"backup": "49"}},
         }
         for name in actions.UNDOABLE_ACTIONS:

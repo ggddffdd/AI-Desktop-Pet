@@ -17,7 +17,7 @@ import urllib.parse
 from dataclasses import dataclass
 from typing import Callable
 
-from . import actions, agent_register, browser, browser_skill, confirm_detail, delegate_cli, delegate_gui, file_ops, maintenance, office_ops, qq_calendar, qq_mail, site_registry, system_actions, ui_actions
+from . import actions, agent_register, browser, browser_skill, confirm_detail, delegate_cli, delegate_gui, document_creator, file_ops, maintenance, office_ops, qq_calendar, qq_mail, site_registry, system_actions, ui_actions
 
 
 def _tool(name, description, properties=None, required=None):
@@ -817,6 +817,75 @@ _ACTION_TOOL_SPECS = [
         ["path", "text"],
     ),
     _tool(
+        "create_docx",
+        "Create a brand-new .docx Word document under 小伴输出 (default) or Desktop. "
+        "Pass 'filename' ending in .docx, a 'title', and 'paragraphs' (array of text "
+        "strings). 'location' is 'output' (default) or 'desktop'. Refuses to overwrite "
+        "an existing file. The new file can be undone (moved to Recycle Bin). Cannot "
+        "edit existing documents—use docx_write_text for that.",
+        {
+            "filename": {"type": "string", "minLength": 1, "maxLength": 100},
+            "title": {"type": "string", "minLength": 1, "maxLength": 200},
+            "paragraphs": {"type": "array", "items": {"type": "string", "maxLength": 5000}, "minItems": 1, "maxItems": 200},
+            "location": {"type": "string", "enum": ["output", "desktop"]},
+        },
+        ["filename", "title", "paragraphs"],
+    ),
+    _tool(
+        "create_xlsx",
+        "Create a brand-new .xlsx spreadsheet under 小伴输出 (default) or Desktop. "
+        "Pass 'filename' ending in .xlsx, optional 'sheet' name, and 'rows' (array of "
+        "arrays; first row is the header). All rows must have equal column counts. "
+        "'location' is 'output' (default) or 'desktop'. Refuses to overwrite an "
+        "existing file. Cannot edit existing workbooks—use xlsx_write_cells for that.",
+        {
+            "filename": {"type": "string", "minLength": 1, "maxLength": 100},
+            "sheet": {"type": "string", "minLength": 1, "maxLength": 80},
+            "rows": {"type": "array", "items": {"type": "array", "items": {"type": ["string", "number"]}}, "minItems": 1, "maxItems": 1000},
+            "location": {"type": "string", "enum": ["output", "desktop"]},
+        },
+        ["filename", "rows"],
+    ),
+    _tool(
+        "create_pptx",
+        "Create a brand-new .pptx presentation under 小伴输出 (default) or Desktop. "
+        "Pass 'filename' ending in .pptx, a 'title' (cover slide), and 'slides' (array "
+        "of {title, bullets}, each bullets a non-empty array of strings). 'location' is "
+        "'output' (default) or 'desktop'. Refuses to overwrite an existing file.",
+        {
+            "filename": {"type": "string", "minLength": 1, "maxLength": 100},
+            "title": {"type": "string", "minLength": 1, "maxLength": 200},
+            "slides": {
+                "type": "array", "minItems": 1, "maxItems": 100,
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "title": {"type": "string", "minLength": 1, "maxLength": 200},
+                        "bullets": {"type": "array", "items": {"type": "string", "maxLength": 500}, "minItems": 1, "maxItems": 20},
+                    },
+                    "required": ["title", "bullets"],
+                },
+            },
+            "location": {"type": "string", "enum": ["output", "desktop"]},
+        },
+        ["filename", "title", "slides"],
+    ),
+    _tool(
+        "create_pdf",
+        "Create a brand-new .pdf document under 小伴输出 (default) or Desktop. "
+        "Pass 'filename' ending in .pdf, a 'title', and 'paragraphs' (array of text "
+        "strings). Chinese text uses built-in Song font and renders correctly. "
+        "'location' is 'output' (default) or 'desktop'. Refuses to overwrite an "
+        "existing file.",
+        {
+            "filename": {"type": "string", "minLength": 1, "maxLength": 100},
+            "title": {"type": "string", "minLength": 1, "maxLength": 200},
+            "paragraphs": {"type": "array", "items": {"type": "string", "maxLength": 5000}, "minItems": 1, "maxItems": 200},
+            "location": {"type": "string", "enum": ["output", "desktop"]},
+        },
+        ["filename", "title", "paragraphs"],
+    ),
+    _tool(
         "delegate_cli",
         "Delegate a task BY NAME to a local CLI agent (e.g. dsh), then return "
         "that agent's real stdout/stderr and exit code verbatim. The user must name the "
@@ -983,6 +1052,11 @@ _ACTION_META = {
     "delete_path": ("high", "file", False),
     "xlsx_write_cells": ("high", "file", True),
     "docx_write_text": ("high", "file", True),
+    # v0.84.0 从零新建四类办公文档：复用 create_text_file 的 location 语义 + 独占创建防覆盖。
+    "create_docx": ("high", "file", True),
+    "create_xlsx": ("high", "file", True),
+    "create_pptx": ("high", "file", True),
+    "create_pdf": ("high", "file", True),
     # v0.21.0 CLI 派单：以子进程执行外部 Agent，风险由被派 Agent 的命令决定，
     # 逐项确认；不提供撤销（外部副作用不在雪糕掌控内，如实告知）。
     "delegate_cli": ("high", "delegate", False),
@@ -1043,6 +1117,10 @@ _FILE_OPS_UNDOABLE = frozenset({
     "append_text_file", "overwrite_text_file", "make_dir", "copy_file",
     "move_path", "xlsx_write_cells", "docx_write_text",
 })
+# v0.84.0：从零新建办公文档走 document_creator 引擎（可撤销 = 移入回收站）。
+_CREATE_DOC_ACTIONS = frozenset({
+    "create_docx", "create_xlsx", "create_pptx", "create_pdf",
+})
 
 
 def _build_capabilities():
@@ -1064,6 +1142,8 @@ def _build_capabilities():
             engine = ui_actions
         elif name in {"xlsx_write_cells", "docx_write_text"}:
             engine = office_ops
+        elif name in _CREATE_DOC_ACTIONS:
+            engine = document_creator
         elif name in _FILE_OPS_ACTIONS:
             engine = file_ops
         elif name in ("delegate_cli", "delegate_stop"):
@@ -1077,7 +1157,7 @@ def _build_capabilities():
         # 可撤销能力各自提供 undo 实现；create_text_file 历史实现在 actions.py，
         # v0.9.0 文件/办公写入族的 undo 在 file_ops.py / office_ops.py。
         undo_fn = maintenance.undo if name in ("toggle_startup", "edit_hosts") else (
-            (engine.undo if name in _FILE_OPS_ACTIONS else actions.undo)
+            (engine.undo if (name in _FILE_OPS_ACTIONS or name in _CREATE_DOC_ACTIONS) else actions.undo)
             if undoable else None
         )
         result.append(

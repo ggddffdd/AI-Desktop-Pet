@@ -155,6 +155,7 @@ ACTION_NAMES = {
     "mouse_scroll", "mouse_drag", "mouse_double_click", "mouse_right_click",  # v0.82.0：键鼠原语
     "append_text_file", "overwrite_text_file", "make_dir", "copy_file",
     "move_path", "delete_path", "xlsx_write_cells", "docx_write_text",
+    "create_docx", "create_xlsx", "create_pptx", "create_pdf",  # v0.84.0：从零新建四类文档
     "delegate_cli", "delegate_stop", "delegate_gui", "agent_register",
 }
 
@@ -175,6 +176,7 @@ def __getattr__(name):
 UNDOABLE_ACTIONS = {
     "create_text_file", "append_text_file", "overwrite_text_file",
     "make_dir", "copy_file", "move_path", "xlsx_write_cells", "docx_write_text",
+    "create_docx", "create_xlsx", "create_pptx", "create_pdf",  # v0.84.0：新建文档撤销=移回收站
     "set_volume",  # v0.79.0：精确音量，旧值存 undo_receipt，可一键恢复
 }
 OPENABLE_EXTENSIONS = {

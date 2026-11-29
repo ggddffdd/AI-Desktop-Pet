@@ -57,6 +57,27 @@ def augment_label(name, label, value):
         detail = "写入单元格：" + "，".join(parts)
         if len(cells) > _MAX_CELLS:
             detail += f"…等共 {len(cells)} 格"
+    elif name in ("create_docx", "create_pdf"):
+        paragraphs = value.get("paragraphs") or []
+        preview = compact(" ↵ ".join(paragraphs[:3]))
+        detail = f"标题：{compact(value.get('title'))}\n正文预览：{preview}"
+        if len(paragraphs) > 3:
+            detail += f"…等共 {len(paragraphs)} 段"
+    elif name == "create_xlsx":
+        rows = value.get("rows") or []
+        parts = [" | ".join(str(cell) for cell in row) for row in rows[:3]]
+        detail = "数据预览：" + " ↵ ".join(compact(part) for part in parts)
+        if len(rows) > 3:
+            detail += f"…等共 {len(rows)} 行"
+    elif name == "create_pptx":
+        slides = value.get("slides") or []
+        parts = [
+            f"{item.get('title')}: {'、'.join(str(b) for b in item.get('bullets', [])[:2])}"
+            for item in slides[:3] if isinstance(item, dict)
+        ]
+        detail = f"封面：{compact(value.get('title'))}\n页预览：" + " ↵ ".join(compact(part) for part in parts)
+        if len(slides) > 3:
+            detail += f"…等共 {len(slides)} 页"
     elif name in _DELEGATE_ACTIONS and str(value.get("task") or "").strip():
         detail = f"任务内容：{compact(value['task'])}"
 

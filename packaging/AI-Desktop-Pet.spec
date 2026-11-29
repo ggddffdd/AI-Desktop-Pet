@@ -136,9 +136,15 @@ hiddenimports = [
     "multipart",
     "app.mcp_client",
     "app.mcp_bridge",
+    # v0.84.0 从零新建办公文档：document_creator 顶层导入 pptx（python-pptx），
+    # reportlab/lxml/openpyxl/docx 已在上方。pptx 传递依赖靠 collect_all 全收。
+    "pptx",
+    "pptx.slide",
+    "pptx.parts.slide",
+    "app.document_creator",
 ]
 
-for package in ("sherpa_onnx", "edge_tts", "rapidocr_onnxruntime", "shapely", "cv2", "caldav", "mcp"):
+for package in ("sherpa_onnx", "edge_tts", "rapidocr_onnxruntime", "shapely", "cv2", "caldav", "mcp", "pptx"):
     try:
         package_datas, package_binaries, package_hidden = collect_all(package)
         datas += package_datas

@@ -680,6 +680,10 @@ TOOL_LABELS = {
     "delete_path": "删除到回收站",
     "xlsx_write_cells": "编辑 Excel 表格",
     "docx_write_text": "编辑 Word 文档",
+    "create_docx": "新建 Word 文档",
+    "create_xlsx": "新建 Excel 表格",
+    "create_pptx": "新建演示文稿",
+    "create_pdf": "新建 PDF 文档",
     "delegate_cli": "派单给外部 Agent",
     "delegate_stop": "叫停派单任务",
     "delegate_gui": "GUI 半自动派单（人工发送）",
@@ -719,7 +723,8 @@ SYSTEM_PROMPT = (
     "点击/选择/填写控件、按快捷键、坐标点击，这些你都能亲自调用工具完成，不再转派。"
     "你的工具面分四类：亲手干活（open_app/start_menu_open/window_control/browser_navigate/browser_click/"
     "browser_fill/clipboard_write/clipboard_write_files/type_text/create_text_file/append_text_file/overwrite_text_file/make_dir/"
-    "copy_file/move_path/delete_path/xlsx_write_cells/docx_write_text/send_hotkey/ui_click/ui_select/ui_fill/"
+    "copy_file/move_path/delete_path/xlsx_write_cells/docx_write_text/create_docx/create_xlsx/create_pptx/create_pdf/"
+    "send_hotkey/ui_click/ui_select/ui_fill/"
     "mouse_click/adjust_volume/set_volume/media_control/open_file/focus_app/open_website）、"
     "派活（delegate_cli/delegate_gui/delegate_stop/agent_register/agent_scan/list_agents）、"
     "系统维护（clean_temp_files/end_process/toggle_startup/rebuild_index/network_repair/sfc_scan/firewall_rule_lookup/open_settings）、"

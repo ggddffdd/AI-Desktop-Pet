@@ -36,6 +36,7 @@ UNLOCKED = frozenset({
     "search_chat_conversation",  # v0.61.0：搜索并打开会话（写类：会点开）
     "click_text_in_window",  # v0.62.0：看图点字一步式（写类：会点开）
     "mouse_scroll", "mouse_drag", "mouse_double_click", "mouse_right_click",  # v0.82.0 键鼠原语
+    "create_docx", "create_xlsx", "create_pptx", "create_pdf",  # v0.84.0 从零新建四类文档
 })
 # 12 个派活 + 系统维护 + 只读界面动作（一直没被收回）。
 ALWAYS_ON = frozenset({
@@ -99,7 +100,8 @@ class BrainSubsetTests(unittest.TestCase):
         # v0.75.0 加入 delete_calendar_event（QQ 邮箱日历删除日程）：59 → 60
         # v0.79.0 加入 set_volume（精确音量百分比，亲手干活）：60 → 61
         # v0.82.0 加入 4 个键鼠原语（亲手干活）：61 → 65
-        self.assertEqual(len(capabilities.brain_action_names()), 65)
+        # v0.84.0 加入 4 个新建文档动作（亲手干活）：65 → 69
+        self.assertEqual(len(capabilities.brain_action_names()), 69)
 
     def test_brain_action_names_equals_registry_minus_empty(self):
         self.assertEqual(
@@ -123,7 +125,8 @@ class BrainSubsetTests(unittest.TestCase):
         # v0.75.0 常驻新增 delete_calendar_event（QQ 邮箱日历删除日程）= 60，
         # v0.79.0 加入 set_volume（精确音量百分比）= 61，无交集、无遗漏。
         # v0.82.0 加入 4 个键鼠原语 = 65，无交集、无遗漏。
-        self.assertEqual(len(capabilities.action_names()), 65)
+        # v0.84.0 加入 4 个新建文档动作 = 69，无交集、无遗漏。
+        self.assertEqual(len(capabilities.action_names()), 69)
         self.assertFalse(UNLOCKED & ALWAYS_ON)
         self.assertEqual(UNLOCKED | ALWAYS_ON, capabilities.action_names())
 
@@ -190,9 +193,10 @@ class BrainToolSurfaceTests(unittest.TestCase):
         # v0.80.0 加入 web_search/fetch_page 两个只读工具（联网检索与正文抓取）。
         # v0.81.0 加入 search_content 只读工具（文档正文全文检索）。
         # v0.82.0 加入 list_windows 只读工具 + 4 个键鼠原语动作。
+        # v0.84.0 加入 4 个新建文档动作（无新只读工具）→ 69 动作 + 38 只读 = 107。
         # 方法名保留旧名，避免变异脚本按名定位失效。
-        self.assertEqual(len(ai_client.TOOLS), 103)
-        self.assertEqual(len(_tool_names(ai_client.TOOLS)), 103)
+        self.assertEqual(len(ai_client.TOOLS), 107)
+        self.assertEqual(len(_tool_names(ai_client.TOOLS)), 107)
 
     def test_propose_plan_enum_is_full_actions(self):
         spec = next(

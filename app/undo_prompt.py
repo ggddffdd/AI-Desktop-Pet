@@ -22,6 +22,16 @@ def undo_prompt(name, value):
             f"将删除刚才创建的文件：\n\n{value.get('path', '')}\n\n"
             "只删除内容未被修改的文件。",
         )
+    if name in {"create_docx", "create_xlsx", "create_pptx", "create_pdf"}:
+        # v0.84.0：新建文档撤销 = 移入回收站（可捡回），缺路径不弹注定失败的框。
+        path = value.get("path") or (value.get("result") or {}).get("path")
+        if not path:
+            return None
+        return (
+            "撤销新建文档",
+            f"将把刚才新建的文档移入回收站：\n\n{path}\n\n"
+            "回收站里可以找回；之后在这个文件里做的修改会一并丢弃。",
+        )
     if name == "toggle_startup":
         return (
             "撤销禁用开机自启",

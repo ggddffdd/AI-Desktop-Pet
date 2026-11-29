@@ -245,7 +245,7 @@ class WiringTests(unittest.TestCase):
     def test_tool_count_and_labels(self):
         from app import ai_client
         names = [t["function"]["name"] for t in ai_client.TOOLS]
-        self.assertEqual(len(names), 103)
+        self.assertEqual(len(names), 107)  # v0.84.0 +4 新建文档动作
         self.assertEqual(len(names), len(set(names)))
         for n in ("list_windows", "mouse_scroll", "mouse_drag",
                   "mouse_double_click", "mouse_right_click"):
