@@ -1,5 +1,19 @@
 # 更新日志
 
+## v0.85.0 — 2026-11-30 — MCP 的 streamable-http / sse 实机联调 + 超时文案点明会话堆积
+
+补 v0.83.0 / v0.84.1 遗留的验证缺口：MCP 客户端的 stdio / streamable-http / sse 三种传输**代码分支齐**，但此前只联调过 stdio（v0.83.0 本地 probe、v0.84.1 官方 `server-filesystem`）。这轮把另两种 HTTP 传输接真 server 跑通全链路，并据此发现一个真缺陷。
+
+- **联调手段**：新增 `tools/_mcp_http_probe_server.py`——用本机 FastMCP 起**真 HTTP server 进程**（监听 127.0.0.1 随机端口，工具面与 filesystem 对齐：`list_directory` / `read_text_file`，root 锁死 `docs/`、路径逃逸一律拒绝）。零公网依赖、不需要凭据。
+- **判据**：新增 `tools/e2e_v085_transports_live.py`，两种传输各跑一遍 **65 项判据**，全绿。链路 = 真起 server 子进程 → 真 HTTP 握手发现 2 个工具 → 动态挂载（全高风险、不谎报可撤销）→ 确认闸门文案（中文、可读名 `httpdocs.list_directory`）→ 真调用回传真实目录内容 → 与磁盘清单核对 → `read_text_file` 与磁盘首行逐字一致 → server 侧路径越界被拒（`ERR: 路径越界`）→ 可见工具面 107+2=109 → 领域裁剪 40+2=42（外部工具不参与裁剪）→ 注销清理后内置工具数仍 107 → `enabled=false` 不挂载。
+- **发现一个真缺陷（不粉饰）**：HTTP 两类传输都是**有状态会话**，而本仓库 `call_tool` 每次都新建会话，server 端会话会堆积。实测 **streamable-http 约 2 次、sse 约 4 次真调用后开始全部超时，且重试无效**（专门验证过：原地重试 1 次救不回）。stdio 每次都新建 server 进程、生命周期与调用绑定，**不堆积**，所以此前从没暴露。
+- **本轮的最小修复**：`app/mcp_client.py` 新增 `_annotate_http_timeout()`——HTTP 两类传输的超时文案如实点明「该 server 走 HTTP 有状态会话，会话堆积不是瞬时网络故障、重试无效；建议改用 stdio 传输，或重启小伴后再试」，并带 `hint=http_session_backlog`；stdio 不加（加了就成谎报）。用户不再对着一个「点了也没用」的超时干等。
+- **根治方向列入待办**：会话复用（常驻事件循环线程 + 按 server 缓存 session）。这是架构级改动，本轮不夹带，避免一次提交里混进大重构。
+- **联调踩的两个坑（记下来）**：① `mcp.server.fastmcp` 包根**不导出 `Settings`**，必须走 `mcp.server.fastmcp.server.Settings`；② `Settings` 是 pydantic-settings 模型、**所有字段必填**，不能重建实例，只能直接改实例的 `host` / `port` 属性。
+- **判据加固**：`tests/test_mcp_client.py` 新增 `McpHttpTimeoutHintTests` 5 条（streamable-http 加提示 / sse 加提示 / **stdio 不加** / 成功结果不加 / 非超时错误不加）；`tools/mutation_check_v083.py` 变异点 9→**10/10 改坏必红**。
+- **验证**：MCP 专项 26/26；全量 **2397 passed / 3 skipped**（655 subtests）；变异 10/10；传输 E2E **65/65**。
+
+
 ## v0.84.1 — 2026-11-30 — 外部 MCP server 实机联调 + 确认框文案可读名
 
 补 v0.83.0 MCP 客户端「只接本地 probe server 验过」的缺口：这轮接**真实第三方外部 server**（MCP 官方参考实现 `@modelcontextprotocol/server-filesystem`，经 npx 真启动）跑通全链路，并把联调中暴露的一个体验缺陷修掉。

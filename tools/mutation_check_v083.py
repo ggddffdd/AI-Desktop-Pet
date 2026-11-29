@@ -48,6 +48,11 @@ MUTATIONS = [
      '    parsed = mcp_client.parse_qualified(name)\n    if parsed:\n        server, tool = parsed\n        return f"{server}.{tool}"\n    return str(name)',
      '    parsed = mcp_client.parse_qualified(name)\n    if False:  # MUTATION\n        server, tool = parsed\n        return f"{server}.{tool}"\n    return str(name)',
      "tests/test_mcp_client.py::McpNamespaceTests::test_display_name_for_confirm_label"),
+    # 10. HTTP 超时的会话堆积提示整体短路 → 「不谎报成瞬时网络故障」判据红
+    ("app/mcp_client.py",
+     '    if not (isinstance(value, dict) and value.get("timeout")):\n        return value',
+     '    return value  # MUTATION',
+     "tests/test_mcp_client.py::McpHttpTimeoutHintTests::test_streamable_http_timeout_annotated"),
 ]
 
 

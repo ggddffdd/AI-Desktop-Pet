@@ -348,5 +348,27 @@ def call_tool(config: dict, name: str, arguments: dict, transport_factory=None) 
     except Exception as exc:
         return {"ok": False, "error": f"MCP 调用异常：{type(exc).__name__}: {exc}"}
     if isinstance(value, dict):
-        return value
+        return _annotate_http_timeout(spec, value)
     return {"ok": False, "error": "MCP 调用返回了非法结果"}
+
+
+def _annotate_http_timeout(spec: dict, value: dict) -> dict:
+    """HTTP 传输（streamable-http / sse）的超时要写清根因，不谎报成瞬时网络故障。
+
+    本仓库 call_tool 每次都新建会话，而 HTTP 两类传输都是有状态会话，server 端会话会
+    堆积：实测 streamable-http 约第 3 次调用起、sse 约第 6 次调用起全部超时，重试无效。
+    用户看到这种超时，需要知道它「重试没用」，而不是傻等或反复点确认。
+    stdio 每次都新建 server 进程、生命周期与调用绑定，不堆积，故不加此提示。
+    """
+    if not (isinstance(value, dict) and value.get("timeout")):
+        return value
+    if str((spec or {}).get("transport") or "") not in ("streamable-http", "sse"):
+        return value
+    value = dict(value)
+    base = str(value.get("error") or "")
+    value["error"] = (
+        base + "（该 server 走 HTTP 有状态会话，会话堆积不是瞬时网络故障、重试无效；"
+        "建议改用 stdio 传输，或重启小伴后再试）"
+    )
+    value["hint"] = "http_session_backlog"
+    return value

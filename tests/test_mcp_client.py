@@ -156,6 +156,58 @@ class McpDegradeTests(unittest.TestCase):
         self.assertEqual(text, "oops")
 
 
+def _http(name="srv", transport="streamable-http"):
+    return {name: {"transport": transport, "url": f"http://127.0.0.1:1/{transport}",
+                   "headers": {}, "timeout": 10}}
+
+
+_TIMEOUT_RESULT = {"ok": False, "error": "MCP server 调用超时（10s）", "timeout": True}
+
+
+class McpHttpTimeoutHintTests(unittest.TestCase):
+    """HTTP 两类传输的超时要点明「会话堆积、重试无效」，不谎报成瞬时网络故障。"""
+
+    def _call(self, transport, result):
+        servers = _http(transport=transport)
+        def factory(name, spec, op, payload):
+            return result if op == "call" else []
+        return mcp_client.call_tool(_cfg(servers=servers), "mcp__srv__x", {},
+                                    transport_factory=factory)
+
+    def test_streamable_http_timeout_annotated(self):
+        r = self._call("streamable-http", dict(_TIMEOUT_RESULT))
+        self.assertFalse(r["ok"])
+        self.assertIn("会话堆积", r["error"])
+        self.assertEqual(r["hint"], "http_session_backlog")
+        self.assertIn("MCP server 调用超时（10s）", r["error"])
+
+    def test_sse_timeout_annotated(self):
+        r = self._call("sse", dict(_TIMEOUT_RESULT))
+        self.assertIn("会话堆积", r["error"])
+        self.assertEqual(r["hint"], "http_session_backlog")
+
+    def test_stdio_timeout_stays_plain(self):
+        def factory(name, spec, op, payload):
+            return dict(_TIMEOUT_RESULT) if op == "call" else []
+        r = mcp_client.call_tool(_cfg(servers=_stdio()), "mcp__srv__ping", {},
+                                transport_factory=factory)
+        self.assertFalse(r["ok"])
+        self.assertNotIn("会话堆积", r["error"])
+        self.assertNotIn("hint", r)
+
+    def test_successful_call_not_annotated(self):
+        ok = {"ok": True, "tool": "mcp__srv__x", "text": "pong", "isError": False}
+        r = self._call("streamable-http", dict(ok))
+        self.assertTrue(r["ok"])
+        self.assertNotIn("会话堆积", r.get("error", ""))
+        self.assertNotIn("hint", r)
+
+    def test_non_timeout_error_not_annotated(self):
+        r = self._call("streamable-http", {"ok": False, "error": "MCP 调用返回了非法结果"})
+        self.assertNotIn("会话堆积", r["error"])
+        self.assertNotIn("hint", r)
+
+
 class McpBridgeTests(unittest.TestCase):
     def tearDown(self):
         mcp_bridge.unregister_mcp_tools()
