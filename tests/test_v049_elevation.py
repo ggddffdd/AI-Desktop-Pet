@@ -46,6 +46,7 @@ _HIGH_RISK_SNAPSHOT = frozenset({
     "dism_scan",  # v0.66.0：DISM 组件存储只读扫描（需管理员授权，逐项确认）
     "edit_hosts",  # v0.67.0：编辑 hosts 系统文件（需管理员授权，可撤销）
     "empty_recycle_bin",  # v0.69.0：清空回收站（需管理员授权，不可撤销）
+    "send_mail",  # v0.73.0：发送邮件（QQ 邮箱，不需要管理员授权，但不可撤销、逐项确认）
 })
 
 
@@ -548,7 +549,7 @@ class HighRiskSingleSourceTests(unittest.TestCase):
         # v0.61.0：新增 search_chat_conversation，38→39；
         # v0.62.0：新增 click_text_in_window，39→40；
         # v0.63.0~v0.67.0：新增 set_power_plan/restart_service/dism_scan/edit_hosts，40→44；
-        # v0.69.0：新增 empty_recycle_bin，44→45。
+        # v0.69.0：新增 empty_recycle_bin，44→45；v0.73.0：新增 send_mail，45→46。
         # 方法名保留旧名，避免变异脚本按名定位失效。
         self.assertEqual(frozenset(capabilities.high_risk_names()), _HIGH_RISK_SNAPSHOT)
 

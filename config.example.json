@@ -64,6 +64,8 @@
     "allow_dism_scan": false,
     "allow_edit_hosts": false,
     "allow_empty_recycle_bin": false,
+    "allow_qq_mail": false,
+    "allow_send_mail": false,
     "allow_rebuild_index": true,
     "ui_mode": "confirmed",
     "allow_send_hotkey": false,

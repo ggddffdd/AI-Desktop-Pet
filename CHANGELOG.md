@@ -1,5 +1,52 @@
 # 更新日志
 
+## v0.73.0 — 2026-11-29 — QQ 邮箱集成：查看 + 发送邮件
+
+对照市面 AI 电脑产品做功能缺口分析时发现企业邮件/日历集成是明确的真实空白。
+选定 QQ 邮箱（IMAP/SMTP + 授权码，标准库零新增依赖，不是 Outlook/Graph API）。
+
+- **新模块 `app/qq_mail.py`**：`imaplib`/`smtplib`/`email` 均为标准库。认证用
+  QQ 邮箱网页设置生成的授权码（不是 QQ 密码），复用现有 `config.provider_key`/
+  `save_provider_key`（provider 名 `"qq_mail"`，DPAPI 加密落盘，不新造存储逻辑）。
+  中文主题/发件人走 RFC2047（`email.header.decode_header`）解析，不是 UTF-7。
+- **只读两件**（走 `run_readonly_tool`，权限总闸 `allow_qq_mail` 默认关）：
+  - `list_mails(limit, keyword)`：收件箱最新 N 封摘要，关键词走 IMAP 服务端
+    `SEARCH TEXT`（不拉全量邮件到本地再筛）。FLAGS 和 HEADER 拆成两次独立
+    `fetch` 调用——组合响应里谁在前谁在后是服务器实现相关的，不猜顺序。
+  - `read_mail(uid)`：读正文，纯文本优先，HTML 邮件剥标签取文字（不引入 bs4）。
+    正文原样返回，不做敏感信息过滤——密码/验证码类内容不复述的规则在
+    `prompts.py` 行为指引里，不在这层做。
+- **写一件**（`send_mail`，走 `capabilities` 四件套，`"high"` 风险、不可撤销、
+  独立权限 `allow_send_mail`，默认关）：确认框完整展示收件人 + 主题 + 正文，不
+  是「确定要发邮件吗」这种空泛问法；收件人格式校验防邮件头注入（拒绝地址里
+  带 `\n`/`\r`）。**不需要管理员提权**——SMTP 是普通网络请求，`qq_mail.py`
+  自带 `validate/revalidate/execute/verify` 四件套作为独立引擎（新增
+  `_MAIL_ACTIONS` 路由集合），不借用 `maintenance.py` 的提权框架。
+- **设置面板**：新增「配置 QQ 邮箱…」按钮弹出专门对话框（仿 API Key 的
+  `KeyDialog` 模式，扩展成地址 + 授权码两个字段，授权码遮罩输入），两个勾选
+  开关（查看 / 发送）；状态显示当前已配置的邮箱地址（不回显授权码本身）。
+- **接触点**（12 处）：`ai_client.py`（只读分发 2 处）、`capabilities.py`
+  （工具 schema、风险等级、权限字段 3 处、`_MAIL_ACTIONS`、`value_key`）、
+  `actions.py`（`ACTION_NAMES`）、`permission_audit.py`（`TOGGLE_LABELS` +
+  `snapshot()` 2 处）、`settings_panel.py`（新对话框类 + 加载/保存/状态刷新）、
+  `config.py`/`config.example.json`（默认值）、`brain/prompts.py`（工具 schema
+  2 个 + 标签 3 个 + 行为指引）。
+- **数字**：58 动作（+1 `send_mail`）、32 只读工具（+2 `list_mails`/
+  `read_mail`）、90 工具总数；高风险动作 46（+1）。穷尽搜索确认
+  `UNLOCKED | ALWAYS_ON == ACTION_NAMES` 无交集无遗漏；`_ACTION_META` 里
+  `risk=="high"` 的真实数量与 `_HIGH_RISK_SNAPSHOT` 快照逐一核对一致。
+- **已知限制/未验证**：云端沙箱无法连接真实 IMAP/SMTP 服务器，`imaplib.fetch`
+  的组合响应解析已按公开资料修正为拆分双次调用，但真机连接 QQ 邮箱服务器的
+  端到端行为（真实授权码登录、真实邮件列表/正文解析、真实发信）**需要用户本机
+  验证**。新增 `tests/test_v073_qq_mail.py` 覆盖纯逻辑函数（RFC2047 解析、
+  收件人校验/邮件头注入拦截、HTML 剥标签、权限闸），但不能替代真机验证。
+- **记忆排序确定性修复**（本版回归暴露的预存 flaky）：`format_facts` 走
+  `ORDER BY updated_at DESC` 无 tiebreak，极短循环连插多条事实时 `time.time()`
+  碰撞导致排序不稳，「最新一条优先完整展示」不保证（`test_memory.py` 在全量
+  负载下偶发红、隔离必绿）。`get_facts`/`fact_rows` 补 `, rowid DESC` 确定性
+  tiebreak（facts 是带 rowid 普通表），同时间戳按后插入者优先，与「最新优先」
+  语义一致；正常跨对话写入不受影响。
+
 ## v0.72.0 — 2026-11-29 — 对话页美化：聊天内容 markdown 渲染
 
 响应大哥反馈「对话那页聊天内容格式有点乱」。根因：模型输出是 markdown（**加粗**/

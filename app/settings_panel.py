@@ -105,6 +105,50 @@ class KeyDialog(QDialog):
         return self.edit.text().strip()
 
 
+class QQMailDialog(QDialog):
+    """收集 QQ 邮箱地址 + 授权码（不是 QQ 密码）。两者一起 DPAPI 加密落盘。"""
+
+    def __init__(self, parent=None, current_address=""):
+        super().__init__(parent)
+        self.setWindowTitle("配置 QQ 邮箱")
+        self.setMinimumWidth(430)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 16, 18, 14)
+        layout.setSpacing(10)
+
+        tip = QLabel(
+            "授权码不是 QQ 密码——到网页版 QQ 邮箱（mail.qq.com）设置 -> 账户 -> "
+            "开启 IMAP/SMTP 服务 -> 生成授权码，把那段 16 位代码填在这里。\n"
+            "地址 + 授权码会用 Windows DPAPI 加密后保存到本机，不写入 config.json。"
+        )
+        tip.setWordWrap(True)
+        layout.addWidget(tip)
+
+        form = QFormLayout()
+        self.address_edit = QLineEdit(current_address)
+        self.address_edit.setPlaceholderText("your_name@qq.com")
+        form.addRow("邮箱地址", self.address_edit)
+        self.code_edit = QLineEdit()
+        self.code_edit.setEchoMode(QLineEdit.EchoMode.Password)
+        self.code_edit.setPlaceholderText("16 位授权码")
+        form.addRow("授权码", self.code_edit)
+        layout.addLayout(form)
+
+        row = QHBoxLayout()
+        row.addStretch(1)
+        cancel = QPushButton("取消")
+        cancel.clicked.connect(self.reject)
+        save = QPushButton("加密保存")
+        save.setDefault(True)
+        save.clicked.connect(self.accept)
+        row.addWidget(cancel)
+        row.addWidget(save)
+        layout.addLayout(row)
+
+    def credentials(self):
+        return self.address_edit.text().strip(), self.code_edit.text().strip()
+
+
 class _LocatorDialog(QDialog):
     """人工补全 GUI Agent 的输入框 locator（绝不猜，只收用户填写的值）。"""
 
@@ -899,6 +943,20 @@ class SettingsPanel(QDialog):
             "项目数和大小；仍需逐项确认，执行时弹管理员授权窗口）"
         )
         form.addRow("", self.allow_empty_recycle_bin_check)
+        self.allow_qq_mail_check = QCheckBox("允许查看 QQ 邮箱（读收件箱列表和邮件正文）")
+        form.addRow("", self.allow_qq_mail_check)
+        self.allow_send_mail_check = QCheckBox(
+            "允许发送邮件（⚠ 发出后无法撤回；确认框会展示完整收件人/主题/正文；仍需逐项确认）"
+        )
+        form.addRow("", self.allow_send_mail_check)
+        qq_mail_row = QHBoxLayout()
+        self.qq_mail_status = QLabel("")
+        qq_mail_row.addWidget(self.qq_mail_status)
+        qq_mail_row.addStretch(1)
+        self.qq_mail_setup_btn = QPushButton("配置 QQ 邮箱…")
+        self.qq_mail_setup_btn.clicked.connect(self._on_setup_qq_mail)
+        qq_mail_row.addWidget(self.qq_mail_setup_btn)
+        form.addRow("QQ 邮箱账号", qq_mail_row)
         self.allow_rebuild_index_check = QCheckBox("允许重建文件搜索索引（只更新本机元数据）")
         form.addRow("", self.allow_rebuild_index_check)
         form.addRow(
@@ -1339,6 +1397,9 @@ class SettingsPanel(QDialog):
         self.allow_empty_recycle_bin_check.setChecked(
             bool(permissions.get("allow_empty_recycle_bin", False))
         )
+        self.allow_qq_mail_check.setChecked(bool(permissions.get("allow_qq_mail", False)))
+        self.allow_send_mail_check.setChecked(bool(permissions.get("allow_send_mail", False)))
+        self._refresh_qq_mail_status()
         self.allow_rebuild_index_check.setChecked(
             bool(permissions.get("allow_rebuild_index", True))
         )
@@ -1491,6 +1552,34 @@ class SettingsPanel(QDialog):
         self.voiceprint_status.setStyleSheet(
             "color:#2e7d32;" if exists else "color:#9a6a00;"
         )
+
+    def _refresh_qq_mail_status(self):
+        from . import qq_mail
+        address = qq_mail.configured_address()
+        if address:
+            self.qq_mail_status.setText(f"已配置：{address}")
+            self.qq_mail_status.setStyleSheet("color:#2e7d32;")
+        else:
+            self.qq_mail_status.setText("未配置")
+            self.qq_mail_status.setStyleSheet("color:#9a6a00;")
+
+    def _on_setup_qq_mail(self):
+        from . import qq_mail
+        current_address = qq_mail.configured_address()
+        dialog = QQMailDialog(self, current_address=current_address)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        address, auth_code = dialog.credentials()
+        if not address or not auth_code:
+            QMessageBox.warning(self, "QQ 邮箱", "邮箱地址和授权码都不能为空。")
+            return
+        try:
+            qq_mail.save_credentials(address, auth_code)
+        except ValueError as exc:
+            QMessageBox.warning(self, "QQ 邮箱", str(exc))
+            return
+        self._refresh_qq_mail_status()
+        QMessageBox.information(self, "QQ 邮箱", "已加密保存。")
 
     def _on_enroll_voiceprint(self):
         """录入主人声纹：确认后用语音条采集 3 秒。"""
@@ -1671,6 +1760,8 @@ class SettingsPanel(QDialog):
             "allow_dism_scan": bool(self.allow_dism_scan_check.isChecked()),
             "allow_edit_hosts": bool(self.allow_edit_hosts_check.isChecked()),
             "allow_empty_recycle_bin": bool(self.allow_empty_recycle_bin_check.isChecked()),
+            "allow_qq_mail": bool(self.allow_qq_mail_check.isChecked()),
+            "allow_send_mail": bool(self.allow_send_mail_check.isChecked()),
             "allow_rebuild_index": bool(self.allow_rebuild_index_check.isChecked()),
             "ui_mode": str(self.ui_mode_combo.currentData() or "confirmed"),
             "allow_read_ui_tree": bool(self.allow_read_ui_tree_check.isChecked()),

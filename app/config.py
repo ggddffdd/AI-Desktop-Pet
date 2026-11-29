@@ -140,6 +140,9 @@ DEFAULTS = {
         "allow_edit_hosts": False,
         # v0.69.0 清空回收站：不可撤销、提权，默认关。
         "allow_empty_recycle_bin": False,
+        # v0.73.0 QQ 邮箱：只读查看默认关，发信额外需要 allow_send_mail。
+        "allow_qq_mail": False,
+        "allow_send_mail": False,
         # 重建索引只更新本机元数据，无外部副作用，默认开。
         "allow_rebuild_index": True,
         # 软件操作（短板①）：读控件树只读默认开；写操作默认关，需显式开启。

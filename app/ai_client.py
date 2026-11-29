@@ -1413,6 +1413,37 @@ def run_readonly_tool(name, arguments):
         if not bool(permissions.get("allow_clipboard", True)):
             raise ValueError("当前权限不允许读取剪贴板")
         return system_actions.read_clipboard()
+    if name == "list_mails":
+        from . import config as cfg, qq_mail
+
+        if not isinstance(arguments, dict):
+            raise ValueError("邮件列表工具的参数格式无效")
+        permissions = (cfg.load().get("permissions") or {})
+        if not bool(permissions.get("allow_qq_mail", False)):
+            raise ValueError("当前权限不允许访问 QQ 邮箱")
+        if not qq_mail.is_configured():
+            raise ValueError("还没配置 QQ 邮箱地址和授权码，请先在设置里填写。")
+        limit = arguments.get("limit", 10)
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= qq_mail.MAX_LIST_LIMIT:
+            raise ValueError(f"limit 必须是 1 到 {qq_mail.MAX_LIST_LIMIT} 之间的整数")
+        keyword = arguments.get("keyword")
+        if keyword is not None and not isinstance(keyword, str):
+            raise ValueError("keyword 必须是字符串")
+        return qq_mail.list_mails(limit=limit, keyword=keyword)
+    if name == "read_mail":
+        from . import config as cfg, qq_mail
+
+        if not isinstance(arguments, dict):
+            raise ValueError("读邮件工具的参数格式无效")
+        permissions = (cfg.load().get("permissions") or {})
+        if not bool(permissions.get("allow_qq_mail", False)):
+            raise ValueError("当前权限不允许访问 QQ 邮箱")
+        if not qq_mail.is_configured():
+            raise ValueError("还没配置 QQ 邮箱地址和授权码，请先在设置里填写。")
+        uid = arguments.get("uid")
+        if not isinstance(uid, str) or not uid.strip():
+            raise ValueError("uid 必须是非空字符串（来自 list_mails 的结果）")
+        return qq_mail.read_mail(uid)
     if name == "list_agents":
         if arguments:
             raise ValueError("Agent 名册工具不接受额外参数")

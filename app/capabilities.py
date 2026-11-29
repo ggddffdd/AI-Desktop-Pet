@@ -17,7 +17,7 @@ import urllib.parse
 from dataclasses import dataclass
 from typing import Callable
 
-from . import actions, agent_register, browser, browser_skill, confirm_detail, delegate_cli, delegate_gui, file_ops, maintenance, office_ops, site_registry, system_actions, ui_actions
+from . import actions, agent_register, browser, browser_skill, confirm_detail, delegate_cli, delegate_gui, file_ops, maintenance, office_ops, qq_mail, site_registry, system_actions, ui_actions
 
 
 def _tool(name, description, properties=None, required=None):
@@ -391,6 +391,25 @@ _ACTION_TOOL_SPECS = [
         "confirmation; cannot be undone. Use only when the user explicitly asks to empty the "
         "Recycle Bin — never as a side effect of any other cleanup request.",
         {}, [],
+    ),
+    _tool(
+        "send_mail",
+        "Send an email via the user's configured QQ Mail account. HIGH-RISK and IRREVERSIBLE "
+        "once sent — the confirmation prompt will show the complete recipient list, subject and "
+        "body text, not a vague 'send the email?' question. Requires QQ Mail to be configured "
+        "(address + authorization code) and the permission enabled; requires explicit "
+        "confirmation every time, never auto-sent. Use only when the user explicitly asks to "
+        "send an email, with a clear recipient and content — if the recipient or content is "
+        "unclear, ask first rather than guessing.",
+        {
+            "to": {
+                "type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 10,
+                "description": "Recipient email addresses",
+            },
+            "subject": {"type": "string", "minLength": 1, "maxLength": 200},
+            "body": {"type": "string", "minLength": 1, "maxLength": 20000},
+        },
+        ["to", "subject", "body"],
     ),
     _tool(
         "send_hotkey",
@@ -820,6 +839,8 @@ _ACTION_META = {
     # v0.69.0：清空回收站（原生 API 调用、提权、高风险、不可撤销——没有
     # 「回收站的回收站」）。
     "empty_recycle_bin": ("high", "system", False),
+    # v0.73.0：发邮件（QQ 邮箱，真实副作用不可撤销）。
+    "send_mail": ("high", "system", False),
     # 软件操作：读树只读且风险低；写操作与坐标点击为高风险。
     "send_hotkey": ("high", "input", False),
     "read_ui_tree": ("normal", "window", False),
@@ -884,6 +905,10 @@ _MAINTENANCE_ACTIONS = frozenset({
     "firewall_rule_lookup", "set_power_plan", "restart_service", "dism_scan", "edit_hosts",
     "empty_recycle_bin",
 })
+# v0.73.0：QQ 邮箱发信——普通网络请求，不需要管理员权限，不走 maintenance.py
+# 的提权框架，自成一个引擎（app/qq_mail.py 自带 validate/revalidate/execute/
+# verify 四件套）。
+_MAIL_ACTIONS = frozenset({"send_mail"})
 _UI_ACTIONS = frozenset({
     "send_hotkey", "read_ui_tree", "diagnose_uia", "find_text_on_screen", "ui_read_control",
     "ui_click", "ui_select", "ui_fill", "mouse_click", "open_chat_conversation",
@@ -911,6 +936,8 @@ def _build_capabilities():
             engine = system_actions
         elif name in _MAINTENANCE_ACTIONS:
             engine = maintenance
+        elif name in _MAIL_ACTIONS:
+            engine = qq_mail
         elif name in _UI_ACTIONS:
             engine = ui_actions
         elif name in {"xlsx_write_cells", "docx_write_text"}:
@@ -996,6 +1023,12 @@ class PermissionPolicy:
     # v0.69.0 empty_recycle_bin 不可撤销（没有「回收站的回收站」），要弹管理员
     # 授权窗口，高风险逐项确认、auto 档不豁免；默认关闭，需用户在设置里显式打开。
     allow_empty_recycle_bin: bool = False
+    # v0.73.0 send_mail（QQ 邮箱发信，真实副作用不可撤销），高风险逐项确认、
+    # auto 档不豁免；默认关闭，需用户在设置里显式打开。只读的 list_mails/
+    # read_mail 走 allow_qq_mail 总闸（在 ai_client.run_readonly_tool 里直接
+    # 读 config，不经过这个 dataclass——和 clipboard_read 走 allow_clipboard
+    # 的既有模式一致），这里只管「能不能发信」这一个子权限。
+    allow_send_mail: bool = False
     # 软件操作：读控件树/诊断/读单个控件只读默认开；快捷键/选择/点击/填表/坐标默认关。
     # ui_mode: off=全关 / confirmed=逐项确认（默认）/ trial=低风险随计划批量。
     allow_send_hotkey: bool = False
@@ -1076,6 +1109,8 @@ class PermissionPolicy:
             raise PermissionDenied("当前权限不允许编辑 hosts 文件")
         if name == "empty_recycle_bin" and not self.allow_empty_recycle_bin:
             raise PermissionDenied("当前权限不允许清空回收站")
+        if name == "send_mail" and not self.allow_send_mail:
+            raise PermissionDenied("当前权限不允许发送邮件")
         if name == "rebuild_index" and not self.allow_rebuild_index:
             raise PermissionDenied("当前权限不允许重建文件索引")
         if name in ("delegate_cli", "delegate_stop", "agent_register") and not self.allow_delegate_cli:
@@ -1205,6 +1240,7 @@ def policy_from_config(config):
         allow_dism_scan=bool(permissions.get("allow_dism_scan", False)),
         allow_edit_hosts=bool(permissions.get("allow_edit_hosts", False)),
         allow_empty_recycle_bin=bool(permissions.get("allow_empty_recycle_bin", False)),
+        allow_send_mail=bool(permissions.get("allow_send_mail", False)),
         allow_rebuild_index=bool(permissions.get("allow_rebuild_index", True)),
         allow_send_hotkey=bool(permissions.get("allow_send_hotkey", False)),
         allow_read_ui_tree=bool(permissions.get("allow_read_ui_tree", True)),
@@ -1378,6 +1414,10 @@ class CapabilityRegistry:
                 return "system:hosts"
             if name == "empty_recycle_bin":
                 return "system:recycle_bin"
+            if name == "send_mail":
+                if isinstance(value, dict) and value.get("to"):
+                    return "mail:" + ",".join(str(addr) for addr in value["to"][:3])
+                return "mail:unknown"
             if name == "rebuild_index":
                 return "system:index"
             if name in _UI_ACTIONS:

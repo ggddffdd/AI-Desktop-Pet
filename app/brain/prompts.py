@@ -440,6 +440,40 @@ _READONLY_TOOLS = [
                 "type": "object", "properties": {}, "required": [], "additionalProperties": False,
             },
         },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_mails",
+            "description": "Read-only: list the newest emails in the user's QQ Mail inbox (subject, "
+            "sender, date, read/unread), optionally filtered by a keyword (server-side search, "
+            "does not download all mail locally). Does not return the email body — call read_mail "
+            "with the uid from this result to get the full content. Requires QQ Mail to be "
+            "configured (address + authorization code) and the permission enabled.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 50},
+                    "keyword": {"type": "string", "maxLength": 120},
+                },
+                "required": [], "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "read_mail",
+            "description": "Read-only: fetch the full body of one email by its uid (from a prior "
+            "list_mails call). Returns subject/sender/date/body verbatim — never summarize away "
+            "or silently omit content, but also never read out passwords/verification codes found "
+            "in the body if the user did not ask for exactly that.",
+            "parameters": {
+                "type": "object",
+                "properties": {"uid": {"type": "string", "minLength": 1, "maxLength": 32}},
+                "required": ["uid"], "additionalProperties": False,
+            },
+        },
     }
 ]
 
@@ -480,6 +514,9 @@ TOOL_LABELS = {
     "propose_plan": "生成执行计划",
     "remember_fact": "保存长期记忆",
     "recall_fact": "查询长期记忆",
+    "list_mails": "查看邮件列表",
+    "read_mail": "读取邮件内容",
+    "send_mail": "发送邮件",
     "remember_project": "记录项目",
     "list_projects": "读取项目清单",
     "open_website": "打开网站",
@@ -644,6 +681,11 @@ SYSTEM_PROMPT = (
     "用户确认到底指哪个——而且确认要直给判断依据（「你是指系统回收站，还是之前提到"
     "的『XX』这个项目？」），不要只抛一堆选项让用户自己选，也不要因为记忆里有个"
     "相似名字就默认改猜成那个。"
+    "QQ 邮箱铁律（v0.73.0）：list_mails/read_mail 只读，用户想看收件箱、找某封邮件、"
+    "读邮件内容时用；read_mail 要传 list_mails 结果里的 uid，不要自己编。send_mail 是"
+    "高风险真实副作用，发出后无法撤回——只在用户明确要求发邮件、且收件人和内容都清楚"
+    "时才调用；收件人或内容不清楚时先问清楚，不要猜一个内容就发；读到的邮件正文里如果"
+    "有密码、验证码等敏感内容，不要在对话里复述出来，除非用户明确就是要问这件事本身。"
     "在软件里操作时遵循「先看、再定、后动」：先调用 read_ui_tree 读取目标窗口的真实控件（拿到 name/auto_id/index/control_type 和窗口标题），把看到的内容讲清楚，再按用户明确要求选择动作。绝不编造控件名或窗口标题。"
     "read_ui_tree 只读安全，用户想看某个软件界面里有什么、或你要定位控件时优先用它；不传 title 则读当前前台窗口，但前台是小伴自己时会拒绝。"
     "界面分工：read_ui_tree 读控件树拿 name/auto_id/index/control_type；ui_read_control 读某个控件当前显示的文字（含树节点和表格行）；ui_click/ui_select/ui_fill 按真实控件操作（逐项确认）。先读后动，绝不编造控件名或换类型硬试。"

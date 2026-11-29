@@ -426,8 +426,13 @@ class MemoryStore:
 
     def fact_rows(self):
         with self._lock:
+            # v0.73.0：补确定性 tiebreak。set_fact 在极短循环里连插多条时
+            # time.time() 会碰撞，仅按 updated_at DESC 排序不稳定，导致「最新
+            # 一条优先完整展示」不被保证；facts 是带 rowid 的普通表，补 rowid DESC
+            # 让同时间戳下按「后插入者优先」，与「最新优先」语义一致。
             rows = self._conn.execute(
-                "SELECT key, value, updated_at FROM facts ORDER BY updated_at DESC LIMIT 100"
+                "SELECT key, value, updated_at FROM facts "
+                "ORDER BY updated_at DESC, rowid DESC LIMIT 100"
             ).fetchall()
         return [dict(row) for row in rows]
 
@@ -460,8 +465,11 @@ class MemoryStore:
 
     def get_facts(self):
         with self._lock:
+            # v0.73.0：确定性 tiebreak，见 fact_rows 同款注释（时间戳碰撞时
+            # 按后插入者优先，保证「最新优先」稳定）。
             rows = self._conn.execute(
-                "SELECT key, value FROM facts ORDER BY updated_at DESC LIMIT 100"
+                "SELECT key, value FROM facts "
+                "ORDER BY updated_at DESC, rowid DESC LIMIT 100"
             ).fetchall()
         return {str(row["key"]): str(row["value"]) for row in rows}
 
