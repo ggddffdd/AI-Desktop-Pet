@@ -25,30 +25,43 @@ _lock = threading.RLock()
 _registered_names: List[str] = []
 
 
+def _mcp_display(name):
+    """确认框里的可读名：mcp__docs__list_directory → docs.list_directory。
+
+    项目哲学是「绝不把内部工具名暴露给用户」（见 prompts.TOOL_LABELS 的注释），
+    确认框是用户直接看到的地方，故展示 {server}.{tool} 而非带 mcp__ 前缀的内部名；
+    拆不出来时如实退回原名，不猜。
+    """
+    parsed = mcp_client.parse_qualified(name)
+    if parsed:
+        server, tool = parsed
+        return f"{server}.{tool}"
+    return str(name)
+
+
+def _mcp_preview(payload):
+    """参数摘要：单行 JSON、超长明示截断。"""
+    try:
+        preview = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+    except (TypeError, ValueError):
+        preview = str(payload)
+    if len(preview) > 400:
+        preview = preview[:400] + "…"
+    return preview
+
+
 def _mcp_validate(name, arguments):
     """MCP 工具的参数校验：只需是 JSON 对象，label 展示参数摘要（确认框里可见）。"""
     if not isinstance(arguments, dict):
         raise ValueError("MCP 工具参数必须是 JSON 对象")
-    try:
-        preview = json.dumps(arguments, ensure_ascii=False, sort_keys=True)
-    except (TypeError, ValueError):
-        preview = str(arguments)
-    if len(preview) > 400:
-        preview = preview[:400] + "…"
-    return f"调用外部工具 {name}，参数：{preview}", dict(arguments)
+    return f"调用外部工具 {_mcp_display(name)}，参数：{_mcp_preview(arguments)}", dict(arguments)
 
 
 def _mcp_revalidate(name, value):
     """确认后复核：MCP 没有可对齐的本地目标，如实返回当前值（value_key 比对不会漂移）。"""
     if not isinstance(value, dict):
         raise ValueError("MCP 工具参数必须是 JSON 对象")
-    try:
-        preview = json.dumps(value, ensure_ascii=False, sort_keys=True)
-    except (TypeError, ValueError):
-        preview = str(value)
-    if len(preview) > 400:
-        preview = preview[:400] + "…"
-    return f"调用外部工具 {name}，参数：{preview}", dict(value)
+    return f"调用外部工具 {_mcp_display(name)}，参数：{_mcp_preview(value)}", dict(value)
 
 
 def _make_mcp_execute(config_holder: Dict[str, Any]):

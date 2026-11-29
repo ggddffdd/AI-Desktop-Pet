@@ -77,6 +77,18 @@ class McpNamespaceTests(unittest.TestCase):
         self.assertEqual(prompts.tool_label("mcp__fs__read_file"), "外部工具 fs.read_file")
         self.assertEqual(prompts.tool_label("open_app"), prompts.TOOL_LABELS["open_app"])
 
+    def test_display_name_for_confirm_label(self):
+        # 确认框展示的可读名：去 mcp__ 前缀；拆不出来时如实退回原名，绝不猜。
+        self.assertEqual(mcp_bridge._mcp_display("mcp__fs__read_file"), "fs.read_file")
+        self.assertEqual(mcp_bridge._mcp_display("mcp__docs__list_directory"), "docs.list_directory")
+        self.assertEqual(mcp_bridge._mcp_display("open_app"), "open_app")
+        self.assertEqual(mcp_bridge._mcp_display("mcp__"), "mcp__")
+
+    def test_preview_truncates_long_args(self):
+        long = mcp_bridge._mcp_preview({"text": "x" * 500})
+        self.assertLess(len(long), 500)
+        self.assertTrue(long.endswith("…"))
+
 
 class McpSchemaTests(unittest.TestCase):
     def test_sanitize_adds_prefix_and_closes_schema(self):
@@ -171,8 +183,14 @@ class McpBridgeTests(unittest.TestCase):
         self.assertIn("外部工具", label)
         self.assertIn("a", label)
         self.assertEqual(value, {"a": 1})
+        # 确认框是用户直接看到的地方：不得暴露带 mcp__ 前缀的内部工具名，
+        # 必须给出可读名（srv.ping），与 prompts.tool_label 的风格一致。
+        self.assertNotIn("mcp__", label)
+        self.assertIn("srv.ping", label)
         label2, value2 = capabilities.revalidate("mcp__srv__ping", {"a": 1})
         self.assertEqual(value2, {"a": 1})
+        self.assertNotIn("mcp__", label2)
+        self.assertIn("srv.ping", label2)
 
     def test_visible_tool_specs_merge(self):
         cfg = _cfg(servers=_stdio())

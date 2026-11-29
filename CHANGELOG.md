@@ -1,5 +1,16 @@
 # 更新日志
 
+## v0.84.1 — 2026-11-30 — 外部 MCP server 实机联调 + 确认框文案可读名
+
+补 v0.83.0 MCP 客户端「只接本地 probe server 验过」的缺口：这轮接**真实第三方外部 server**（MCP 官方参考实现 `@modelcontextprotocol/server-filesystem`，经 npx 真启动）跑通全链路，并把联调中暴露的一个体验缺陷修掉。
+
+- **真机联调**：新增 `tools/e2e_v084_mcp_live.py`（29 项判据全 PASS）。链路 = 真 npx 启动外部 server → 真工具发现（14 个真实工具）→ 动态挂载进能力注册表 → 逐项确认闸门认（高风险、不谎报可撤销）→ 真调用外部工具 → 结果回传 → **与磁盘实际内容逐字核对**（`list_directory` 回传含 DESIGN.md，`read_text_file` 回传与磁盘首行逐字一致）→ 注销清理。
+- **修一个体验缺陷**：确认框文案此前直接展示内部工具名 `mcp__docs__list_directory`，与项目「绝不把内部工具名暴露给用户」的原则冲突。现在 `_mcp_display()` 给出可读名 `docs.list_directory`，与 `prompts.tool_label` 风格一致；拆不出来时如实退回原名，不猜。
+- **联调发现的 5 处是我自己的判据写错，不是代码 bug**（如实记录，不粉饰）：① 用 `verify()` 判断外部工具执行成败——verify 故意返回 `None`（外部工具无本地验证手段，不谎报验证通过），成败应看 `call_tool` 的 `ok`；② 取返回字段用 `message` 而实际是 `text`；③ 用 `read_file`（返回 base64 二进制）却按明文比对，应改用 `read_text_file`；④ 可见工具面 baseline 用 `tool_specs()`（69 个动作）而非 `ai_client.TOOLS`（107 个）；⑤ 领域裁剪的合并点在 `visible_tool_specs()`，判据写反。
+- **判据加固**：`tests/test_mcp_client.py` +2 条（可读名降级、超长参数截断）；`tools/mutation_check_v083.py` 变异点 8→**9/9 改坏必红**。
+- **验证**：MCP 专项 21/21；全量 **2392 passed / 3 skipped**（655 subtests）；真实外部 server E2E **29/29**。
+- `.gitignore` 补 `node_modules/`、`_mcp_warm/`（npm 预热缓存 33MB，防止误入库）。
+
 ## v0.84.0 — 2026-11-30 — 从零新建 docx/xlsx/pptx/pdf 四类办公文档
 
 补齐办公能力最后缺口：此前 `office_ops.py` 只能改已存在的文档（明确「不能新建」），本版新增 `app/document_creator.py` 支持从零创建四类文件。

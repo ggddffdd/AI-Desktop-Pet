@@ -43,6 +43,11 @@ MUTATIONS = [
     ("app/capabilities.py", "        try:\n            if _REGISTRY.get(name).high_risk:\n                names.add(name)\n        except ValueError:\n            continue",
      "        pass  # MUTATION",
      "tests/test_mcp_client.py::McpBridgeTests::test_high_risk_names_includes_registry_only_tool"),
+    # 9. 确认框可读名改坏（退回内部名）→ 不暴露内部工具名判据红
+    ("app/mcp_bridge.py",
+     '    parsed = mcp_client.parse_qualified(name)\n    if parsed:\n        server, tool = parsed\n        return f"{server}.{tool}"\n    return str(name)',
+     '    parsed = mcp_client.parse_qualified(name)\n    if False:  # MUTATION\n        server, tool = parsed\n        return f"{server}.{tool}"\n    return str(name)',
+     "tests/test_mcp_client.py::McpNamespaceTests::test_display_name_for_confirm_label"),
 ]
 
 
