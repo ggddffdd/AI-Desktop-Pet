@@ -14,7 +14,7 @@ import os
 import re
 
 from PySide6.QtCore import Qt, QThread, Signal, QTimer
-from PySide6.QtGui import QColor, QFont, QPixmap, QTextCharFormat, QTextCursor
+from PySide6.QtGui import QColor, QFont, QPixmap, QTextCharFormat, QTextCursor, QTextDocument
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QTextBrowser, QLineEdit, QPushButton, QLabel,
     QProgressBar,
@@ -228,6 +228,7 @@ class ChatPanel(QWidget):
         self._stream_active = False
         self._stream_buffer = ""
         self._stream_cursor = None
+        self._stream_block_start = None  # v0.72.0：流式块起点（markdown 化用）
         self._streamed_any = False
         self._action_batch = {}
         self.current_task_id = 0
@@ -275,7 +276,14 @@ class ChatPanel(QWidget):
         self.browser.setOpenExternalLinks(True)
         self.browser.setStyleSheet(
             "QTextBrowser{background:#FAFAFA; border:1px solid #E0E0E0; "
-            "border-radius:8px; padding:8px; font-size:13px;}"
+            "border-radius:8px; padding:8px; font-size:13px; color:#222;}"
+            "QTextBrowser QScrollBar:vertical{width:8px; background:transparent; margin:0;}"
+            "QTextBrowser QScrollBar::handle:vertical{background:#D6D6D6; border-radius:4px; min-height:24px;}"
+            "QTextBrowser QScrollBar::handle:vertical:hover{background:#BDBDBD;}"
+            "QTextBrowser QScrollBar::add-line:vertical,"
+            "QTextBrowser QScrollBar::sub-line:vertical{height:0;}"
+            "QTextBrowser QScrollBar::add-page:vertical,"
+            "QTextBrowser QScrollBar::sub-page:vertical{background:transparent;}"
         )
         self.browser.setHtml(
             '<div style="color:#666">你好，我是小伴。有什么要我做的？</div>'
@@ -512,15 +520,44 @@ class ChatPanel(QWidget):
         return self.env_snapshot or environment.snapshot(cpu_interval=0.1)
 
     # ---------- 展示 ----------
+    @staticmethod
+    def _render_markdown(text):
+        """模型输出 markdown → Qt 富文本 HTML（去 html/body 壳）。
+
+        v0.72.0：模型输出是 markdown（**加粗**/## 标题/列表/```代码块```/引用），
+        此前 append 只做 HTML 转义 + 换行，markdown 符号全部裸露，看着乱。改用 Qt
+        原生 QTextDocument.setMarkdown 渲染成富文本（无新依赖、PySide6 内置）。
+        Qt 富文本 CSS 是子集（只支持颜色/字体/背景色，不支持 padding/margin/
+        border-radius），结构渲染可靠、样式适度。失败时返回空串，调用方回退纯文本。
+        """
+        if not isinstance(text, str) or not text.strip():
+            return ""
+        try:
+            doc = QTextDocument()
+            doc.setMarkdown(text)
+            html = doc.toHtml()
+        except Exception:
+            return ""
+        m = re.search(r"<body[^>]*>(.*)</body>", html, re.S)
+        return m.group(1) if m else html
+
     def append(self, role, text, truncate=None):
         color = "#1B5E20" if role == "user" else "#222"
         label = "你" if role == "user" else "小伴"
         text = text or ""
         if truncate and len(text) > truncate:
             text = text[:truncate] + "…"
-        self.browser.append(
-            f'<div style="margin:6px 0;color:{color}"><b>{label}:</b> {self._esc(text)}</div>'
-        )
+        if role == "assistant":
+            # v0.72.0：模型输出是 markdown，渲染成富文本（标题/加粗/列表/代码块/引用）。
+            # 渲染失败回退纯文本，绝不因此丢内容。
+            body = self._render_markdown(text) or self._esc(text)
+            self.browser.append(
+                f'<div style="margin:6px 0;color:{color}"><b>{label}:</b><br>{body}</div>'
+            )
+        else:
+            self.browser.append(
+                f'<div style="margin:6px 0;color:{color}"><b>{label}:</b> {self._esc(text)}</div>'
+            )
 
     def append_status(self, text):
         self.browser.append(
@@ -532,9 +569,22 @@ class ChatPanel(QWidget):
         self._stream_active = False
         self._stream_buffer = ""
         self._stream_cursor = None
+        self._stream_block_start = None
         self._streamed_any = False
 
     def _finalize_stream(self):
+        if self._stream_active and self._stream_buffer.strip() and self._stream_block_start is not None:
+            # v0.72.0：流式打字是纯文本（打字机效果），结束时把该块重渲染为
+            # markdown 富文本，避免 **/##/列表符号裸露。渲染失败回退纯文本。
+            body = self._render_markdown(self._stream_buffer) or self._esc(self._stream_buffer)
+            cursor = QTextCursor(self.browser.document())
+            cursor.setPosition(self._stream_block_start)
+            cursor.movePosition(QTextCursor.MoveOperation.End, QTextCursor.MoveMode.KeepAnchor)
+            fmt = QTextCharFormat()
+            fmt.setFontWeight(QFont.Weight.Bold)
+            fmt.setForeground(QColor("#222"))
+            cursor.insertText("小伴: \n", fmt)
+            cursor.insertHtml(body)
         self._stream_active = False
         self._stream_cursor = None
 
@@ -543,6 +593,7 @@ class ChatPanel(QWidget):
         cursor.movePosition(QTextCursor.MoveOperation.End)
         if not self.browser.document().isEmpty():
             cursor.insertBlock()
+        self._stream_block_start = cursor.position()  # v0.72.0：流式块起点（标签前）
         fmt = QTextCharFormat()
         fmt.setFontWeight(QFont.Weight.Bold)
         fmt.setForeground(QColor("#222"))
