@@ -552,6 +552,7 @@ TOOL_LABELS = {
     "list_calendars": "查看日历列表",
     "list_calendar_events": "查看日程安排",
     "create_calendar_event": "新建日程",
+    "delete_calendar_event": "删除日程",
     "remember_project": "记录项目",
     "list_projects": "读取项目清单",
     "open_website": "打开网站",
@@ -728,7 +729,15 @@ SYSTEM_PROMPT = (
     "默认聚合日历在服务端层面就是只读的，这不是权限设置问题，新建日程失败并且提示是"
     "只读限制时，如实转述给用户、告诉用户需要自己去 QQ 邮箱网页版新建一个独立的可写"
     "日历分类——不要重试别的日历、不要假装成功、不要自己创建日历分类（那是用户要在"
-    "网页端手动做的事）。"
+    "网页端手动做的事）。create_calendar_event 有幂等保护：如果目标日历里已存在同标题"
+    "同时段的日程，它不会重复新建，会如实告诉你「已存在」——这是正常行为，不是失败，"
+    "别反复重试创建同一场日程。delete_calendar_event（v0.75.0）是高风险不可撤销动作，"
+    "只在用户明确要删某条日程时用：先调 list_calendar_events 拿到该日程的 url（列表结果"
+    "里每条都带 url），再把它原样传给 delete_calendar_event——url 是删除的唯一可靠标识，"
+    "绝不按标题+时间自己拼或猜一个 url（可能命中多条重复日程删错）；确认框会展示"
+    "日历名/标题/时间/url，删除前会先核对 url 是否真实存在。如果创建时收到「已存在」"
+    "且用户想要的是删掉其中一条重复的，再调 delete_calendar_event。用户问「能不能删」"
+    "而当前权限没开时，如实告知需要先去设置页打开「允许删除日历日程」。"
     "在软件里操作时遵循「先看、再定、后动」：先调用 read_ui_tree 读取目标窗口的真实控件（拿到 name/auto_id/index/control_type 和窗口标题），把看到的内容讲清楚，再按用户明确要求选择动作。绝不编造控件名或窗口标题。"
     "read_ui_tree 只读安全，用户想看某个软件界面里有什么、或你要定位控件时优先用它；不传 title 则读当前前台窗口，但前台是小伴自己时会拒绝。"
     "界面分工：read_ui_tree 读控件树拿 name/auto_id/index/control_type；ui_read_control 读某个控件当前显示的文字（含树节点和表格行）；ui_click/ui_select/ui_fill 按真实控件操作（逐项确认）。先读后动，绝不编造控件名或换类型硬试。"

@@ -30,7 +30,7 @@ from .brain.prompts import (  # noqa: F401
 from .brain.hollow_promise import (  # noqa: F401
     _HOLLOW_ACTION_WORDS, _HOLLOW_CLAIM_WORDS, _HOLLOW_FALLBACK_TEXT,
     _HOLLOW_PROMISE_WORDS, _HOLLOW_RESULT_MARKERS, _looks_like_hollow_promise,
-    _looks_like_false_completion, _claims_done_without_hedge,
+    _looks_like_false_completion, _claims_done_without_hedge, _defers_to_user,
 )
 from .brain.route_fallback import fallback_hint  # noqa: F401
 from .brain.transport import (  # noqa: F401

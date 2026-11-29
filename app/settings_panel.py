@@ -958,6 +958,11 @@ class SettingsPanel(QDialog):
             "展示完整日历名/标题/时间；仍需逐项确认）"
         )
         form.addRow("", self.allow_calendar_event_check)
+        self.allow_calendar_event_delete_check = QCheckBox(
+            "允许删除日历日程（⚠ 不可撤销；确认框会展示日历名/标题/时间/url，删除前"
+            "先核对 url 是否真实存在；仍需逐项确认）"
+        )
+        form.addRow("", self.allow_calendar_event_delete_check)
         qq_mail_row = QHBoxLayout()
         self.qq_mail_status = QLabel("")
         qq_mail_row.addWidget(self.qq_mail_status)
@@ -1410,6 +1415,8 @@ class SettingsPanel(QDialog):
         self.allow_send_mail_check.setChecked(bool(permissions.get("allow_send_mail", False)))
         self.allow_qq_calendar_check.setChecked(bool(permissions.get("allow_qq_calendar", False)))
         self.allow_calendar_event_check.setChecked(bool(permissions.get("allow_calendar_event", False)))
+        self.allow_calendar_event_delete_check.setChecked(
+            bool(permissions.get("allow_calendar_event_delete", False)))
         self._refresh_qq_mail_status()
         self.allow_rebuild_index_check.setChecked(
             bool(permissions.get("allow_rebuild_index", True))
@@ -1775,6 +1782,7 @@ class SettingsPanel(QDialog):
             "allow_send_mail": bool(self.allow_send_mail_check.isChecked()),
             "allow_qq_calendar": bool(self.allow_qq_calendar_check.isChecked()),
             "allow_calendar_event": bool(self.allow_calendar_event_check.isChecked()),
+            "allow_calendar_event_delete": bool(self.allow_calendar_event_delete_check.isChecked()),
             "allow_rebuild_index": bool(self.allow_rebuild_index_check.isChecked()),
             "ui_mode": str(self.ui_mode_combo.currentData() or "confirmed"),
             "allow_read_ui_tree": bool(self.allow_read_ui_tree_check.isChecked()),

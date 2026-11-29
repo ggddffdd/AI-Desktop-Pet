@@ -1,5 +1,48 @@
 # 更新日志
 
+## v0.75.0 — 2026-11-29 — QQ 邮箱日历：删除日程 + 幂等去重 + hollow_promise 误伤收窄
+
+v0.74.3 真机验收后，大哥贴出完整对话，暴露三件事（都已实地核查代码确认）：
+
+**1. 没有删除日程的能力（真缺口）**
+`qq_calendar.py` 全文零 `delete`/`remove`；工具面只有 `list_calendars` /
+`list_calendar_events` / `create_calendar_event`。真机里出现两条「赶飞机」完全
+重合，模型只能建议去 QQ 邮箱网页版手动删。
+
+**2. `create_event` 无幂等保护（重复的根源）**
+同标题同时段可以无限重复写。真机两条重合的「赶飞机」，其中一条是诊断时用真机
+凭据真跑 `create_event` 验证写入侧造的（我的操作，不是程序 bug），大哥又在真机
+里建了一条 → 两条完全重合。
+
+**3. hollow_promise 误伤正常追问**
+模型刚问过「放哪个日历：日历还是工作」，大哥答「放工作吧」，模型却回
+「放工作吧我不太确定你的意思——想让我做什么？…我现在就去列一下…再建事件。
+你确认一下是哪个。」这句是**正常的澄清追问**（带问号 + 显式请用户确认），
+零工具调用是应当的（它在等用户回答），却被判成空转，追加了
+`_HOLLOW_FALLBACK_TEXT`「我没有发起任何操作——上一轮只是口头承诺」。
+
+**修复**：
+
+- **新增 `delete_calendar_event` 动作**（`app/qq_calendar.py` 的 `delete_event`）：
+  按 `event_url` 精确删除（CalDAV DELETE），**绝不按标题+时间猜 url**（会命中
+  重复日程删错）；删除前先核对 url 是否真实存在，不存在就如实报错。高风险、
+  逐项确认、auto 档不豁免；权限走新的 `allow_calendar_event_delete`（默认关，
+  设置页新增「允许删除日历日程」开关）。
+- **`create_event` 幂等**：写入前先查同日历内「同标题 + 同时段」（本地 naive
+  比较，写入侧传本地、读回是 UTC aware）是否已存在，命中就返回 `duplicate=True`
+  不重复写，并如实告知「已存在，没有重复新建」。
+- **`list_events` 结果带上 `url`**：供删除精确定位。
+- **hollow_promise 误伤收窄**：新增 `_defers_to_user()` 判据——文本带问号
+  **且** 含显式请用户确认/决定/回复的短语（「你确认」「请告诉我」「还是说」
+  等），才认作澄清句不算空转。放在「谎称已发起」之后（那是真谎言，优先拦）。
+
+**测试**：`DeleteEventTests`/`FindExistingTests`/`CreateEventIdempotencyTests`/
+`DeleteCapabilityTests`/`DeletePermissionGateTests`/`EventUrlInResultsTests` 共
+~24 条 + `HollowV075ClarifyingRegressionTests` 3 条（真实空转语料仍 100% 命中）。
+动作面 59 → 60，TOOLS 93 → 94。
+
+---
+
 ## v0.74.3 — 2026-11-29 — 修复：日程时间显示差 8 小时
 
 真机验收时发现的新问题（v0.74.2 已能把日历和日程都读出来）。

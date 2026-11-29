@@ -147,6 +147,8 @@ DEFAULTS = {
         # allow_calendar_event。
         "allow_qq_calendar": False,
         "allow_calendar_event": False,
+        # v0.75.0 删除日程（CalDAV DELETE，不可撤销），默认关。
+        "allow_calendar_event_delete": False,
         # 重建索引只更新本机元数据，无外部副作用，默认开。
         "allow_rebuild_index": True,
         # 软件操作（短板①）：读控件树只读默认开；写操作默认关，需显式开启。

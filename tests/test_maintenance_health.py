@@ -362,10 +362,11 @@ class MaintenanceToolSurfaceTests(unittest.TestCase):
         # v0.73.0 加 send_mail 动作 + list_mails/read_mail 两个只读工具（QQ 邮箱）
         # → 58 动作 + 32 只读 = 90；v0.74.0 加 create_calendar_event 动作 +
         # list_calendars/list_calendar_events 两个只读工具（QQ 邮箱日历 CalDAV）
-        # → 59 动作 + 34 只读 = 93。
+        # → 59 动作 + 34 只读 = 93；v0.75.0 加 delete_calendar_event 动作
+        # （QQ 邮箱日历删除日程，无新只读工具）→ 60 动作 + 34 只读 = 94。
         names = {spec["function"]["name"] for spec in ai_client.TOOLS}
-        self.assertEqual(len(ai_client.TOOLS), 93)
-        self.assertEqual(len(names), 93)
+        self.assertEqual(len(ai_client.TOOLS), 94)
+        self.assertEqual(len(names), 94)
         self.assertIn("maintenance_checkup", names)
         self.assertIn("network_diagnose", names)
 

@@ -148,6 +148,7 @@ ACTION_NAMES = {
     "empty_recycle_bin",  # v0.69.0：清空回收站
     "send_mail",  # v0.73.0：发送邮件（QQ 邮箱）
     "create_calendar_event",  # v0.74.0：新建日历日程（QQ 邮箱日历，CalDAV）
+    "delete_calendar_event",  # v0.75.0：删除日历日程（QQ 邮箱日历，CalDAV DELETE）
     "send_hotkey", "read_ui_tree", "diagnose_uia", "find_text_on_screen", "ui_read_control",
     "ui_click", "ui_select", "ui_fill", "mouse_click", "open_chat_conversation",
     "search_chat_conversation", "click_text_in_window",  # v0.62.0：看图点字一步式

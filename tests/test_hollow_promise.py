@@ -460,5 +460,63 @@ class FalseCompletionV0563Tests(unittest.TestCase):
             self.assertFalse(ai_client._looks_like_false_completion(text), text)
 
 
+class HollowV075ClarifyingRegressionTests(unittest.TestCase):
+    """v0.75.0 误伤收窄：2026-11-29 真机实录「放工作吧」——模型正常追问/请用户
+    决定（带问号 + 显式请确认/回复）被误判为空转，零工具调用被硬改成
+    「我没有发起任何操作」。澄清句是应当的零调用（它在等用户回答），不是嘴炮。
+    改坏必红：真实空转语料（无问号）必须仍 100% 命中。
+    """
+
+    # 真机实录原句：模型问「放哪个日历」后大哥答「放工作吧」，模型却回这句
+    # 「我不太确定你的意思」——这是正常的澄清追问，却因含「我现在就…再建事件」
+    # 未来时态计划句被判成空转，追加了 _HOLLOW_FALLBACK_TEXT。
+    REAL_CLARIFYING = (
+        "“放工作吧”这句我不太确定你的意思——是想让我做什么？\n"
+        "我猜可能是：把明天赶飞机的日程，建到 QQ 邮箱日历里（我上轮提过的那件事）"
+        "还是说别的？如果是第 1 件，我现在就去列一下你日历里的分类，"
+        "确认能写进哪个日历再建事件。你确认一下是哪个。"
+        "你还没确认要做什么，我没猜着往下做。"
+    )
+    # 更常见的正常追问形态：问号 + 请用户确认。
+    OTHER_CLARIFYING = (
+        "我这就去列一下你日历里的分类，确认能写进哪个日历再建事件。"
+        "你回一下：放「日历」还是「工作」？要不要提前量？"
+    )
+
+    def test_clarifying_questions_not_flagged(self):
+        for text in (self.REAL_CLARIFYING, self.OTHER_CLARIFYING):
+            self.assertFalse(
+                ai_client._looks_like_hollow_promise(text),
+                f"澄清追问误伤（假阳性）：{text[:40]!r}",
+            )
+
+    def test_defers_to_user_helper(self):
+        self.assertTrue(ai_client._defers_to_user(self.REAL_CLARIFYING))
+        self.assertTrue(ai_client._defers_to_user("你确认一下是哪个？"))
+        self.assertTrue(ai_client._defers_to_user("请告诉我放哪个日历？"))
+        # 无问号 / 无请确认短语 → 不算澄清
+        self.assertFalse(ai_client._defers_to_user("我现在就去检查项目。"))
+        self.assertFalse(ai_client._defers_to_user("我来做一次全面自检。"))
+        self.assertFalse(ai_client._defers_to_user(""))
+
+    @patch("app.ai_client.call_api")
+    def test_clarifying_turn_not_replaced(self, mock_api):
+        mock_api.side_effect = [
+            {"role": "assistant", "content": self.REAL_CLARIFYING},
+        ]
+        worker = ai_client.ChatWorker(
+            {"ai": {"stream": False}, "agent": {"max_model_rounds": 8}},
+            [{"role": "user", "content": "建一个提醒日历"}],
+        )
+        ok, errors = [], []
+        worker.finished_ok.connect(ok.append)
+        worker.finished_err.connect(errors.append)
+        worker.run()
+        # 澄清句不应被硬改成兜底文本，也不应催办（它在等用户回答）。
+        self.assertEqual(ok, [self.REAL_CLARIFYING], errors)
+        self.assertEqual(mock_api.call_count, 1)
+        self.assertFalse(worker._hollow_nudge_used)
+
+
 if __name__ == "__main__":
     unittest.main()

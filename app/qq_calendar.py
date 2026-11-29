@@ -195,7 +195,8 @@ def list_events(days_ahead=7, calendar_name=None):
                 for component in event.icalendar_instance.walk():
                     if component.name != "VEVENT":
                         continue
-                    results.append(_format_event(component, _display_name(cal)))
+                    # v0.75.0：带上 url，供 delete_calendar_event 精确定位。
+                    results.append(_format_event(component, _display_name(cal), _event_url(event)))
             except Exception as exc:  # noqa: BLE001
                 results.append({
                     "calendar": _display_name(cal),
@@ -224,18 +225,69 @@ def _to_local_iso(value):
     return str(value)
 
 
-def _format_event(component, calendar_name):
+def _format_event(component, calendar_name, event_url=None):
     summary = str(component.get("summary") or "(无标题)")[:MAX_SUMMARY_CHARS]
     description = str(component.get("description") or "")[:MAX_DESCRIPTION_CHARS]
     start_dt = getattr(component, "start", None)
     end_dt = getattr(component, "end", None)
-    return {
+    result = {
         "calendar": calendar_name,
         "summary": summary,
         "description": description,
         "start": _to_local_iso(start_dt),
         "end": _to_local_iso(end_dt),
     }
+    if event_url:
+        result["url"] = str(event_url)
+    return result
+
+
+def _event_url(event):
+    """取事件的 CalDAV 资源 URL（删除时按它精确定位）。取不到给空串，
+    不猜、不编——URL 是删除的唯一可靠标识。"""
+    try:
+        url = getattr(event, "url", None)
+    except Exception:  # noqa: BLE001
+        url = None
+    return str(url) if url else ""
+
+
+def _to_local_naive(value):
+    """把带时区的时间转成本地 naive datetime（用于幂等比较）。"""
+    if isinstance(value, datetime.datetime) and value.tzinfo is not None:
+        return value.astimezone().replace(tzinfo=None)
+    return value
+
+
+def _find_existing(cal, summary, start, end):
+    """幂等检查：目标日历里是否已有「同标题 + 同时段」的事件（v0.75.0）。
+
+    真机踩坑（2026-11-29）：诊断时用真机凭据跑过一次 create_event 验证写入侧，
+    大哥又在真机里建了一次同标题同时段 → 服务器上出现两条完全重合的日程。
+    这里在写入前先查一次，命中就如实报「已存在」而不重复写。时间比较全部转
+    成本地 naive 再比对（写入传的是本地 naive，读回的是 UTC aware）。
+    """
+    try:
+        events = cal.search(
+            start=start - datetime.timedelta(minutes=1),
+            end=end + datetime.timedelta(minutes=1),
+            event=True, expand=True,
+        )
+    except Exception:  # noqa: BLE001 — 查不到就放行写入，不因查询失败而误拦
+        return None
+    for event in events:
+        try:
+            for component in event.icalendar_instance.walk():
+                if component.name != "VEVENT":
+                    continue
+                if str(component.get("summary") or "") != summary:
+                    continue
+                if _to_local_naive(getattr(component, "start", None)) == start \
+                        and _to_local_naive(getattr(component, "end", None)) == end:
+                    return _format_event(component, "(幂等命中)", _event_url(event))
+        except Exception:  # noqa: BLE001
+            continue
+    return None
 
 
 def create_event(calendar_name, summary, start, end, description=""):
@@ -266,6 +318,18 @@ def create_event(calendar_name, summary, start, end, description=""):
     if target is None:
         raise ValueError(f"没找到名为「{calendar_name}」的日历，先用 list_calendars 核对真实名字")
 
+    # v0.75.0 幂等：写入前先查「同标题 + 同时段」是否已存在，命中就不重复写。
+    duplicate = _find_existing(target, summary, start, end)
+    if duplicate is not None:
+        return {
+            "calendar": calendar_name,
+            "summary": summary,
+            "start": start.isoformat(),
+            "end": end.isoformat(),
+            "url": duplicate.get("url", ""),
+            "duplicate": True,
+        }
+
     kwargs = {"dtstart": start, "dtend": end, "summary": summary}
     if description:
         kwargs["description"] = description
@@ -284,7 +348,68 @@ def create_event(calendar_name, summary, start, end, description=""):
         "start": start.isoformat(),
         "end": end.isoformat(),
         "url": str(getattr(event, "url", "")),
+        "duplicate": False,
     }
+
+
+def delete_event(calendar_name, event_url):
+    """删除指定日历里的一个日程（CalDAV DELETE，真实副作用不可撤销）。
+
+    event_url 必须是 list_calendar_events 返回过的 url（精确到唯一资源），
+    不接受空值/猜测——URL 是删除的唯一可靠标识，按标题+时间匹配可能命中多条
+    重复日程，反而删错。找不到该 URL 就如实报错，不猜、不重试别的日历。
+    """
+    if not calendar_name or not str(calendar_name).strip():
+        raise ValueError("必须指定日历名字（先用 list_calendars 看一下有哪些日历）")
+    event_url = str(event_url or "").strip()
+    if not event_url:
+        raise ValueError("必须指定要删除的日程 url（来自 list_calendar_events 的结果）")
+
+    client = _client()
+    try:
+        calendars = _get_calendars(client)
+    except Exception as exc:  # noqa: BLE001
+        raise QQCalendarError(f"读取日历列表失败：{exc}") from exc
+
+    target = _find_calendar(calendars, calendar_name)
+    if target is None:
+        raise ValueError(f"没找到名为「{calendar_name}」的日历，先用 list_calendars 核对真实名字")
+
+    try:
+        events = target.search(event=True, expand=True)
+    except Exception as exc:  # noqa: BLE001
+        raise QQCalendarError(f"查询日历「{calendar_name}」的日程失败：{exc}") from exc
+
+    matched = None
+    for event in events:
+        if _event_url(event) == event_url:
+            matched = event
+            break
+    if matched is None:
+        raise ValueError(
+            f"日历「{calendar_name}」里没找到 url 为「{event_url}」的日程；"
+            f"该日程可能已被删除，或不在这个日历里。先用 list_calendar_events 重新核对。"
+        )
+
+    summary = ""
+    try:
+        for component in matched.icalendar_instance.walk():
+            if component.name == "VEVENT":
+                summary = str(component.get("summary") or "(无标题)")
+                break
+    except Exception:  # noqa: BLE001 — 取标题失败不阻塞删除
+        summary = "(未知标题)"
+
+    try:
+        matched.delete()
+    except Exception as exc:  # noqa: BLE001
+        if _is_permission_error(exc):
+            raise QQCalendarReadOnlyError(
+                f"日历「{calendar_name}」不可写入（{exc}）。删除日程需要在可写日历里进行；"
+                f"QQ 邮箱的默认聚合日历是只读的，请确认目标日历不是它。"
+            ) from exc
+        raise QQCalendarError(f"删除日程失败：{exc}") from exc
+    return {"calendar": calendar_name, "summary": summary, "url": event_url}
 
 
 # ---- Capability 引擎入口（四件套，CapabilityRegistry 按名字路由到这里）----
@@ -293,8 +418,14 @@ def create_event(calendar_name, summary, start, end, description=""):
 # 管理员权限，不走 maintenance.py 的提权框架，自成一个引擎。
 
 def validate(name, arguments):
-    if name != "create_calendar_event":
-        raise ValueError("不支持此日历操作")
+    if name == "create_calendar_event":
+        return _validate_create(arguments)
+    if name == "delete_calendar_event":
+        return _validate_delete(arguments)
+    raise ValueError("不支持此日历操作")
+
+
+def _validate_create(arguments):
     if not isinstance(arguments, dict):
         raise ValueError("新建日程的参数格式无效")
     if not is_configured():
@@ -331,8 +462,45 @@ def validate(name, arguments):
     return label, value
 
 
+def _validate_delete(arguments):
+    if not isinstance(arguments, dict):
+        raise ValueError("删除日程的参数格式无效")
+    if not is_configured():
+        raise ValueError("还没配置 QQ 邮箱，日历功能和邮箱共用同一套配置。")
+    calendar_name = str(arguments.get("calendar_name") or "").strip()
+    event_url = str(arguments.get("event_url") or "").strip()
+    summary = str(arguments.get("summary") or "").strip()[:MAX_SUMMARY_CHARS]
+    start_raw = arguments.get("start")
+    if not calendar_name:
+        raise ValueError("必须指定日历名字（先用 list_calendars 看一下有哪些日历）")
+    if not event_url:
+        raise ValueError("必须指定要删除的日程 url（来自 list_calendar_events 的结果）")
+    start_text = ""
+    if start_raw:
+        try:
+            start = datetime.datetime.fromisoformat(str(start_raw))
+            start_text = start.strftime("%Y-%m-%d %H:%M")
+        except (TypeError, ValueError):
+            start_text = str(start_raw)
+    label = (
+        f"在日历「{calendar_name}」删除日程\n"
+        f"{('标题：' + summary) if summary else ''}"
+        f"{('　时间：' + start_text) if start_text else ''}\n"
+        f"url：{event_url}\n"
+        f"⚠ 删除不可撤销（CalDAV DELETE）；删除前会先核对 url 是否真实存在，"
+        f"不存在就如实报错，绝不假装成功。"
+    )
+    value = {
+        "calendar_name": calendar_name,
+        "event_url": event_url,
+        "summary": summary,
+        "start": start_raw if start_raw else "",
+    }
+    return label, value
+
+
 def revalidate(name, value):
-    if name != "create_calendar_event":
+    if name not in ("create_calendar_event", "delete_calendar_event"):
         raise ValueError("不支持此日历操作")
     if not isinstance(value, dict):
         raise ValueError("确认数据已损坏")
@@ -340,8 +508,14 @@ def revalidate(name, value):
 
 
 def execute(name, value):
-    if name != "create_calendar_event":
-        raise ValueError("不支持此日历操作")
+    if name == "create_calendar_event":
+        return _execute_create(value)
+    if name == "delete_calendar_event":
+        return _execute_delete(value)
+    raise ValueError("不支持此日历操作")
+
+
+def _execute_create(value):
     if not isinstance(value, dict):
         raise ValueError("确认数据已损坏")
     start = datetime.datetime.fromisoformat(value["start"])
@@ -352,10 +526,26 @@ def execute(name, value):
         )
     except QQCalendarError as exc:
         raise RuntimeError(str(exc)) from exc
+    if result.get("duplicate"):
+        return (
+            f"日历「{result['calendar']}」里已经存在同标题同时段的日程："
+            f"{result['summary']}（{value['start']} ~ {value['end']}），已按幂等处理，"
+            f"没有重复新建。若想删掉其中一条，用 delete_calendar_event 按 url 精确删除。"
+        )
     return f"已在日历「{result['calendar']}」新建日程：{result['summary']}（{value['start']} ~ {value['end']}）"
 
 
+def _execute_delete(value):
+    if not isinstance(value, dict):
+        raise ValueError("确认数据已损坏")
+    try:
+        result = delete_event(value["calendar_name"], value["event_url"])
+    except QQCalendarError as exc:
+        raise RuntimeError(str(exc)) from exc
+    return f"已在日历「{result['calendar']}」删除日程：{result['summary']}"
+
+
 def verify(name, value):
-    # 和 send_mail 一样的诚实限度：add_event 调用本身没抛异常就是服务器已接受，
-    # 但没有一个「回读确认事件真的在服务器上」的独立通道，不假装验证了。
-    return None, "新建日程请求已发给 QQ 邮箱日历服务器；未做独立回读确认。"
+    # 和 send_mail/create 一样的诚实限度：调用本身没抛异常就是服务器已接受，
+    # 但没有一个「回读确认事件真的没了」的独立通道，不假装验证了。
+    return None, "请求已发给 QQ 邮箱日历服务器；未做独立回读确认。"

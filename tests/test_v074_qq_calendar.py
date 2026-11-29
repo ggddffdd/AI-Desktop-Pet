@@ -343,5 +343,233 @@ class EventTimeLocalTests(unittest.TestCase):
         )
 
 
+def _fake_event(summary, start, end, url):
+    """构造一个假的 caldav Event 对象（模拟 icalendar_instance.walk() 的 VEVENT）。"""
+    component = MagicMock()
+    component.name = "VEVENT"
+    component.get.side_effect = lambda key: {"summary": summary}.get(key, None)
+    component.start = start
+    component.end = end
+    ical = MagicMock()
+    ical.walk.return_value = [component]
+    event = MagicMock()
+    event.icalendar_instance = ical
+    event.url = url
+    return event
+
+
+class DeleteEventTests(unittest.TestCase):
+    """v0.75.0 delete_event：按 url 精确删除，绝不按标题+时间猜（会删错重复日程）。"""
+
+    def test_requires_calendar_name(self):
+        with self.assertRaises(ValueError):
+            qq_calendar.delete_event("", "https://dav.qq.com/calendar/x/1.ics")
+
+    def test_requires_event_url(self):
+        with self.assertRaises(ValueError):
+            qq_calendar.delete_event("工作", "")
+
+    def test_finds_event_by_url_and_deletes(self):
+        target_url = "https://dav.qq.com/calendar/x/1b6620d7.ics"
+        other_url = "https://dav.qq.com/calendar/x/2.ics"
+        event = _fake_event("赶飞机", datetime.datetime(2026, 11, 30, 8, 0, tzinfo=datetime.timezone.utc),
+                            datetime.datetime(2026, 11, 30, 9, 0, tzinfo=datetime.timezone.utc), target_url)
+        cal = MagicMock()
+        cal.search.return_value = [event, _fake_event("别的", None, None, other_url)]
+        with patch("app.qq_calendar._client", return_value=MagicMock()), \
+             patch("app.qq_calendar._get_calendars", return_value=[cal]), \
+             patch("app.qq_calendar._find_calendar", return_value=cal):
+            result = qq_calendar.delete_event("工作", target_url)
+        self.assertEqual(result["calendar"], "工作")
+        self.assertEqual(result["summary"], "赶飞机")
+        self.assertEqual(result["url"], target_url)
+        event.delete.assert_called_once()  # 只删匹配 url 的那条
+
+    def test_url_not_found_raises(self):
+        cal = MagicMock()
+        cal.search.return_value = [_fake_event("赶飞机", None, None, "https://x/1.ics")]
+        with patch("app.qq_calendar._client", return_value=MagicMock()), \
+             patch("app.qq_calendar._get_calendars", return_value=[cal]), \
+             patch("app.qq_calendar._find_calendar", return_value=cal):
+            with self.assertRaises(ValueError):
+                qq_calendar.delete_event("工作", "https://x/nothere.ics")
+
+    def test_permission_error_raises_readonly(self):
+        cal = MagicMock()
+        cal.search.return_value = [_fake_event("赶飞机", None, None, "https://x/1.ics")]
+        event = cal.search.return_value[0]
+        event.delete.side_effect = Exception("403 Forbidden")
+        with patch("app.qq_calendar._client", return_value=MagicMock()), \
+             patch("app.qq_calendar._get_calendars", return_value=[cal]), \
+             patch("app.qq_calendar._find_calendar", return_value=cal):
+            with self.assertRaises(qq_calendar.QQCalendarReadOnlyError):
+                qq_calendar.delete_event("工作", "https://x/1.ics")
+
+
+class FindExistingTests(unittest.TestCase):
+    """v0.75.0 幂等：同标题 + 同时段（本地 naive 比较）判重。"""
+
+    LOCAL_START = datetime.datetime(2026, 11, 30, 16, 0)
+    LOCAL_END = datetime.datetime(2026, 11, 30, 17, 0)
+
+    def test_finds_exact_match(self):
+        # 服务器存的是 UTC aware，读回转本地 naive 必须匹配传入的本地 naive。
+        utc_start = datetime.datetime(2026, 11, 30, 8, 0, tzinfo=datetime.timezone.utc)
+        utc_end = datetime.datetime(2026, 11, 30, 9, 0, tzinfo=datetime.timezone.utc)
+        event = _fake_event("赶飞机", utc_start, utc_end, "https://x/1.ics")
+        cal = MagicMock()
+        cal.search.return_value = [event]
+        result = qq_calendar._find_existing(cal, "赶飞机", self.LOCAL_START, self.LOCAL_END)
+        self.assertIsNotNone(result)
+        self.assertEqual(result["summary"], "赶飞机")
+        self.assertEqual(result["url"], "https://x/1.ics")
+
+    def test_no_match_when_title_differs(self):
+        event = _fake_event("打电话", self.LOCAL_START, self.LOCAL_END, "https://x/1.ics")
+        cal = MagicMock()
+        cal.search.return_value = [event]
+        self.assertIsNone(qq_calendar._find_existing(cal, "赶飞机", self.LOCAL_START, self.LOCAL_END))
+
+    def test_no_match_when_time_differs(self):
+        event = _fake_event("赶飞机", self.LOCAL_START, self.LOCAL_END, "https://x/1.ics")
+        cal = MagicMock()
+        cal.search.return_value = [event]
+        self.assertIsNone(qq_calendar._find_existing(
+            cal, "赶飞机", self.LOCAL_START, self.LOCAL_END + datetime.timedelta(hours=1)))
+
+    def test_search_failure_does_not_block(self):
+        cal = MagicMock()
+        cal.search.side_effect = Exception("timeout")
+        # 查询失败 → 放行写入（返回 None），不误拦。
+        self.assertIsNone(qq_calendar._find_existing(cal, "赶飞机", self.LOCAL_START, self.LOCAL_END))
+
+
+class CreateEventIdempotencyTests(unittest.TestCase):
+    """v0.75.0：create_event 写入前查重，命中就返回 duplicate=True，不重复写。"""
+
+    def _run(self, cal, summary="赶飞机"):
+        start = datetime.datetime(2026, 11, 30, 16, 0)
+        end = datetime.datetime(2026, 11, 30, 17, 0)
+        with patch("app.qq_calendar._client", return_value=MagicMock()), \
+             patch("app.qq_calendar._get_calendars", return_value=[cal]), \
+             patch("app.qq_calendar._find_calendar", return_value=cal):
+            return qq_calendar.create_event("工作", summary, start, end)
+
+    def test_duplicate_returns_flag_without_writing(self):
+        utc_start = datetime.datetime(2026, 11, 30, 8, 0, tzinfo=datetime.timezone.utc)
+        utc_end = datetime.datetime(2026, 11, 30, 9, 0, tzinfo=datetime.timezone.utc)
+        event = _fake_event("赶飞机", utc_start, utc_end, "https://x/1.ics")
+        cal = MagicMock()
+        cal.search.return_value = [event]
+        result = self._run(cal)
+        self.assertTrue(result["duplicate"])
+        cal.add_event.assert_not_called()  # 关键：没重复写
+
+    def test_no_duplicate_writes(self):
+        cal = MagicMock()
+        cal.search.return_value = []
+        created = MagicMock()
+        created.url = "https://x/new.ics"
+        cal.add_event.return_value = created
+        result = self._run(cal)
+        self.assertFalse(result["duplicate"])
+        cal.add_event.assert_called_once()
+        self.assertEqual(result["url"], "https://x/new.ics")
+
+
+class DeleteCapabilityTests(unittest.TestCase):
+    """v0.75.0 delete_calendar_event 走 capabilities 四件套。"""
+
+    def test_registered_as_high_risk(self):
+        self.assertTrue(capabilities.is_high_risk("delete_calendar_event"))
+
+    def test_in_action_names(self):
+        self.assertIn("delete_calendar_event", capabilities.action_names())
+
+    def test_validate_requires_configuration(self):
+        with patch("app.qq_calendar.is_configured", return_value=False):
+            with self.assertRaises(ValueError):
+                capabilities.validate("delete_calendar_event", {
+                    "calendar_name": "工作", "event_url": "https://x/1.ics"})
+
+    def test_validate_requires_event_url(self):
+        with patch("app.qq_calendar.is_configured", return_value=True):
+            with self.assertRaises(ValueError):
+                capabilities.validate("delete_calendar_event", {
+                    "calendar_name": "工作", "event_url": ""})
+
+    def test_validate_label_includes_details(self):
+        with patch("app.qq_calendar.is_configured", return_value=True):
+            label, value = capabilities.validate("delete_calendar_event", {
+                "calendar_name": "工作",
+                "event_url": "https://dav.qq.com/calendar/x/1.ics",
+                "summary": "赶飞机",
+                "start": "2026-11-30T16:00:00",
+            })
+            self.assertIn("工作", label)
+            self.assertIn("赶飞机", label)
+            self.assertIn("不可撤销", label)
+            self.assertEqual(value["event_url"], "https://dav.qq.com/calendar/x/1.ics")
+
+    def test_execute_calls_delete_event(self):
+        value = {"calendar_name": "工作", "event_url": "https://x/1.ics", "summary": "", "start": ""}
+        with patch("app.qq_calendar.delete_event",
+                   return_value={"calendar": "工作", "summary": "赶飞机", "url": "https://x/1.ics"}) as m:
+            text = capabilities.execute("delete_calendar_event", value)
+        m.assert_called_once_with("工作", "https://x/1.ics")
+        self.assertIn("删除日程", text)
+        self.assertIn("赶飞机", text)
+
+    def test_execute_wraps_error(self):
+        value = {"calendar_name": "工作", "event_url": "https://x/1.ics", "summary": "", "start": ""}
+        with patch("app.qq_calendar.delete_event",
+                   side_effect=qq_calendar.QQCalendarError("删除失败")):
+            with self.assertRaises(RuntimeError):
+                capabilities.execute("delete_calendar_event", value)
+
+    def test_verify_honest(self):
+        current, note = capabilities.verify("delete_calendar_event", {"event_url": "https://x/1.ics"})
+        self.assertIsNone(current)
+        self.assertIn("未做独立回读确认", note)
+
+
+class DeletePermissionGateTests(unittest.TestCase):
+    def test_default_policy_denies_delete(self):
+        policy = capabilities.PermissionPolicy(allowed_apps=frozenset())
+        with self.assertRaises(capabilities.PermissionDenied):
+            policy.check_toggle("delete_calendar_event", {})
+
+    def test_policy_from_config_respects_true(self):
+        policy = capabilities.policy_from_config({"permissions": {"allow_calendar_event_delete": True}})
+        policy.check_toggle("delete_calendar_event", {})  # 不应抛异常
+
+    def test_policy_from_config_defaults_to_denied(self):
+        policy = capabilities.policy_from_config({"permissions": {}})
+        with self.assertRaises(capabilities.PermissionDenied):
+            policy.check_toggle("delete_calendar_event", {})
+
+
+class EventUrlInResultsTests(unittest.TestCase):
+    """v0.75.0：list_events 结果带上 url，供删除精确定位。"""
+
+    def test_format_event_includes_url(self):
+        component = MagicMock()
+        component.get.side_effect = lambda key: {"summary": "赶飞机", "description": ""}.get(key, None)
+        component.start = None
+        component.end = None
+        result = qq_calendar._format_event(component, "工作", "https://x/1.ics")
+        self.assertEqual(result["url"], "https://x/1.ics")
+
+    def test_list_events_carries_url(self):
+        event = _fake_event("赶飞机", None, None, "https://dav.qq.com/calendar/x/1.ics")
+        cal = MagicMock()
+        cal.search.return_value = [event]
+        cal.get_display_name.return_value = "工作"
+        with patch("app.qq_calendar._client", return_value=MagicMock()), \
+             patch("app.qq_calendar._get_calendars", return_value=[cal]):
+            results = qq_calendar.list_events(days_ahead=7)
+        self.assertEqual(results[0]["url"], "https://dav.qq.com/calendar/x/1.ics")
+
+
 if __name__ == "__main__":
     unittest.main()

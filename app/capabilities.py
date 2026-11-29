@@ -431,6 +431,23 @@ _ACTION_TOOL_SPECS = [
         ["calendar_name", "summary", "start", "end"],
     ),
     _tool(
+        "delete_calendar_event",
+        "Delete ONE existing event in a QQ Mail calendar (CalDAV DELETE). HIGH-RISK and NOT "
+        "undoable — the confirmation prompt shows the exact calendar name, title, time, and "
+        "event url, and the url is verified to exist before deleting. event_url MUST be an exact "
+        "url returned by list_calendar_events (never guess or fabricate one — matching by title "
+        "and time can hit multiple duplicate events and delete the wrong one). calendar_name must "
+        "be an exact name from list_calendars. Requires QQ Mail to be configured and the "
+        "permission enabled; requires explicit confirmation every time.",
+        {
+            "calendar_name": {"type": "string", "minLength": 1, "maxLength": 100},
+            "event_url": {"type": "string", "minLength": 1, "maxLength": 400},
+            "summary": {"type": "string", "maxLength": 200},
+            "start": {"type": "string", "description": "ISO 8601, optional; shown in the prompt"},
+        },
+        ["calendar_name", "event_url"],
+    ),
+    _tool(
         "send_hotkey",
         "Send ONE keyboard shortcut to an explicitly bound target window. First call "
         "read_ui_tree (or read the foreground window) to confirm the target title. "
@@ -862,6 +879,8 @@ _ACTION_META = {
     "send_mail": ("high", "system", False),
     # v0.74.0：QQ 邮箱日历新建日程（真实副作用，CalDAV 写入不易撤销）。
     "create_calendar_event": ("high", "system", False),
+    # v0.75.0：QQ 邮箱日历删除日程（CalDAV DELETE，不可撤销）。
+    "delete_calendar_event": ("high", "system", False),
     # 软件操作：读树只读且风险低；写操作与坐标点击为高风险。
     "send_hotkey": ("high", "input", False),
     "read_ui_tree": ("normal", "window", False),
@@ -932,7 +951,8 @@ _MAINTENANCE_ACTIONS = frozenset({
 _MAIL_ACTIONS = frozenset({"send_mail"})
 # v0.74.0：QQ 邮箱日历（CalDAV）写入——同样不需要管理员权限，自成引擎
 # （app/qq_calendar.py 自带 validate/revalidate/execute/verify 四件套）。
-_CALENDAR_ACTIONS = frozenset({"create_calendar_event"})
+# v0.75.0：新增 delete_calendar_event（CalDAV DELETE），同一个引擎。
+_CALENDAR_ACTIONS = frozenset({"create_calendar_event", "delete_calendar_event"})
 _UI_ACTIONS = frozenset({
     "send_hotkey", "read_ui_tree", "diagnose_uia", "find_text_on_screen", "ui_read_control",
     "ui_click", "ui_select", "ui_fill", "mouse_click", "open_chat_conversation",
@@ -1061,6 +1081,9 @@ class PermissionPolicy:
     # 里直接读 config，不经过这个 dataclass，和 list_mails/read_mail 走
     # allow_qq_mail 的既有模式一致），这里只管「能不能新建日程」这一个子权限。
     allow_calendar_event: bool = False
+    # v0.75.0 delete_calendar_event（QQ 邮箱日历删除日程，CalDAV DELETE，不可
+    # 撤销），高风险逐项确认、auto 档不豁免；默认关闭。
+    allow_calendar_event_delete: bool = False
     # 软件操作：读控件树/诊断/读单个控件只读默认开；快捷键/选择/点击/填表/坐标默认关。
     # ui_mode: off=全关 / confirmed=逐项确认（默认）/ trial=低风险随计划批量。
     allow_send_hotkey: bool = False
@@ -1145,6 +1168,8 @@ class PermissionPolicy:
             raise PermissionDenied("当前权限不允许发送邮件")
         if name == "create_calendar_event" and not self.allow_calendar_event:
             raise PermissionDenied("当前权限不允许新建日历日程")
+        if name == "delete_calendar_event" and not self.allow_calendar_event_delete:
+            raise PermissionDenied("当前权限不允许删除日历日程")
         if name == "rebuild_index" and not self.allow_rebuild_index:
             raise PermissionDenied("当前权限不允许重建文件索引")
         if name in ("delegate_cli", "delegate_stop", "agent_register") and not self.allow_delegate_cli:
@@ -1276,6 +1301,7 @@ def policy_from_config(config):
         allow_empty_recycle_bin=bool(permissions.get("allow_empty_recycle_bin", False)),
         allow_send_mail=bool(permissions.get("allow_send_mail", False)),
         allow_calendar_event=bool(permissions.get("allow_calendar_event", False)),
+        allow_calendar_event_delete=bool(permissions.get("allow_calendar_event_delete", False)),
         allow_rebuild_index=bool(permissions.get("allow_rebuild_index", True)),
         allow_send_hotkey=bool(permissions.get("allow_send_hotkey", False)),
         allow_read_ui_tree=bool(permissions.get("allow_read_ui_tree", True)),
@@ -1457,6 +1483,10 @@ class CapabilityRegistry:
                 if isinstance(value, dict) and value.get("calendar_name"):
                     return "calendar:" + str(value["calendar_name"])
                 return "calendar:unknown"
+            if name == "delete_calendar_event":
+                if isinstance(value, dict) and value.get("event_url"):
+                    return "calendar:del:" + str(value["event_url"])
+                return "calendar:del:unknown"
             if name == "rebuild_index":
                 return "system:index"
             if name in _UI_ACTIONS:
