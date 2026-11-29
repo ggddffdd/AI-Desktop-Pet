@@ -170,11 +170,13 @@ _ACTION_TOOL_SPECS = [
     ),
     _tool(
         "window_control",
-        "Minimize, maximize, restore, or snap left/right the current foreground window "
-        "or one of the four allowlisted app windows. The user confirms before execution. "
-        "Do not pass an arbitrary window handle.",
+        "Minimize, maximize, restore, or snap left/right a window: the current foreground "
+        "window ('active'), one of the four allowlisted apps, or an EXACT window title returned "
+        "by the list_windows read-only tool. Call list_windows first to get the exact title; never "
+        "guess or use a partial title, and never pass a window handle. System shell, dialogs, "
+        "consoles and 小伴 itself are rejected. The user confirms before execution.",
         {
-            "target": {"type": "string", "enum": sorted(["active", *actions.APPS])},
+            "target": {"type": "string", "minLength": 1, "maxLength": 200},
             "action": {
                 "type": "string",
                 "enum": ["minimize", "maximize", "restore", "snap_left", "snap_right"],
@@ -662,6 +664,63 @@ _ACTION_TOOL_SPECS = [
         },
         ["title", "x", "y"],
     ),
+    # v0.82.0 键鼠原语：滚轮/拖拽/双击/右键。全部复用 mouse_click 的坐标护栏
+    # （窗口绑定+几何基线+红区+三段复核），复用坐标点击档开关，高风险逐项确认。
+    _tool(
+        "mouse_scroll",
+        "Scroll the mouse wheel at a coordinate inside a bound window. Use to move through long "
+        "lists, tables, chats or PDFs that ui_click cannot reach. amount is a non-zero integer "
+        "from -10 to 10: positive scrolls down, negative scrolls up. Coordinates must come from a "
+        "real observe_screen screenshot, never guessed, and carry an exact window title. Requires "
+        "the coordinate-click permission and a separate confirmation; fragile across resolutions.",
+        {
+            "title": {"type": "string", "minLength": 1, "maxLength": 300},
+            "x": {"type": "integer", "minimum": 0},
+            "y": {"type": "integer", "minimum": 0},
+            "amount": {"type": "integer", "minimum": -10, "maximum": 10, "description": "non-zero: positive down, negative up"},
+        },
+        ["title", "x", "y", "amount"],
+    ),
+    _tool(
+        "mouse_drag",
+        "Drag from one coordinate to another inside a bound window (e.g. reorder a list, resize a "
+        "pane, select a text range). Both endpoints must be on screen inside the same window and "
+        "come from a real observe_screen screenshot, never guessed. Requires an exact window title, "
+        "the coordinate-click permission and a separate confirmation.",
+        {
+            "title": {"type": "string", "minLength": 1, "maxLength": 300},
+            "from_x": {"type": "integer", "minimum": 0},
+            "from_y": {"type": "integer", "minimum": 0},
+            "to_x": {"type": "integer", "minimum": 0},
+            "to_y": {"type": "integer", "minimum": 0},
+        },
+        ["title", "from_x", "from_y", "to_x", "to_y"],
+    ),
+    _tool(
+        "mouse_double_click",
+        "Double-click at a coordinate inside a bound window (e.g. open a file from Explorer, select "
+        "a word). Coordinates must come from a real observe_screen screenshot, never guessed. "
+        "Requires an exact window title, the coordinate-click permission and a separate confirmation.",
+        {
+            "title": {"type": "string", "minLength": 1, "maxLength": 300},
+            "x": {"type": "integer", "minimum": 0},
+            "y": {"type": "integer", "minimum": 0},
+        },
+        ["title", "x", "y"],
+    ),
+    _tool(
+        "mouse_right_click",
+        "Right-click at a coordinate inside a bound window to open a context menu. Coordinates must "
+        "come from a real observe_screen screenshot, never guessed. Requires an exact window title, "
+        "the coordinate-click permission and a separate confirmation. Never auto-pick a menu item "
+        "afterwards — show the menu and let the user decide or use ui_click with an exact label.",
+        {
+            "title": {"type": "string", "minLength": 1, "maxLength": 300},
+            "x": {"type": "integer", "minimum": 0},
+            "y": {"type": "integer", "minimum": 0},
+        },
+        ["title", "x", "y"],
+    ),
     _tool(
         "append_text_file",
         "Append exact text to the END of an existing .txt/.md/.csv/.json/.log file under "
@@ -910,6 +969,11 @@ _ACTION_META = {
     "ui_select": ("high", "input", False),
     "ui_fill": ("high", "input", False),
     "mouse_click": ("high", "input", False),
+    # v0.82.0 键鼠原语：复用坐标点击档开关，逐项确认、不撤销。
+    "mouse_scroll": ("high", "input", False),
+    "mouse_drag": ("high", "input", False),
+    "mouse_double_click": ("high", "input", False),
+    "mouse_right_click": ("high", "input", False),
     # v0.9.0 全套文件操作 + 办公能力：全部白名单根目录内、高风险、写入类可撤销。
     "append_text_file": ("high", "file", True),
     "overwrite_text_file": ("high", "file", True),
@@ -966,7 +1030,8 @@ _MAIL_ACTIONS = frozenset({"send_mail"})
 _CALENDAR_ACTIONS = frozenset({"create_calendar_event", "delete_calendar_event"})
 _UI_ACTIONS = frozenset({
     "send_hotkey", "read_ui_tree", "diagnose_uia", "find_text_on_screen", "ui_read_control",
-    "ui_click", "ui_select", "ui_fill", "mouse_click", "open_chat_conversation",
+    "ui_click", "ui_select", "ui_fill", "mouse_click", "mouse_scroll", "mouse_drag",
+    "mouse_double_click", "mouse_right_click", "open_chat_conversation",
     "search_chat_conversation", "click_text_in_window",
 })
 # v0.9.0 文件操作 + 办公文档引擎（app/file_ops.py + app/office_ops.py）。
@@ -1213,6 +1278,10 @@ class PermissionPolicy:
             "ui_select": self.allow_ui_select,
             "ui_fill": self.allow_ui_fill,
             "mouse_click": self.allow_mouse_click,
+            "mouse_scroll": self.allow_mouse_click,
+            "mouse_drag": self.allow_mouse_click,
+            "mouse_double_click": self.allow_mouse_click,
+            "mouse_right_click": self.allow_mouse_click,
         }
         if name in ui_switches and not ui_switches[name]:
             raise PermissionDenied(f"当前权限不允许执行 {name}")

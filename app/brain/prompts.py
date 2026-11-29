@@ -411,6 +411,21 @@ _READONLY_TOOLS = [
     {
         "type": "function",
         "function": {
+            "name": "list_windows",
+            "description": "List currently visible top-level desktop windows by optional title/process query. Use FIRST when the user asks to switch to / find / work with an already-open app whose exact window title you do not know (e.g. WeChat, QQ, browser, a document), or when window_control / focus_app fails because the target is not one of the four built-in apps. Returns each window's exact title, process name, class and rectangle — read-only metadata, never window contents. System shell, dialogs, consoles, Task Manager, Registry Editor and 小伴 itself are excluded. Then pass an EXACT returned title to window_control or the UI actions. Do not guess titles.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "maxLength": 120},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 40},
+                },
+                "required": [], "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "scan_temp_cleanup",
             "description": "Preview cleanup candidates in the current user's LocalAppData Temp folder. Only counts regular files older than 7 days; never deletes. Use when the user asks to scan temporary files or estimate safe cleanup space.",
             "parameters": {
@@ -589,6 +604,7 @@ TOOL_LABELS = {
     "app_profile": "查看软件档案",
     "clipboard_read": "读取剪贴板",
     "list_start_menu_apps": "查找开始菜单应用",
+    "list_windows": "查看当前窗口",
     "search_files": "搜索文件",
     "search_content": "按内容找文档",
     "read_document": "读取文档",
@@ -652,6 +668,10 @@ TOOL_LABELS = {
     "ui_select": "选择菜单/树/表格项",
     "ui_fill": "填写软件输入框",
     "mouse_click": "坐标点击",
+    "mouse_scroll": "滚动页面",
+    "mouse_drag": "拖拽",
+    "mouse_double_click": "双击",
+    "mouse_right_click": "右键点击",
     "append_text_file": "追加文件内容",
     "overwrite_text_file": "覆盖文件内容",
     "make_dir": "新建文件夹",
@@ -800,6 +820,7 @@ SYSTEM_PROMPT = (
     "界面分工：read_ui_tree 读控件树拿 name/auto_id/index/control_type；ui_read_control 读某个控件当前显示的文字（含树节点和表格行）；ui_click/ui_select/ui_fill 按真实控件操作（逐项确认）。先读后动，绝不编造控件名或换类型硬试。"
     "用户想知道某个控件当前显示什么（含树节点或表格单元格）时用 ui_read_control；读不到文字要如实说没读到，截图不算验证成功。密码、验证码、支付控件既不读取也不填写。"
     "遇到 Electron/Chromium 这类读不到控件树的软件，先调用只读的 diagnose_uia 拿诊断；需要操作且 UIA 不完整时，可用 mouse_click 做坐标点击（逐项确认，工具会附目标窗口截图留证），坐标必须来自 observe_screen 的真实画面或控件树，绝不猜坐标、不要反复重试；仍做不到的如实给用户手动指引。"
+    "键鼠原语（v0.82.0）：长列表/表格/聊天记录要看下面的内容用 mouse_scroll（amount 正数向下、负数向上，格数 -10~10）；拖拽排序/拉伸窗格用 mouse_drag（起点+终点）；打开文件/选中词用 mouse_double_click；要弹出右键菜单用 mouse_right_click。它们和 mouse_click 共用同一套坐标护栏：必须有精确窗口标题、坐标来自 observe_screen 真实画面、逐项确认、受坐标点击权限控制，不猜坐标、不在红区（屏幕外/任务栏/其他窗口）落点。右键只负责弹出菜单，绝不自动选菜单项——把菜单留在屏幕上让用户决定，或用 ui_click 按确切文字点。做完这些动作后仍用 observe_screen 核对画面。"
     "打开微信/QQ 等聊天软件里的某个会话（v0.51.0）：用 open_chat_conversation，传窗口标题和会话名即可，别自己用 find_text 找坐标再 mouse_click 两步拼——这个专用动作只在左侧会话列找、唯一命中才点、点完验标题栏，聊天正文里的同名不会干扰。它只打开会话，不输入、不发送任何消息；要发消息仍按下面的剪贴板铁律让用户自己粘、自己按发送。"
     "open_chat_conversation 在会话列（含自动滚动）里找不到目标时（v0.61.0）：别让用户手动滚、也别自己 mouse_click 乱点搜索框——改用 search_chat_conversation，传同样的窗口标题和会话名，它会自己点搜索框、把名字粘进去、在搜索结果里唯一命中才点开，同样只打开、不发送。用完搜索要接着操作会话列（比如再打开另一个会话）之前，先用 send_hotkey 发一次 Esc 退出搜索态，否则下次的会话列扫描可能扫到搜索结果而不是正常列表。"
     "要在自绘软件里点一个按钮或菜单项（v0.62.0）：用 click_text_in_window，传窗口标题和按钮上显示的文字，必要时给 expect_text 写点后该出现的文字。它现场截图识别、唯一命中才点、坐标内部产生（你传不进也不许猜 x/y）、点后复扫核对；含删除/发送/支付等危险词的按钮会被直接拒绝，别试图绕过。聊天会话优先用 open_chat_conversation / search_chat_conversation（更快更准）。任何情况下都不许自己用 find_text_on_screen 拿坐标再拼 mouse_click 两步——直接用这个一步式动作。"
@@ -851,10 +872,11 @@ SYSTEM_PROMPT = (
     "要操作就先 read_ui_tree 读它的控件。用户特意说明「已打开」就是在防你重复启动，照做，别绕回去重开。"
     "切窗口铁律（v0.52.0）：focus_app 只支持计算器/资源管理器/记事本/画图四个内置应用，微信、QQ、浏览器等"
     "一律不在其中——绝不能拿 explorer 等四件套名字去「近似」微信，那会切到资源管理器（Program Manager）。"
-    "切到微信这类已打开的自绘软件：window_control 只能操作当前前台窗口或四个内置应用（计算器/资源管理器/"
-    "记事本/画图），不能按任意窗口标题激活——别用它猜微信（必然校验失败）。"
-    "正确做法是直接对目标用 open_chat_conversation/read_ui_tree/ui_click 等自带窗口绑定的动作"
-    "（它们按软件自己的窗口定位，不需要先切前台）；若确实要先切前台，请用户手动点一下该窗口。"
+    "切到微信这类已打开的自绘软件（v0.82.0 更新）：先调 list_windows 看到当前真实窗口的精确标题，"
+    "再用 window_control 传那个精确标题来激活/最小化；list_windows 是只读列举，绝不要凭印象猜标题。"
+    "window_control 只接受 active 或 list_windows 返回过的精确标题（系统外壳/对话框/命令行窗口一律拒绝）。"
+    "操作软件内部的优先做法仍是用 open_chat_conversation/read_ui_tree/ui_click 等自带窗口绑定的动作"
+    "（它们按软件自己的窗口定位，不需要先切前台）；只有要调整整个窗口的位置/状态时才用 window_control。"
     "open_app 对已打开的应用会自动识别并切到已有窗口，不会再启动第二份；若它提示窗口不能切前台，"
     "如实告诉用户「请手动点一下微信窗口」，不要反复重试、不要改去切别的窗口。"
     "微信/QQ 这类自绘软件控件树常读不全（只有 Pane），这是正常的：要打开某个会话直接用 open_chat_conversation，"

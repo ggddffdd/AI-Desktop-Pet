@@ -292,6 +292,123 @@ def list_start_menu_apps(query="", limit=40):
     }
 
 
+# v0.82.0：全局窗口列表（只读）。修复 window_control 提示词自相矛盾——
+# 原提示词说"切窗口用 window_control"，但 window_control 只认前台 + 四个内置应用。
+# list_windows 让模型先"看见"当前有哪些真实窗口，再按精确标题去操作。
+# 只列举元数据（标题/类名/进程/矩形），不读窗口内容、不截图、不启动任何东西。
+# 复用 ui_actions 的红区进程表，避免系统外壳/命令行/权限窗口泄露或被当作目标。
+_LIST_WINDOWS_MAX = 40
+_LIST_WINDOWS_TITLE_MAX = 200
+
+
+def _window_probe():
+    """返回窗口枚举探针；延迟导入 win32，测试可注入假探针。"""
+    import win32gui
+    import win32process
+    try:
+        import psutil
+    except ImportError:
+        psutil = None
+
+    def probe():
+        rows = []
+
+        def collect(hwnd, _):
+            try:
+                if not win32gui.IsWindow(hwnd) or not win32gui.IsWindowVisible(hwnd):
+                    return True
+                title = (win32gui.GetWindowText(hwnd) or "").strip()
+                if not title:
+                    return True
+                class_name = win32gui.GetClassName(hwnd) or ""
+                if class_name in _BLOCKED_WINDOW_CLASSES:
+                    return True
+                left, top, right, bottom = win32gui.GetWindowRect(hwnd)
+                if right <= left or bottom <= top:  # 隐藏/零尺寸跳过
+                    return True
+                _tid, pid = win32process.GetWindowThreadProcessId(hwnd)
+                process = ""
+                if psutil is not None and pid:
+                    try:
+                        process = psutil.Process(pid).name()
+                    except (psutil.NoSuchProcess, psutil.AccessDenied):
+                        process = ""
+                rows.append({
+                    "hwnd": int(hwnd),
+                    "title": title[:_LIST_WINDOWS_TITLE_MAX],
+                    "class": class_name[:80],
+                    "process": process[:120],
+                    "rect": [int(left), int(top), int(right), int(bottom)],
+                })
+            except Exception:
+                pass
+            return True
+
+        win32gui.EnumWindows(collect, None)
+        return rows
+
+    return probe
+
+
+def list_windows(query="", limit=_LIST_WINDOWS_MAX, probe=None):
+    """列举当前可见的顶层窗口元数据（只读）。
+
+    query 为标题/进程名的大小写不敏感子串过滤；limit 1-40。
+    probe 是可注入的零参函数，返回与 _window_probe() 同形状的 rows；
+    真机上省略则用 win32gui 实时枚举。红区进程由调用方 ai_client 层
+    再按 ui_actions 的红区表过滤（此处只做外壳/零尺寸/空标题过滤）。
+    """
+    if query is None:
+        query = ""
+    if not isinstance(query, str) or len(query) > 120:
+        raise ValueError("窗口搜索词不能超过 120 个字符")
+    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= _LIST_WINDOWS_MAX:
+        raise ValueError(f"窗口数量必须在 1 到 {_LIST_WINDOWS_MAX} 之间")
+    if probe is None:
+        probe = _window_probe()
+    rows = probe()
+    if not isinstance(rows, list):
+        raise ValueError("窗口枚举结果无效")
+    folded = query.strip().casefold()
+    # ui_actions 红区进程表：不把命令行/任务管理器/注册表/小伴自身列给模型。
+    from . import ui_actions
+    red_processes = getattr(ui_actions, "_RED_ZONE_PROCESSES", frozenset())
+    items = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        proc = str(row.get("process") or "")
+        if proc.casefold() in red_processes:
+            continue
+        title = str(row.get("title") or "").strip()
+        if not title:
+            continue
+        rect = row.get("rect")
+        if not isinstance(rect, (list, tuple)) or len(rect) != 4:
+            continue
+        try:
+            left, top, right, bottom = (int(v) for v in rect)
+        except (TypeError, ValueError):
+            continue
+        if right <= left or bottom <= top:  # 隐藏/零尺寸窗口跳过
+            continue
+        if folded and folded not in title.casefold() and folded not in proc.casefold():
+            continue
+        items.append({
+            "hwnd": row.get("hwnd"),
+            "title": title[:_LIST_WINDOWS_TITLE_MAX],
+            "class": str(row.get("class") or "")[:80],
+            "process": proc[:120],
+            "rect": [left, top, right, bottom],
+        })
+    return {
+        "windows": items[:limit],
+        "count": min(len(items), limit),
+        "total_matches": len(items),
+        "note": "返回当前可见窗口的标题/进程/矩形；不读取窗口内容。用精确窗口标题通过 window_control 或 UI 动作操作。",
+    }
+
+
 def read_clipboard():
     try:
         import win32clipboard
@@ -414,6 +531,51 @@ def write_clipboard_files(paths):
     return f"已把 {len(clean)} 个文件放进剪贴板（{names}）。到聊天软件会话里按 Ctrl+V 粘贴即可，发送仍请你自己做。"
 
 
+def _find_window_by_exact_title(wanted):
+    """按精确标题找一个可见顶层窗口（v0.82.0）。
+
+    只接受完整标题精确相等（不做子串/模糊匹配），且必须唯一命中；
+    红区类名/进程（系统外壳/命令行/任务管理器/小伴自身）一律拒绝。
+    找不到或有多个同名窗口时返回 None，绝不猜。
+    """
+    import win32gui
+    import win32process
+    from . import ui_actions
+
+    wanted = str(wanted or "").strip()
+    if not wanted or len(wanted) > _LIST_WINDOWS_TITLE_MAX:
+        return None
+    red_classes = getattr(ui_actions, "_RED_ZONE_CLASSES", frozenset())
+    red_processes = getattr(ui_actions, "_RED_ZONE_PROCESSES", frozenset())
+    found = []
+
+    def collect(hwnd, _):
+        try:
+            if not win32gui.IsWindow(hwnd) or not win32gui.IsWindowVisible(hwnd):
+                return True
+            if (win32gui.GetWindowText(hwnd) or "").strip() != wanted:
+                return True
+            if win32gui.GetClassName(hwnd) in _BLOCKED_WINDOW_CLASSES:
+                return True
+            if win32gui.GetClassName(hwnd) in red_classes:
+                return True
+            _tid, pid = win32process.GetWindowThreadProcessId(hwnd)
+            try:
+                import psutil
+                process = psutil.Process(pid).name() if pid else ""
+            except Exception:
+                process = ""
+            if process.casefold() in red_processes:
+                return True
+            found.append(int(hwnd))
+        except Exception:
+            pass
+        return True
+
+    win32gui.EnumWindows(collect, None)
+    return found[0] if len(found) == 1 else None
+
+
 def _window_info(target):
     import win32gui
 
@@ -422,8 +584,14 @@ def _window_info(target):
         title = win32gui.GetWindowText(hwnd).strip() if hwnd else ""
     elif isinstance(target, str) and target in actions.APPS:
         hwnd, title = actions._find_app_window(target)
+    elif isinstance(target, str) and target.strip():
+        # v0.82.0：list_windows 返回的精确窗口标题。精确匹配 + 唯一命中 + 红区过滤。
+        hwnd = _find_window_by_exact_title(target)
+        if not hwnd:
+            raise ValueError("找不到匹配的窗口，请先用 list_windows 确认精确标题")
+        title = (win32gui.GetWindowText(hwnd) or "").strip()
     else:
-        raise ValueError("窗口目标只允许当前前台窗口或白名单应用")
+        raise ValueError("窗口目标只允许当前前台窗口、白名单应用或精确的窗口标题")
     if not hwnd or not win32gui.IsWindow(hwnd) or not win32gui.IsWindowVisible(hwnd):
         raise ValueError("目标窗口已关闭或当前没有可用窗口")
     if win32gui.GetClassName(hwnd) in _BLOCKED_WINDOW_CLASSES:
@@ -601,8 +769,13 @@ def revalidate(name, value):
         if action_name not in WINDOW_ACTIONS:
             raise ValueError("窗口操作参数无效")
         target = value.get("target", "active")
-        if target not in {"active", *actions.APPS}:
+        if not isinstance(target, str) or not target or len(target) > _LIST_WINDOWS_TITLE_MAX:
             raise ValueError("窗口目标无效")
+        if target != "active" and target not in actions.APPS:
+            # 精确标题目标：复核 hwnd 的实时标题仍与确认时一致（防确认后被替换/复用）。
+            live_title = (win32gui.GetWindowText(hwnd) or "").strip()
+            if live_title != target:
+                raise ValueError("目标窗口标题已变化，请重新确认")
         if win32gui.GetClassName(hwnd) in _BLOCKED_WINDOW_CLASSES:
             raise ValueError("不操作系统外壳或对话框窗口")
         title = str(value.get("title") or win32gui.GetWindowText(hwnd) or "未命名窗口")

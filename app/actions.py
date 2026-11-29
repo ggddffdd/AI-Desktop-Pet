@@ -152,6 +152,7 @@ ACTION_NAMES = {
     "send_hotkey", "read_ui_tree", "diagnose_uia", "find_text_on_screen", "ui_read_control",
     "ui_click", "ui_select", "ui_fill", "mouse_click", "open_chat_conversation",
     "search_chat_conversation", "click_text_in_window",  # v0.62.0：看图点字一步式
+    "mouse_scroll", "mouse_drag", "mouse_double_click", "mouse_right_click",  # v0.82.0：键鼠原语
     "append_text_file", "overwrite_text_file", "make_dir", "copy_file",
     "move_path", "delete_path", "xlsx_write_cells", "docx_write_text",
     "delegate_cli", "delegate_stop", "delegate_gui", "agent_register",

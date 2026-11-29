@@ -16,7 +16,7 @@ from .prompts import TOOLS
 _CORE = frozenset({
     "get_system_status", "maintenance_checkup", "observe_screen",
     "get_active_window_text", "search_files", "search_content", "read_document",
-    "clipboard_read", "list_start_menu_apps",
+    "clipboard_read", "list_start_menu_apps", "list_windows",
     "propose_plan", "open_app", "focus_app", "start_menu_open",
     "open_file", "open_website", "site_lookup", "web_search", "fetch_page",
     "delegate_cli", "delegate_gui", "delegate_stop", "list_agents",
@@ -37,7 +37,8 @@ _DOMAINS = {
     }),
     "uia": frozenset({
         "read_ui_tree", "ui_read_control", "diagnose_uia", "ui_click",
-        "ui_select", "ui_fill", "mouse_click", "send_hotkey",
+        "ui_select", "ui_fill", "mouse_click", "mouse_scroll", "mouse_drag",
+        "mouse_double_click", "mouse_right_click", "send_hotkey",
         "click_text_in_window", "find_text_on_screen",
         "open_chat_conversation", "search_chat_conversation",
         "app_profile", "window_control", "clipboard_write",

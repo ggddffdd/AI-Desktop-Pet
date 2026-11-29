@@ -163,7 +163,11 @@ class ConfigDriftTests(unittest.TestCase):
     def test_prompt_window_control_no_false_claim(self):
         from app.brain.prompts import SYSTEM_PROMPT
         self.assertNotIn("它可选任意窗口", SYSTEM_PROMPT)
-        self.assertIn("不能按任意窗口标题激活", SYSTEM_PROMPT)
+        # v0.82.0：window_control 仍不接受"任意窗口标题"——只接受 list_windows
+        # 返回过的精确标题（精确匹配+唯一命中+红区过滤）。旧文案"不能按任意窗口
+        # 标题激活"改为新的精确语义，判据不删只改判据。
+        self.assertIn("只接受 active 或 list_windows 返回过的精确标题", SYSTEM_PROMPT)
+        self.assertIn("绝不要凭印象猜标题", SYSTEM_PROMPT)
         from app.actions import ACTION_NAMES
         for name in ("ui_click", "read_ui_tree", "open_chat_conversation"):
             self.assertIn(name, ACTION_NAMES)

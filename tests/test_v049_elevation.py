@@ -31,6 +31,7 @@ _HIGH_RISK_SNAPSHOT = frozenset({
     "clipboard_write", "clipboard_write_files", "start_menu_open",
     "end_process", "toggle_startup", "network_repair",
     "send_hotkey", "ui_click", "ui_select", "ui_fill", "mouse_click",
+    "mouse_scroll", "mouse_drag", "mouse_double_click", "mouse_right_click",  # v0.82.0 键鼠原语
     "open_chat_conversation",  # v0.51.0：打开会话（会点开，高危逐项确认）
     "search_chat_conversation",  # v0.61.0：搜索并打开会话（会点开，高危逐项确认）
     "click_text_in_window",  # v0.62.0：看图点字一步式（会点开，高危逐项确认）
@@ -553,6 +554,7 @@ class HighRiskSingleSourceTests(unittest.TestCase):
         # v0.63.0~v0.67.0：新增 set_power_plan/restart_service/dism_scan/edit_hosts，40→44；
         # v0.69.0：新增 empty_recycle_bin，44→45；v0.73.0：新增 send_mail，45→46；v0.74.0：新增 create_calendar_event，46→47；
         # v0.75.0：新增 delete_calendar_event，47→48。
+        # v0.82.0：新增 4 个键鼠原语（scroll/drag/double/right），48→52。
         # 方法名保留旧名，避免变异脚本按名定位失效。
         self.assertEqual(frozenset(capabilities.high_risk_names()), _HIGH_RISK_SNAPSHOT)
 

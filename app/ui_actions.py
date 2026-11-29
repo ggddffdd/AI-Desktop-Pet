@@ -833,6 +833,183 @@ def _validate_mouse_click(arguments):
     )
 
 
+# ---- v0.82.0 键鼠原语：滚轮 / 拖拽 / 双击 / 右键 ----------------------------
+# 四个动作完全复用 mouse_click 的「窗口四元指纹 + 几何基线 + 坐标红区 +
+# 确认/复核/执行三段」护栏，不做任何绕过。坐标仍必须来自真实画面、逐项确认、
+# 复用坐标点击档开关（allow_mouse_click），不提供撤销（输入类动作无可靠回滚）。
+
+def _coord_validate_common(args, points):
+    """把若干 (x, y) 点做统一校验：整数、窗口绑定、几何基线、逐点红区。
+
+    返回 (label_point_desc, value_base)。points 为 [(name, x, y), ...]。
+    """
+    args = args or {}
+    for label, x, y in points:
+        if isinstance(x, bool) or not isinstance(x, int) or isinstance(y, bool) or not isinstance(y, int):
+            raise ValueError(f"{label} 需要整数坐标")
+    title = str(args.get("title") or "").strip()
+    hwnd = _find_window_by_title(title)
+    if not hwnd:
+        raise ValueError("找不到标题匹配的窗口，坐标动作必须有明确目标")
+    fp = _window_fingerprint(hwnd)
+    geometry = _collect_geometry(hwnd)
+    point_desc = []
+    for label, x, y in points:
+        if geometry is not None:
+            reason = coord_guard.guard_point(x, y, geometry)
+            if reason:
+                raise ValueError(f"{label} 坐标被拒绝：{reason}")
+        point_desc.append(f"{label} ({x}, {y})")
+    value = {**fp}
+    for (label, x, y) in points:
+        value[label] = {"x": x, "y": y}
+    if geometry is not None:
+        value["geometry"] = geometry
+    caution = "" if geometry is not None else "（当前环境无法采集屏幕几何，禁止实际操作）"
+    return "、".join(point_desc) + caution, value
+
+
+def _coord_revalidate_common(value):
+    """坐标动作复核：窗口四元指纹 + 几何未漂移 + 每个坐标仍过红区。"""
+    current = _check_fingerprint(value)
+    baseline = value.get("geometry")
+    if baseline is None:
+        if _geometry_available():
+            raise ValueError("坐标确认数据缺少屏幕几何基线，请重新确认")
+        return current
+    now = _collect_geometry(current["hwnd"])
+    if now is None:
+        raise ValueError("无法复核屏幕几何，坐标动作已拒绝")
+    if not coord_guard.still_valid(baseline, now):
+        changed = coord_guard.changed_fields(baseline, now)
+        raise ValueError("屏幕几何已变化（" + "、".join(changed) + "），坐标可能点错，请重新确认")
+    for key, pt in _coord_points_in_value(value):
+        reason = coord_guard.guard_point(pt["x"], pt["y"], now)
+        if reason:
+            raise ValueError(f"{key} 坐标复核被拒绝：{reason}")
+    return {**current, "geometry": now}
+
+
+_COORD_POINT_KEYS = ("point", "from_point", "to_point")
+
+
+def _coord_points_in_value(value):
+    return [(k, value[k]) for k in _COORD_POINT_KEYS
+            if isinstance(value.get(k), dict)
+            and isinstance(value[k].get("x"), int) and isinstance(value[k].get("y"), int)]
+
+
+def _coord_execute_common(value, action_label, do_action):
+    """坐标动作执行：执行前三段复核（指纹/几何/红区）→ 动作 → 截图留证。"""
+    fp = _check_fingerprint(value)
+    baseline = value.get("geometry")
+    if baseline is not None:
+        now = _collect_geometry(fp["hwnd"])
+        if now is None or not coord_guard.still_valid(baseline, now):
+            raise ValueError("执行前几何复核失败，坐标动作已取消")
+        for key, pt in _coord_points_in_value(value):
+            reason = coord_guard.guard_point(pt["x"], pt["y"], now)
+            if reason:
+                raise ValueError(f"执行前 {key} 坐标复核失败：{reason}")
+    elif _geometry_available():
+        raise ValueError("缺少屏幕几何基线，拒绝裸坐标动作")
+    do_action()
+    return {
+        "summary": action_label.format(points="、".join(
+            f"{k} ({pt['x']}, {pt['y']})" for k, pt in _coord_points_in_value(value)
+        ), title=fp["title"]),
+        "window": fp,
+        "evidence": _capture_evidence(fp["hwnd"]),
+    }
+
+
+# -- 各动作薄包装（validate / revalidate / execute / verify）--
+
+def _validate_mouse_scroll(arguments):
+    args = arguments or {}
+    amount = args.get("amount", 1)
+    if isinstance(amount, bool) or not isinstance(amount, int) or not -10 <= amount <= 10 or amount == 0:
+        raise ValueError("滚轮格数必须是 -10 到 10 的非零整数（正数向下、负数向上）")
+    x, y = args.get("x"), args.get("y")
+    desc, value = _coord_validate_common(args, [("位置", x, y)])
+    value["point"] = value.pop("位置")
+    value["amount"] = amount
+    direction = "向下" if amount > 0 else "向上"
+    return f"在【{value['title']}】的 {desc} 滚动 {direction} {abs(amount)} 格（需逐项确认）", value
+
+
+def _validate_mouse_drag(arguments):
+    args = arguments or {}
+    desc, value = _coord_validate_common(args, [
+        ("起点", args.get("from_x"), args.get("from_y")),
+        ("终点", args.get("to_x"), args.get("to_y")),
+    ])
+    value["from_point"] = value.pop("起点")
+    value["to_point"] = value.pop("终点")
+    return f"在【{value['title']}】从 {desc} 拖拽（需逐项确认）", value
+
+
+def _validate_mouse_double_click(arguments):
+    args = arguments or {}
+    desc, value = _coord_validate_common(args, [("位置", args.get("x"), args.get("y"))])
+    value["point"] = value.pop("位置")
+    return f"在【{value['title']}】的 {desc} 双击（需逐项确认）", value
+
+
+def _validate_mouse_right_click(arguments):
+    args = arguments or {}
+    desc, value = _coord_validate_common(args, [("位置", args.get("x"), args.get("y"))])
+    value["point"] = value.pop("位置")
+    return f"在【{value['title']}】的 {desc} 右键点击（需逐项确认）", value
+
+
+def _revalidate_coord(value):
+    return None, _coord_revalidate_common(value)
+
+
+def _execute_mouse_scroll(value):
+    from pywinauto.mouse import scroll
+    amount = value.get("amount")
+
+    def act():
+        pt = value["point"]
+        scroll(coords=(int(pt["x"]), int(pt["y"])), wheel_dist=-int(amount))
+    return _coord_execute_common(value, "已在【{title}】的 {points} 滚动", act)
+
+
+def _execute_mouse_drag(value):
+    from pywinauto.mouse import move, press, release
+    fp = _check_fingerprint(value)
+
+    def act():
+        src, dst = value["from_point"], value["to_point"]
+        move(coords=(int(src["x"]), int(src["y"])))
+        press()
+        try:
+            move(coords=(int(dst["x"]), int(dst["y"])))
+        finally:
+            release()
+    return _coord_execute_common(value, "已在【{title}】从 {points} 拖拽", act)
+
+
+def _execute_mouse_double_click(value):
+    from pywinauto.mouse import double_click
+
+    def act():
+        pt = value["point"]
+        double_click(coords=(int(pt["x"]), int(pt["y"])))
+    return _coord_execute_common(value, "已在【{title}】的 {points} 双击", act)
+
+
+def _execute_mouse_right_click(value):
+    from pywinauto.mouse import right_click
+
+    def act():
+        pt = value["point"]
+        right_click(coords=(int(pt["x"]), int(pt["y"])))
+    return _coord_execute_common(value, "已在【{title}】的 {points} 右键点击", act)
+
+
 _VALIDATORS = {
     "send_hotkey": _validate_send_hotkey,
     "read_ui_tree": _validate_read_ui_tree,
@@ -846,6 +1023,10 @@ _VALIDATORS = {
     "ui_select": _validate_ui_select,
     "ui_fill": _validate_ui_fill,
     "mouse_click": _validate_mouse_click,
+    "mouse_scroll": _validate_mouse_scroll,
+    "mouse_drag": _validate_mouse_drag,
+    "mouse_double_click": _validate_mouse_double_click,
+    "mouse_right_click": _validate_mouse_right_click,
 }
 
 
@@ -928,6 +1109,10 @@ _REVALIDATORS = {
     "ui_select": _revalidate_ui_select,
     "ui_fill": _revalidate_ui_fill,
     "mouse_click": _revalidate_mouse_click,
+    "mouse_scroll": _revalidate_coord,
+    "mouse_drag": _revalidate_coord,
+    "mouse_double_click": _revalidate_coord,
+    "mouse_right_click": _revalidate_coord,
 }
 
 
@@ -1647,6 +1832,10 @@ _EXECUTORS = {
     "ui_select": _execute_ui_select,
     "ui_fill": _execute_ui_fill,
     "mouse_click": _execute_mouse_click,
+    "mouse_scroll": _execute_mouse_scroll,
+    "mouse_drag": _execute_mouse_drag,
+    "mouse_double_click": _execute_mouse_double_click,
+    "mouse_right_click": _execute_mouse_right_click,
 }
 
 
@@ -1720,6 +1909,10 @@ _VERIFIERS = {
     "ui_select": _verify_window_still_there,
     "ui_fill": _verify_ui_fill,
     "mouse_click": _verify_window_still_there,
+    "mouse_scroll": _verify_window_still_there,
+    "mouse_drag": _verify_window_still_there,
+    "mouse_double_click": _verify_window_still_there,
+    "mouse_right_click": _verify_window_still_there,
 }
 
 

@@ -367,9 +367,11 @@ class MaintenanceToolSurfaceTests(unittest.TestCase):
         # v0.79.0 加 set_volume 动作（精确音量，无新只读工具）→ 61 动作 + 34 只读 = 95；
         # v0.80.0 加 web_search/fetch_page 两个只读工具 → 61 动作 + 36 只读 = 97；
         # v0.81.0 加 search_content 只读工具（文档正文全文检索）→ 61 动作 + 37 只读 = 98。
+        # v0.82.0 加 list_windows 只读工具 + 4 个键鼠原语（scroll/drag/double/right）
+        #        → 65 动作 + 38 只读 = 103。
         names = {spec["function"]["name"] for spec in ai_client.TOOLS}
-        self.assertEqual(len(ai_client.TOOLS), 98)
-        self.assertEqual(len(names), 98)
+        self.assertEqual(len(ai_client.TOOLS), 103)
+        self.assertEqual(len(names), 103)
         self.assertIn("maintenance_checkup", names)
         self.assertIn("network_diagnose", names)
 

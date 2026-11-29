@@ -1,5 +1,17 @@
 # 更新日志
 
+## v0.82.0 — 2026-11-30 — 桌面操控补齐：全局窗口列表 + 键鼠原语（滚轮/拖拽/双击/右键）
+
+补 AI PC 差距报告里的「桌面操控补齐」缺口。此前 `window_control` 只认前台窗口 + 四个内置应用，提示词一边让模型切微信一边又说"不能按任意标题激活"，自相矛盾；键鼠只有 `mouse_click`，长列表/表格/PDF 卡住只能让用户手动。
+
+- **list_windows（只读）**：列举当前可见顶层窗口的标题/类名/进程/矩形（`app/system_actions.py`），过滤系统外壳/对话框/命令行/任务管理器/注册表/小伴自身，空标题/零尺寸跳过，限 40 条、标题 200 字。支持标题/进程名子串查询；探针可注入便于测试。修提示词矛盾：改为"先 list_windows 看真实窗口，再按精确标题操作"。
+- **window_control 扩展**：target 除 `active`/四内置应用外，接受 list_windows 返回过的精确窗口标题——精确匹配 + 唯一命中 + 红区类名/进程过滤，绝不模糊匹配或猜标题；revalidate 复核 hwnd 实时标题仍与确认时一致（防确认后被替换）。
+- **键鼠原语（4 个动作）**：`mouse_scroll`（格数 -10~10）、`mouse_drag`（起点+终点）、`mouse_double_click`、`mouse_right_click`，全部复用 mouse_click 的三段护栏（窗口四元指纹 + 几何基线 + 逐点红区 + 确认/复核/执行前再复核 + 截图留证），复用坐标点击档开关、高风险逐项确认、不提供撤销。右键只弹菜单不自动选。工具数 98→103（只读 37→38，动作 61→65）。
+- **接线**：capabilities 工具 spec + `_ACTION_META` + `_UI_ACTIONS` + 权限闸、actions.ACTION_NAMES、ai_client 只读分支、prompts 中文标签/分流提示词、tool_routes 核心集+uia 域；数量断言与高风险快照同步。
+- **验证**：新增 tests/test_desktop_control.py 26 条；变异必红脚本 tools/mutation_check_v082.py **8/8 改坏必红**；全量 **2348 passed / 3 skipped**。
+- 打包：v0.82.0（build.ps1 4m43s），onedir 输出 dist/AI-Desktop-Pet/；快捷方式校验指向固定新目录（pywin32 库读取，非 COM）；config 继承上一版 5 个自定义键（api_key 空、trump-video/152/agnes/ctrl+alt+b/asr_engine=local/allow_mouse_click=True）；zip AI-Desktop-Pet-0.82.0-win64.zip 2286 条 testzip OK；PYZ 3701 模块含 system_actions/ui_actions/capabilities/brain.prompts/tool_routes；模型目录大小匹配。密钥扫描无泄露。真机 list_windows 枚举 6 个窗口（标题/进程/矩形正确，红区进程已过滤）。旧包归档 dist/AI-Desktop-Pet.old-20261130-003952。
+- **收尾**：清理 69 个历史变异残留 `.bak-*`（走回收站可还原，git 无跟踪、无脚本引用）。
+
 ## v0.81.0 — 2026-11-29 — 本地文档内容全文检索（search_content）：按「里面写了什么」找文件
 
 补 AI PC 差距报告的第一高频缺口——此前 `search_files` 只搜文件名/路径，"上个月那个报价方案在哪个文件里"只能猜文件名再盲翻。现在可以按正文关键词一步定位。

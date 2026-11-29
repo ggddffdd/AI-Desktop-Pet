@@ -1542,6 +1542,14 @@ def run_readonly_tool(name, arguments):
         if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 50:
             raise ValueError("返回条数必须在 1 到 50 之间")
         return system_actions.list_start_menu_apps(query, limit)
+    if name == "list_windows":
+        from . import system_actions
+
+        if not isinstance(arguments, dict):
+            raise ValueError("窗口列表参数格式无效")
+        query = arguments.get("query", "")
+        limit = arguments.get("limit", 40)
+        return system_actions.list_windows(query, limit)
     if name == "read_document":
         from . import document_reader
 
