@@ -9,7 +9,9 @@ cd D:\AI-Desktop-Pet
 .\build.ps1
 ```
 
-等价的底层命令：
+本地离线 ASR 的 SenseVoice 模型（约 229MB）**不进 git 仓库**：`build.ps1` 打包前会自动调用 `tools/download_asr_model.py` 从 hf-mirror 按需下载并校验字节数（已存在且大小匹配则跳过），下载失败即中止打包。新克隆的仓库直接跑 `.\build.ps1` 即可；也可单独执行 `python tools/download_asr_model.py` 补齐模型（支持 `--dir` 指定目录、`--files tokens.txt` 只下小文件做连通性测试）。模型落地目录为 `models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17`。
+
+等价的底层命令（手动运行 PyInstaller 时需先自行补齐上述模型）：
 
 ```powershell
 python -m PyInstaller --noconfirm --clean packaging\AI-Desktop-Pet.spec

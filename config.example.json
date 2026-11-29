@@ -30,6 +30,7 @@
     "selection_hotkey": "ctrl+alt+space",
     "enable_env_awareness": true,
     "enable_voice_input": false,
+    "asr_engine": "local",
     "enable_continuous_voice": true,
     "continuous_listen_seconds": 15,
     "voice_autostart": false,

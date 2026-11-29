@@ -1,6 +1,6 @@
 ﻿param(
     [string]$Python = "",
-    [string]$Version = "0.77.0"
+    [string]$Version = "0.78.0"
 )
 
 $ErrorActionPreference = "Stop"
@@ -36,6 +36,15 @@ if ([string]::IsNullOrWhiteSpace($Python) -or -not (Test-Path -LiteralPath $Pyth
     throw "找不到带 PyInstaller/PySide6 的 Python。请用 -Python 参数显式指定路径。"
 }
 Write-Host "使用 Python: $Python"
+
+# v0.78.0：SenseVoice 本地 ASR 模型（约 229MB）按约定不入 git，打包前按需下载。
+# 脚本幂等（已存在且大小匹配则跳过）+ 大小校验，网络失败即中止——绝不打出
+# 一个「打开话筒才发现没模型」的包。
+$asrFetch = Join-Path $root "tools\download_asr_model.py"
+& $Python $asrFetch
+if ($LASTEXITCODE -ne 0) {
+    throw "本地 ASR 模型下载/校验失败（退出码 $LASTEXITCODE），打包中止"
+}
 
 # 打包前把旧输出目录改名挪开：既保留旧包便于回滚，也避免 PyInstaller
 # 在 COLLECT 阶段批量删除大目录时被系统的删除保护拦截。

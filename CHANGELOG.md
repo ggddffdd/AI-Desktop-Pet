@@ -1,5 +1,17 @@
 # 更新日志
 
+## v0.78.0 — 2026-11-29 — 本地离线语音识别（SenseVoice）：整条语音链路不再依赖 API Key
+
+大哥从 AI PC 能力版图报告中拍板「本地离线 ASR」方向。落地后唤醒词 / 声纹 / 录音 / 转写全部在本机完成，**断网可用、零 API 费用、与模型供应商无关**，云端 DeepSeek 转写保留为可选档。
+
+- **新引擎 `app/local_asr.py`**：封装 sherpa-onnx `OfflineRecognizer.from_sense_voice`，模型 `sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17`（int8 239MB + tokens 316KB，Apache-2.0，已进 `models/` 随包分发）。
+  - 仿 `speaker.SpeakerVerifierService` 的单 daemon 线程复用：唯一 `SenseVoiceAsr` 常驻，239MB 模型只加载一次，任务进队列 + Future 回传，异常如实抛给调用方。
+  - 纯逻辑：`wav_to_float16k`（int16 WAV→单声道 float32 16k，支持重采样/降混）、`clean_text`（剥 `<|ZH|>` 等 SenseVoice 标记）、`model_ready`（文件齐全判断）。
+- **接线**：`system.asr_engine` 新增（`local`/`cloud`，默认 `local`，已进源码 `config.example.json`）；`voice.py` 新增 `LocalAsrWorker`，`_send_to_asr` 按引擎分流——本地档缺 Key 照常识别，云端档缺 Key 给可操作提示；设置→系统新增「语音转写引擎」下拉框。
+- **验证**：新增 `tests/test_local_asr.py` 10 条（纯逻辑 + 真模型加载识别，不靠 mock）；`test_voice_provider.py` 补「本地档无需 Key」判据、云端档缺 Key 提示改走 config 指定。全量 **2275 passed, 3 skipped**。
+- **模型不进 git**：SenseVoice 模型 229MB 按「可重建大文件」处理，`.gitignore` 排除该目录；`tools/download_asr_model.py`（仅标准库）按官方字节数校验、`.part` 原子替换、已存在则跳过；`build.ps1` 打包前自动调用，下载失败即中止，避免打出没模型的包。README/PACKAGING 说明手动补齐方式；模型缺失时集成测试自动 skip，全量测试不误红。
+- **打包**：模型经 spec 的 `_tree("models", ...)` 自动进包；构建后核对包内模型、config 含 `asr_engine`、api_key 空、快捷方式指向固定目录。
+
 ## v0.77.0 — 2026-11-29 — 审查报告收口：7 个正确性/安全 Bug + 3 项优化 + README
 
 大哥贴出深度代码审查报告，逐条实地核查后全部收口（不照单全收，部分条目修正分级）。

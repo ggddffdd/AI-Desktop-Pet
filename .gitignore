@@ -26,6 +26,10 @@ output/
 cdp_edge_profile/
 temp/
 
+# ===== 本地离线 ASR 大模型（体积大、可重建，不进 git）=====
+# 打包时由 tools/download_asr_model.py 从 hf-mirror 按需下载并校验大小
+models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/
+
 # ===== 构建产物（体积大、可重建）=====
 dist/
 build/

@@ -84,21 +84,60 @@ class VoiceProviderTests(unittest.TestCase):
             bar.close()
 
     def test_missing_deepseek_key_gives_actionable_error(self):
-        # v0.77.0：Key 解绑——本地唤醒/声纹不依赖 Key，点话筒不再被拦；
-        # 只有走到云端 ASR 才提示缺 Key。保留「提示可操作」判据，改断言位置。
+        # v0.78.0：默认本地引擎不需要 Key；只有显式切到云端档才提示缺 Key。
+        # 这条锁定「云端档缺 Key 有可操作提示，不发必然 401 的请求」。
         cfg.save_provider_key("zhipu", "zp-chat-key")
         bar = self._bar()
         try:
             bar.button.setChecked(True)
-            # 本地流程照常开启，Key 为空
             self.assertTrue(bar.listening_mode)
             self.assertEqual(bar.api_key, "")
-            # 真正送 ASR 时给出可操作提示（不再发必然 401 的请求）
             from unittest.mock import patch
-            with patch.object(bar, "_on_asr_failed") as failed:
-                bar._send_to_asr(b"fake-wav")
+            with patch("app.voice.cfg.load", return_value={"system": {"asr_engine": "cloud"}}):
+                with patch.object(bar, "_on_asr_failed") as failed:
+                    bar._send_to_asr(b"fake-wav")
             failed.assert_called_once()
             self.assertIn("DeepSeek Key", failed.call_args[0][0])
+        finally:
+            bar.close()
+
+    def test_local_engine_needs_no_key(self):
+        # v0.78.0：本地档即使没有 DeepSeek Key 也照常送识别（模型齐全时），
+        # 不弹缺 Key 提示——整条语音链路离线可用是本版核心卖点。
+        cfg.save_provider_key("zhipu", "zp-chat-key")
+        bar = self._bar()
+        try:
+            bar.button.setChecked(True)
+            from unittest.mock import patch
+            local_config = {"system": {"asr_engine": "local"}}
+            with patch("app.voice.cfg.load", return_value=local_config), \
+                 patch("app.voice.local_asr.model_ready", return_value=True), \
+                 patch("app.voice.LocalAsrWorker") as worker_cls, \
+                 patch.object(bar, "_on_asr_failed") as failed:
+                bar._send_to_asr(b"fake-wav")
+            failed.assert_not_called()
+            worker_cls.assert_called_once()
+        finally:
+            bar.close()
+
+    def test_local_engine_missing_model_gives_actionable_error(self):
+        # v0.78.0：本地模型缺失时如实报错并给出切换建议，绝不硬送识别
+        # （否则会拿到空结果或异常，让用户以为"没听清"）。此条亦为变异判据：
+        # 把 model_ready 拦截改坏，本测试必须红。
+        bar = self._bar()
+        try:
+            bar.button.setChecked(True)
+            from unittest.mock import patch
+            local_config = {"system": {"asr_engine": "local"}}
+            with patch("app.voice.cfg.load", return_value=local_config), \
+                 patch("app.voice.local_asr.model_ready", return_value=False), \
+                 patch("app.voice.LocalAsrWorker") as worker_cls, \
+                 patch.object(bar, "_on_asr_failed") as failed:
+                bar._send_to_asr(b"fake-wav")
+            failed.assert_called_once()
+            self.assertIn("本地语音识别模型缺失", failed.call_args[0][0])
+            self.assertIn("云端", failed.call_args[0][0])
+            worker_cls.assert_not_called()
         finally:
             bar.close()
 

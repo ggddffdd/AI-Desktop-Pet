@@ -21,7 +21,7 @@ from PySide6.QtMultimedia import (
 )
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QWidget
 
-from . import config as cfg, full_duplex, net, speaker, voice_control
+from . import config as cfg, full_duplex, local_asr, net, speaker, voice_control
 
 ASR_URL = "https://api.deepseek.com/v1/tools/asr"
 TTS_URL = "https://api.deepseek.com/v1/tools/tts"
@@ -476,6 +476,35 @@ class AsrWorker(_CancellableVoiceWorker):
                 self.failed.emit(f"语音识别失败：{exc}")
 
 
+class LocalAsrWorker(_CancellableVoiceWorker):
+    """v0.78.0：本机 SenseVoice 转写，不联网、不需要任何 API Key。
+
+    wav_bytes 是录音线程写出的完整 16-bit PCM WAV（采样率/声道可变），由
+    local_asr 服务在专用线程解码并复用已加载的模型；本 worker 只负责把结果
+    或错误转成信号，不阻塞界面。
+    """
+
+    recognized = Signal(str)
+    failed = Signal(str)
+
+    def __init__(self, wav_data, parent=None):
+        super().__init__(parent)
+        self.wav_data = wav_data
+
+    def run(self):
+        try:
+            text = local_asr.LocalAsrService.get_instance().submit(self.wav_data)
+            if self._cancelled():
+                return
+            if text:
+                self.recognized.emit(text)
+            else:
+                self.failed.emit("没有识别到语音，请再说一次。")
+        except Exception as exc:
+            if not self._cancelled():
+                self.failed.emit(f"本地语音识别失败：{exc}")
+
+
 def _pcm_to_float(pcm, source_rate, channels):
     """int16 PCM bytes -> mono float32 samples at 16k (speaker model input)."""
     import numpy as np
@@ -867,10 +896,10 @@ class VoiceBar(QWidget):
             self.stop_conversation()
             return
         try:
-            # v0.77.0：Key 解绑——唤醒词/声纹/录音全是本地流程，不依赖任何
-            # API Key；只有云端 ASR 转写才需要 DeepSeek Key，朗读（TTS）优先
-            # 走免费 edge-tts。因此点话筒不再强制拦 Key，让它先跑本地流程，
-            # 到真正要送 ASR 时若无 Key 再给出清晰提示（见 _send_to_asr）。
+            # v0.78.0：整条语音链路默认本地——唤醒词/声纹/录音/转写全在本机，
+            # 不依赖任何 API Key；只有用户在设置里显式切到云端转写时才需要
+            # DeepSeek Key。朗读（TTS）优先走免费 edge-tts。这里仍读取 Key 只是
+            # 为云端档备用，本地档缺 Key 照样能用（见 _send_to_asr）。
             self.api_key = cfg.provider_key("deepseek") or ""
             # 模型加载放到后台：点话筒不再同步加载 3 个 ONNX 卡住界面。
             # 加载完成后由 _on_kws_loaded 再开麦克风，避免丢唤醒词。
@@ -1329,20 +1358,33 @@ class VoiceBar(QWidget):
     def _send_to_asr(self, wav_bytes):
         self._retire_worker("asr_worker")  # 连续说话时先回收上一次的识别线程
         self._asr_turn = self.turns.next()  # 占一个回合槽，失败处理才认这笔账
-        if not self.api_key:
-            # v0.77.0：本地唤醒/声纹已跑完，走到云端 ASR 才发现没 Key。
-            # 明确告诉用户怎么配（TTS 走免费 edge-tts 不受影响），不发出
-            # 必然 401 的畸形请求，也不让对话静默卡死。
-            msg = (
-                "语音转写需要一把 DeepSeek Key（只有它提供 ASR 接口）；"
-                "朗读走免费通道不受影响。请在设置→AI 里把模型临时切回 DeepSeek，"
-                "点「设置/更换 Key」填一把，再切回你要的模型即可。"
-            )
-            self._on_asr_failed(msg)
-            return
-        self.asr_worker = AsrWorker(
-            wav_bytes, self.api_key, config=cfg.load(), parent=self
-        )
+        config = cfg.load()
+        system = config.get("system", {}) if isinstance(config, dict) else {}
+        engine = str(system.get("asr_engine", "local") or "local").strip().lower()
+        if engine == "cloud":
+            # 云端转写才需要 Key。明确告诉用户怎么配（TTS 走免费 edge-tts
+            # 不受影响），不发出必然 401 的畸形请求，也不让对话静默卡死。
+            if not self.api_key:
+                msg = (
+                    "云端语音转写需要一把 DeepSeek Key；朗读走免费通道不受影响。"
+                    "想要离线零费用识别，可在设置→系统把「语音转写引擎」切回本地；"
+                    "或点「设置/更换 Key」填一把 DeepSeek Key。"
+                )
+                self._on_asr_failed(msg)
+                return
+            worker = AsrWorker(wav_bytes, self.api_key, config=config, parent=self)
+        else:
+            # v0.78.0 本地优先：唤醒词/声纹已本地，转写也走本机 SenseVoice，
+            # 整条语音链路不再依赖任何 API Key，断网可用。
+            if not local_asr.model_ready():
+                msg = (
+                    "本地语音识别模型缺失，无法转写。请确认安装包完整；"
+                    "急用可在设置→系统把「语音转写引擎」临时切到云端（需 DeepSeek Key）。"
+                )
+                self._on_asr_failed(msg)
+                return
+            worker = LocalAsrWorker(wav_bytes, parent=self)
+        self.asr_worker = worker
         self.asr_worker.recognized.connect(self._on_recognized)
         self.asr_worker.failed.connect(self._on_asr_failed)
         self.asr_worker.start()

@@ -1,6 +1,7 @@
 """声纹确认接入 voice.py 的链路测试：验证/录入/放行逻辑，全部 mock。"""
 import os
 import unittest
+from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -78,6 +79,13 @@ class VoiceSpeakerGuardTests(unittest.TestCase):
         voice.SpeakerCheckWorker = _CheckWorker
         voice.SpeakerEnrollWorker = _EnrollWorker
         voice.AsrWorker = _AsrWorker
+        # v0.78.0：_send_to_asr 按 asr_engine 分流。这组测试专注声纹链路、
+        # stub 的是云端 AsrWorker，故固定走 cloud 档保持原判据语义；
+        # 本地档分流由 test_voice_provider/test_local_asr 单独覆盖。
+        self.cfg_patch = mock.patch.object(
+            voice.cfg, "load", return_value={"system": {"asr_engine": "cloud"}}
+        )
+        self.cfg_patch.start()
         voice.test_asr_instances = []
         voice.test_last_check = None
         voice.test_last_enroll = None
@@ -105,6 +113,7 @@ class VoiceSpeakerGuardTests(unittest.TestCase):
         self.bar.close()
         self.bar.deleteLater()
         self.app.processEvents()
+        self.cfg_patch.stop()
         voice.SpeakerCheckWorker = self.saved["check"]
         voice.SpeakerEnrollWorker = self.saved["enroll"]
         voice.AsrWorker = self.saved["asr"]

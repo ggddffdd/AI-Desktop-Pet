@@ -74,6 +74,10 @@ DEFAULTS = {
         "selection_hotkey": "ctrl+alt+space",
         "enable_env_awareness": True,
         "enable_voice_input": False,
+        # v0.78.0 语音转写引擎：local（本机 SenseVoice，离线零费用）/ cloud
+        # （DeepSeek 云端，需 Key）。默认 local——唤醒词/声纹已本地，转写也本地
+        # 后整条语音链路不再依赖任何 Key。云端保留可切回。
+        "asr_engine": "local",
         # 连续会话：回复后保持聆听，可直接接话；超时后回唤醒词待机。
         "enable_continuous_voice": True,
         "continuous_listen_seconds": 15,

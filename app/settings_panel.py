@@ -713,6 +713,17 @@ class SettingsPanel(QDialog):
         self.intent_check = QCheckBox("结构化意图识别（低置信度只追问一个关键点）")
         form.addRow("", self.intent_check)
 
+        # v0.78.0 语音转写引擎：本地 SenseVoice（默认，离线零费用、不依赖 Key）
+        # 或云端 DeepSeek（需 Key）。朗读音色是 TTS，与转写引擎互相独立。
+        self.asr_engine_combo = QComboBox()
+        self.asr_engine_combo.addItem("本地识别（离线、免费，推荐）", "local")
+        self.asr_engine_combo.addItem("云端识别（需 DeepSeek Key）", "cloud")
+        self.asr_engine_combo.setToolTip(
+            "本地识别用 SenseVoice ONNX 模型在电脑上完成转写：不联网、不花 API 费、\n"
+            "断网也能用，且与模型供应商无关。云端识别走 DeepSeek，需配一把 Key。"
+        )
+        form.addRow("语音转写引擎", self.asr_engine_combo)
+
         self.tts_voice_combo = QComboBox()
         self.tts_voice_combo.addItem("男声（低沉，tide）", "tide")
         self.tts_voice_combo.addItem("女声（stella）", "stella")
@@ -834,9 +845,10 @@ class SettingsPanel(QDialog):
 
         form.addRow(
             self._hint(
-                "语音待机时在本机识别“小伴小伴”；唤醒后的语音才会发给 DeepSeek 转写。"
-                "识别与朗读这两个接口只有 DeepSeek 提供，所以固定用 DeepSeek Key；"
-                "聊天模型可以在 AI 页换成智谱/Agnes 等，互不影响。"
+                "语音待机时在本机识别“小伴小伴”；唤醒后的语音按上面的「语音转写引擎」处理："
+                "本地档用 SenseVoice 在电脑上直接转写，离线免费、不需要任何 Key；"
+                "云端档才发给 DeepSeek（需配 DeepSeek Key）。朗读优先走免费 edge-tts，"
+                "聊天模型可在 AI 页换成智谱/Agnes 等，互不影响。"
             )
         )
         form.addRow(
@@ -1318,6 +1330,10 @@ class SettingsPanel(QDialog):
             confirm_seconds = 90
         self.confirm_timeout_spin.setValue(max(0, min(600, confirm_seconds)))
         self.intent_check.setChecked(bool(system.get("enable_intent_recognition", True)))
+        asr_index = self.asr_engine_combo.findData(
+            str(system.get("asr_engine", "local")).strip().lower()
+        )
+        self.asr_engine_combo.setCurrentIndex(asr_index if asr_index >= 0 else 0)
         voice_index = self.tts_voice_combo.findData(
             str(system.get("tts_voice", "tide")).strip().lower()
         )
@@ -1753,6 +1769,7 @@ class SettingsPanel(QDialog):
                 "voice_autostart": bool(self.voice_autostart_check.isChecked()),
                 "confirm_timeout_seconds": int(self.confirm_timeout_spin.value()),
                 "enable_intent_recognition": bool(self.intent_check.isChecked()),
+                "asr_engine": self.asr_engine_combo.currentData() or "local",
                 "tts_voice": self.tts_voice_combo.currentData() or "tide",
                 "voiceprint_enabled": bool(self.voiceprint_check.isChecked()),
                 "voiceprint_threshold": float(self.voiceprint_threshold_spin.value()),
