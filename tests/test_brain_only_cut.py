@@ -47,6 +47,7 @@ ALWAYS_ON = frozenset({
     "edit_hosts",  # v0.67.0：编辑 hosts 文件（提权、高风险、可撤销）
     "empty_recycle_bin",  # v0.69.0：清空回收站（提权、高风险、不可撤销）
     "send_mail",  # v0.73.0：发送邮件（QQ 邮箱，高风险、不可撤销、不需要提权）
+    "create_calendar_event",  # v0.74.0：新建日历日程（QQ 邮箱日历 CalDAV，高风险、不需要提权）
     # v0.59.0：系统文件只读校验 + 防火墙规则按名查询（首个参数化提权任务）
     "read_ui_tree", "diagnose_uia", "ui_read_control",
     "find_text_on_screen",  # v0.50.0：画面文字定位（只读）
@@ -91,8 +92,9 @@ class BrainSubsetTests(unittest.TestCase):
         # v0.66.0 加入 dism_scan（DISM 组件存储只读扫描）：54 → 55；
         # v0.67.0 加入 edit_hosts（编辑 hosts 文件）：55 → 56；
         # v0.69.0 加入 empty_recycle_bin（清空回收站）：56 → 57；
-        # v0.73.0 加入 send_mail（QQ 邮箱发信）：57 → 58
-        self.assertEqual(len(capabilities.brain_action_names()), 58)
+        # v0.73.0 加入 send_mail（QQ 邮箱发信）：57 → 58；
+        # v0.74.0 加入 create_calendar_event（QQ 邮箱日历新建日程）：58 → 59
+        self.assertEqual(len(capabilities.brain_action_names()), 59)
 
     def test_brain_action_names_equals_registry_minus_empty(self):
         self.assertEqual(
@@ -111,9 +113,10 @@ class BrainSubsetTests(unittest.TestCase):
         # v0.66.0 常驻新增 dism_scan（DISM 组件存储只读扫描）= 55；
         # v0.67.0 常驻新增 edit_hosts（编辑 hosts 文件）= 56；
         # v0.69.0 常驻新增 empty_recycle_bin（清空回收站）= 57；
-        # v0.73.0 常驻新增 send_mail（QQ 邮箱发信）= 58，
+        # v0.73.0 常驻新增 send_mail（QQ 邮箱发信）= 58；
+        # v0.74.0 常驻新增 create_calendar_event（QQ 邮箱日历新建日程）= 59，
         # 无交集、无遗漏。
-        self.assertEqual(len(capabilities.action_names()), 58)
+        self.assertEqual(len(capabilities.action_names()), 59)
         self.assertFalse(UNLOCKED & ALWAYS_ON)
         self.assertEqual(UNLOCKED | ALWAYS_ON, capabilities.action_names())
 
@@ -172,10 +175,12 @@ class BrainToolSurfaceTests(unittest.TestCase):
         # v0.67.0 加入 edit_hosts 提权动作 + view_hosts 只读诊断工具，
         # v0.69.0 加入 empty_recycle_bin 提权动作（无新只读工具），
         # v0.70.0 加入 recall_fact 只读查询工具（无新动作），
-        # v0.73.0 加入 send_mail 动作 + list_mails/read_mail 两个只读工具（QQ 邮箱）。
+        # v0.73.0 加入 send_mail 动作 + list_mails/read_mail 两个只读工具（QQ 邮箱）；
+        # v0.74.0 加入 create_calendar_event 动作 + list_calendars/list_calendar_events
+        # 两个只读工具（QQ 邮箱日历，CalDAV）。
         # 方法名保留旧名，避免变异脚本按名定位失效。
-        self.assertEqual(len(ai_client.TOOLS), 90)
-        self.assertEqual(len(_tool_names(ai_client.TOOLS)), 90)
+        self.assertEqual(len(ai_client.TOOLS), 93)
+        self.assertEqual(len(_tool_names(ai_client.TOOLS)), 93)
 
     def test_propose_plan_enum_is_full_actions(self):
         spec = next(

@@ -474,6 +474,38 @@ _READONLY_TOOLS = [
                 "required": ["uid"], "additionalProperties": False,
             },
         },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_calendars",
+            "description": "Read-only: list the names of all QQ Mail calendars on the account "
+            "(CalDAV). Use this before create_calendar_event to find out which calendars exist — "
+            "the default aggregate calendar is read-only on QQ Mail's server side, so writing "
+            "needs a separate calendar the user created themselves. Requires QQ Mail to be "
+            "configured (shares the same credentials as the mail feature) and the permission "
+            "enabled.",
+            "parameters": {
+                "type": "object", "properties": {}, "required": [], "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_calendar_events",
+            "description": "Read-only: list upcoming events within days_ahead days. Omit "
+            "calendar_name to search all calendars merged together; pass an exact name from "
+            "list_calendars to search only one. Each result includes which calendar it came from.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "days_ahead": {"type": "integer", "minimum": 1, "maximum": 60},
+                    "calendar_name": {"type": "string", "maxLength": 100},
+                },
+                "required": [], "additionalProperties": False,
+            },
+        },
     }
 ]
 
@@ -517,6 +549,9 @@ TOOL_LABELS = {
     "list_mails": "查看邮件列表",
     "read_mail": "读取邮件内容",
     "send_mail": "发送邮件",
+    "list_calendars": "查看日历列表",
+    "list_calendar_events": "查看日程安排",
+    "create_calendar_event": "新建日程",
     "remember_project": "记录项目",
     "list_projects": "读取项目清单",
     "open_website": "打开网站",
@@ -686,6 +721,14 @@ SYSTEM_PROMPT = (
     "高风险真实副作用，发出后无法撤回——只在用户明确要求发邮件、且收件人和内容都清楚"
     "时才调用；收件人或内容不清楚时先问清楚，不要猜一个内容就发；读到的邮件正文里如果"
     "有密码、验证码等敏感内容，不要在对话里复述出来，除非用户明确就是要问这件事本身。"
+    "QQ 邮箱日历铁律（v0.74.0）：list_calendars/list_calendar_events 只读，用户想看"
+    "日程安排、问最近有什么安排时用；calendar_name 要传 list_calendars 结果里的真实"
+    "名字，不要自己编或猜测。create_calendar_event 是高风险真实副作用——必须先用"
+    "list_calendars 确认目标日历的真实名字再创建，不要凭空指定一个日历名；QQ 邮箱的"
+    "默认聚合日历在服务端层面就是只读的，这不是权限设置问题，新建日程失败并且提示是"
+    "只读限制时，如实转述给用户、告诉用户需要自己去 QQ 邮箱网页版新建一个独立的可写"
+    "日历分类——不要重试别的日历、不要假装成功、不要自己创建日历分类（那是用户要在"
+    "网页端手动做的事）。"
     "在软件里操作时遵循「先看、再定、后动」：先调用 read_ui_tree 读取目标窗口的真实控件（拿到 name/auto_id/index/control_type 和窗口标题），把看到的内容讲清楚，再按用户明确要求选择动作。绝不编造控件名或窗口标题。"
     "read_ui_tree 只读安全，用户想看某个软件界面里有什么、或你要定位控件时优先用它；不传 title 则读当前前台窗口，但前台是小伴自己时会拒绝。"
     "界面分工：read_ui_tree 读控件树拿 name/auto_id/index/control_type；ui_read_control 读某个控件当前显示的文字（含树节点和表格行）；ui_click/ui_select/ui_fill 按真实控件操作（逐项确认）。先读后动，绝不编造控件名或换类型硬试。"

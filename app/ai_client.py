@@ -1444,6 +1444,34 @@ def run_readonly_tool(name, arguments):
         if not isinstance(uid, str) or not uid.strip():
             raise ValueError("uid 必须是非空字符串（来自 list_mails 的结果）")
         return qq_mail.read_mail(uid)
+    if name == "list_calendars":
+        from . import config as cfg, qq_calendar
+
+        if arguments:
+            raise ValueError("日历列表工具不接受参数")
+        permissions = (cfg.load().get("permissions") or {})
+        if not bool(permissions.get("allow_qq_calendar", False)):
+            raise ValueError("当前权限不允许访问 QQ 邮箱日历")
+        if not qq_calendar.is_configured():
+            raise ValueError("还没配置 QQ 邮箱，日历功能和邮箱共用同一套地址 + 授权码。")
+        return qq_calendar.list_calendars()
+    if name == "list_calendar_events":
+        from . import config as cfg, qq_calendar
+
+        if not isinstance(arguments, dict):
+            raise ValueError("日程查询工具的参数格式无效")
+        permissions = (cfg.load().get("permissions") or {})
+        if not bool(permissions.get("allow_qq_calendar", False)):
+            raise ValueError("当前权限不允许访问 QQ 邮箱日历")
+        if not qq_calendar.is_configured():
+            raise ValueError("还没配置 QQ 邮箱，日历功能和邮箱共用同一套地址 + 授权码。")
+        days_ahead = arguments.get("days_ahead", 7)
+        if isinstance(days_ahead, bool) or not isinstance(days_ahead, int) or not 1 <= days_ahead <= qq_calendar.MAX_DAYS_AHEAD:
+            raise ValueError(f"days_ahead 必须是 1 到 {qq_calendar.MAX_DAYS_AHEAD} 之间的整数")
+        calendar_name = arguments.get("calendar_name")
+        if calendar_name is not None and not isinstance(calendar_name, str):
+            raise ValueError("calendar_name 必须是字符串")
+        return qq_calendar.list_events(days_ahead=days_ahead, calendar_name=calendar_name)
     if name == "list_agents":
         if arguments:
             raise ValueError("Agent 名册工具不接受额外参数")

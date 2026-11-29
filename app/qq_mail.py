@@ -94,6 +94,16 @@ def configured_address():
     return address or ""
 
 
+def credentials_for_caldav():
+    """给 app/qq_calendar.py 用：同一个 QQ 邮箱授权码对 IMAP/SMTP/CalDAV 通用
+    （腾讯官方说明：授权码适用于 POP3/IMAP/SMTP/Exchange/CardDAV/CalDAV 服务），
+    日历模块不需要另存一套凭据，复用这里已经验证过的存储格式。公开这个函数而不是
+    让 qq_calendar.py 跨模块访问 _credentials，避免之前确认过的「不跨模块调用
+    私有实现细节」这条顾虑。返回 (address, code) 或 (None, None)。
+    """
+    return _credentials()
+
+
 def _connect_imap():
     address, code = _credentials()
     if not address:

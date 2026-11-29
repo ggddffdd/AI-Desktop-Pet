@@ -93,6 +93,11 @@ hiddenimports = [
     # v0.71.0 voice._pinyin_of 内延迟导入（from pypinyin import lazy_pinyin），
     # 静态扫描扫不到，显式收录确保进包；否则打包后 L2 拼音兜底静默失效。
     "pypinyin",
+    # v0.74.0 qq_calendar._connect_caldav 内延迟导入（import caldav），
+    # 静态扫描扫不到，显式收录确保进包；否则打包后 QQ 日历功能静默失效。
+    # 这是本项目首个非标准库第三方依赖，须与下方 collect_all 一起确保
+    # caldav 及其传递依赖（niquests/icalendar/urllib3-future 等）全部进包。
+    "caldav",
     "openpyxl",
     "openpyxl.utils.cell",
     "docx",
@@ -104,7 +109,7 @@ hiddenimports = [
     "winsdk.windows.storage.streams",
 ]
 
-for package in ("sherpa_onnx", "edge_tts", "rapidocr_onnxruntime", "shapely", "cv2"):
+for package in ("sherpa_onnx", "edge_tts", "rapidocr_onnxruntime", "shapely", "cv2", "caldav"):
     try:
         package_datas, package_binaries, package_hidden = collect_all(package)
         datas += package_datas

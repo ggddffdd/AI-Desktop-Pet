@@ -1,5 +1,64 @@
 # 更新日志
 
+## v0.74.0 — 2026-11-29 — QQ 邮箱日历集成：查看 + 新建日程（CalDAV）
+
+邮件集成（v0.73.0）之后继续补企业集成缺口，这次是日历。选定 QQ 邮箱日历
+（CalDAV 协议），认证复用邮箱那套授权码（腾讯官方说明：同一个授权码对
+IMAP/SMTP/CalDAV 通用），用户不需要重新配置。
+
+- **本项目首次引入非标准库第三方依赖**：`requirements.txt` 新增 `caldav>=2.0`。
+  CalDAV 是 WebDAV + XML + iCalendar 的组合协议，没有 Python 标准库支持；
+  调研阶段确认这个库维护活跃、实现 RFC4791 标准，官方示例本身就用 QQ 邮箱
+  `dav.qq.com` 作连接示例，自己手写协议细节的风险明显更高，所以选择引入
+  依赖而不是重新发明。真实开源项目（深度操作系统的日历应用）对接 QQ 邮箱
+  CalDAV 的公开修复记录提供了很有价值的参考：QQ 邮箱默认的"聚合日历"在
+  **服务端层面就是只读的**，不是客户端权限问题；删除操作协议层表现反常
+  （有时返回错误码但实际已成功）。
+- **新模块 `app/qq_calendar.py`**：`is_configured`/`list_calendars`/
+  `list_events`/`create_event` 四个核心函数 + 独立的 `validate/revalidate/
+  execute/verify` 四件套引擎（CalDAV 是普通网络请求，不需要管理员提权，
+  不借用 `maintenance.py` 的提权框架，跟 `send_mail` 走同样的自成引擎思路）。
+- **只读两件**（走 `run_readonly_tool`，权限总闸 `allow_qq_calendar` 默认关）：
+  - `list_calendars()`：列出账号下所有日历的名字，供 `create_event` 指定
+    目标日历用。
+  - `list_calendar_events(days_ahead, calendar_name)`：查未来 N 天的日程，
+    不指定日历则合并查询所有日历。
+- **写一件**（`create_calendar_event`，走 `capabilities` 四件套，`"high"`
+  风险、独立权限 `allow_calendar_event`，默认关）：**不做任何预先的权限
+  探测**——`caldav` 库本身没有 WebDAV ACL 支持，没有现成的"问一下这个日历
+  能不能写"的调用；设计选择是直接尝试写入，服务器拒绝就如实转述原始错误，
+  并提示用户去 QQ 邮箱网页版自己新建一个独立的可写日历分类，不代替创建、
+  不猜测重试其他日历。`calendar_name` 必须是 `list_calendars` 返回过的真实
+  名字，不接受调用方凭空指定。
+- **已知的真机不确定性**（如实记录，不是偷懒）：`caldav` 库在"写入被拒绝"
+  时具体抛出哪个异常类型，调研阶段没能从公开资料和库源码确认（文档站对
+  外部抓取不友好，云端沙箱也无法安装这个库验证）。代码采用保守策略——捕获
+  所有异常的通用基类，再检查异常文本里是否包含"403"/"Forbidden"特征来
+  判断是否为权限拒绝；这个识别逻辑的准确性需要真机连接 QQ 邮箱 CalDAV
+  服务器之后才能真正验证。
+- **设置面板**：两个新勾选开关（查看日历/新建日程），复用已有的"配置 QQ
+  邮箱…"对话框——日历和邮箱共用同一套地址 + 授权码，不新增凭据输入界面。
+- **接触点**：`ai_client.py`（只读分发 2 处）、`capabilities.py`（工具
+  schema、风险等级、权限字段 3 处、`_CALENDAR_ACTIONS`、`value_key`、
+  import）、`actions.py`（`ACTION_NAMES`）、`permission_audit.py`
+  （`TOGGLE_LABELS` + `snapshot()` 2 处）、`settings_panel.py`（勾选开关 +
+  加载/保存）、`config.py`/`config.example.json`（默认值）、
+  `brain/prompts.py`（工具 schema 2 个 + 标签 3 个 + 行为指引）。
+- **数字**：59 动作（+1 `create_calendar_event`）、34 只读工具（+2
+  `list_calendars`/`list_calendar_events`）、93 工具总数；高风险动作 47
+  （+1）。穷尽搜索确认 `UNLOCKED | ALWAYS_ON == ACTION_NAMES` 无交集无
+  遗漏；`_ACTION_META` 里 `risk=="high"` 的真实数量与 `_HIGH_RISK_SNAPSHOT`
+  快照逐一核对一致。
+- **测试**：新增 `tests/test_v074_qq_calendar.py`，覆盖不依赖 caldav 库
+  本身的纯函数（参数校验、权限闸、保守的权限错误文本识别）；真机连接
+  CalDAV 服务器的端到端行为（含 caldav 库真实异常类型）不在覆盖范围内，
+  需要用户本机验证，这是本次调研阶段就已经如实说明的已知限制。
+- **打包收录**：`caldav` 在 `qq_calendar._connect_caldav` 内延迟导入，
+  PyInstaller 静态扫描扫不到（v0.71.0 pypinyin 同款坑），`packaging/
+  AI-Desktop-Pet.spec` 的 `hiddenimports` 显式收录 + 加入 `collect_all`
+  循环，确保 caldav 及其传递依赖（niquests/icalendar/urllib3-future/
+  dnspython 等）全部进包；否则打包后日历功能静默失效。
+
 ## v0.73.0 — 2026-11-29 — QQ 邮箱集成：查看 + 发送邮件
 
 对照市面 AI 电脑产品做功能缺口分析时发现企业邮件/日历集成是明确的真实空白。

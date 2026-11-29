@@ -949,6 +949,15 @@ class SettingsPanel(QDialog):
             "允许发送邮件（⚠ 发出后无法撤回；确认框会展示完整收件人/主题/正文；仍需逐项确认）"
         )
         form.addRow("", self.allow_send_mail_check)
+        self.allow_qq_calendar_check = QCheckBox(
+            "允许查看 QQ 邮箱日历（读日历列表和日程安排，与邮箱共用同一套配置）"
+        )
+        form.addRow("", self.allow_qq_calendar_check)
+        self.allow_calendar_event_check = QCheckBox(
+            "允许新建日历日程（⚠ 默认聚合日历只读，写入需用户自建可写日历；确认框会"
+            "展示完整日历名/标题/时间；仍需逐项确认）"
+        )
+        form.addRow("", self.allow_calendar_event_check)
         qq_mail_row = QHBoxLayout()
         self.qq_mail_status = QLabel("")
         qq_mail_row.addWidget(self.qq_mail_status)
@@ -1399,6 +1408,8 @@ class SettingsPanel(QDialog):
         )
         self.allow_qq_mail_check.setChecked(bool(permissions.get("allow_qq_mail", False)))
         self.allow_send_mail_check.setChecked(bool(permissions.get("allow_send_mail", False)))
+        self.allow_qq_calendar_check.setChecked(bool(permissions.get("allow_qq_calendar", False)))
+        self.allow_calendar_event_check.setChecked(bool(permissions.get("allow_calendar_event", False)))
         self._refresh_qq_mail_status()
         self.allow_rebuild_index_check.setChecked(
             bool(permissions.get("allow_rebuild_index", True))
@@ -1762,6 +1773,8 @@ class SettingsPanel(QDialog):
             "allow_empty_recycle_bin": bool(self.allow_empty_recycle_bin_check.isChecked()),
             "allow_qq_mail": bool(self.allow_qq_mail_check.isChecked()),
             "allow_send_mail": bool(self.allow_send_mail_check.isChecked()),
+            "allow_qq_calendar": bool(self.allow_qq_calendar_check.isChecked()),
+            "allow_calendar_event": bool(self.allow_calendar_event_check.isChecked()),
             "allow_rebuild_index": bool(self.allow_rebuild_index_check.isChecked()),
             "ui_mode": str(self.ui_mode_combo.currentData() or "confirmed"),
             "allow_read_ui_tree": bool(self.allow_read_ui_tree_check.isChecked()),

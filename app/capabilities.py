@@ -17,7 +17,7 @@ import urllib.parse
 from dataclasses import dataclass
 from typing import Callable
 
-from . import actions, agent_register, browser, browser_skill, confirm_detail, delegate_cli, delegate_gui, file_ops, maintenance, office_ops, qq_mail, site_registry, system_actions, ui_actions
+from . import actions, agent_register, browser, browser_skill, confirm_detail, delegate_cli, delegate_gui, file_ops, maintenance, office_ops, qq_calendar, qq_mail, site_registry, system_actions, ui_actions
 
 
 def _tool(name, description, properties=None, required=None):
@@ -410,6 +410,25 @@ _ACTION_TOOL_SPECS = [
             "body": {"type": "string", "minLength": 1, "maxLength": 20000},
         },
         ["to", "subject", "body"],
+    ),
+    _tool(
+        "create_calendar_event",
+        "Create a new event in a QQ Mail calendar (CalDAV). HIGH-RISK and not easily undoable "
+        "once created — the confirmation prompt shows the exact calendar name, title, and time "
+        "range. calendar_name must be an exact name from list_calendars; QQ Mail's default "
+        "aggregate calendar is server-side read-only, so writing usually needs a calendar the "
+        "user created themselves on the web client — if the write is rejected, report the real "
+        "error and tell the user to create a writable calendar there, never force it or guess "
+        "another calendar. Requires QQ Mail to be configured and the permission enabled; "
+        "requires explicit confirmation every time.",
+        {
+            "calendar_name": {"type": "string", "minLength": 1, "maxLength": 100},
+            "summary": {"type": "string", "minLength": 1, "maxLength": 200},
+            "start": {"type": "string", "description": "ISO 8601, e.g. 2026-12-01T09:00:00"},
+            "end": {"type": "string", "description": "ISO 8601, e.g. 2026-12-01T10:00:00"},
+            "description": {"type": "string", "maxLength": 2000},
+        },
+        ["calendar_name", "summary", "start", "end"],
     ),
     _tool(
         "send_hotkey",
@@ -841,6 +860,8 @@ _ACTION_META = {
     "empty_recycle_bin": ("high", "system", False),
     # v0.73.0：发邮件（QQ 邮箱，真实副作用不可撤销）。
     "send_mail": ("high", "system", False),
+    # v0.74.0：QQ 邮箱日历新建日程（真实副作用，CalDAV 写入不易撤销）。
+    "create_calendar_event": ("high", "system", False),
     # 软件操作：读树只读且风险低；写操作与坐标点击为高风险。
     "send_hotkey": ("high", "input", False),
     "read_ui_tree": ("normal", "window", False),
@@ -909,6 +930,9 @@ _MAINTENANCE_ACTIONS = frozenset({
 # 的提权框架，自成一个引擎（app/qq_mail.py 自带 validate/revalidate/execute/
 # verify 四件套）。
 _MAIL_ACTIONS = frozenset({"send_mail"})
+# v0.74.0：QQ 邮箱日历（CalDAV）写入——同样不需要管理员权限，自成引擎
+# （app/qq_calendar.py 自带 validate/revalidate/execute/verify 四件套）。
+_CALENDAR_ACTIONS = frozenset({"create_calendar_event"})
 _UI_ACTIONS = frozenset({
     "send_hotkey", "read_ui_tree", "diagnose_uia", "find_text_on_screen", "ui_read_control",
     "ui_click", "ui_select", "ui_fill", "mouse_click", "open_chat_conversation",
@@ -938,6 +962,8 @@ def _build_capabilities():
             engine = maintenance
         elif name in _MAIL_ACTIONS:
             engine = qq_mail
+        elif name in _CALENDAR_ACTIONS:
+            engine = qq_calendar
         elif name in _UI_ACTIONS:
             engine = ui_actions
         elif name in {"xlsx_write_cells", "docx_write_text"}:
@@ -1029,6 +1055,12 @@ class PermissionPolicy:
     # 读 config，不经过这个 dataclass——和 clipboard_read 走 allow_clipboard
     # 的既有模式一致），这里只管「能不能发信」这一个子权限。
     allow_send_mail: bool = False
+    # v0.74.0 create_calendar_event（QQ 邮箱日历新建日程，CalDAV，真实副作用不
+    # 易撤销），高风险逐项确认、auto 档不豁免；默认关闭。只读的 list_calendars/
+    # list_calendar_events 走 allow_qq_calendar 总闸（在 ai_client.run_readonly_tool
+    # 里直接读 config，不经过这个 dataclass，和 list_mails/read_mail 走
+    # allow_qq_mail 的既有模式一致），这里只管「能不能新建日程」这一个子权限。
+    allow_calendar_event: bool = False
     # 软件操作：读控件树/诊断/读单个控件只读默认开；快捷键/选择/点击/填表/坐标默认关。
     # ui_mode: off=全关 / confirmed=逐项确认（默认）/ trial=低风险随计划批量。
     allow_send_hotkey: bool = False
@@ -1111,6 +1143,8 @@ class PermissionPolicy:
             raise PermissionDenied("当前权限不允许清空回收站")
         if name == "send_mail" and not self.allow_send_mail:
             raise PermissionDenied("当前权限不允许发送邮件")
+        if name == "create_calendar_event" and not self.allow_calendar_event:
+            raise PermissionDenied("当前权限不允许新建日历日程")
         if name == "rebuild_index" and not self.allow_rebuild_index:
             raise PermissionDenied("当前权限不允许重建文件索引")
         if name in ("delegate_cli", "delegate_stop", "agent_register") and not self.allow_delegate_cli:
@@ -1241,6 +1275,7 @@ def policy_from_config(config):
         allow_edit_hosts=bool(permissions.get("allow_edit_hosts", False)),
         allow_empty_recycle_bin=bool(permissions.get("allow_empty_recycle_bin", False)),
         allow_send_mail=bool(permissions.get("allow_send_mail", False)),
+        allow_calendar_event=bool(permissions.get("allow_calendar_event", False)),
         allow_rebuild_index=bool(permissions.get("allow_rebuild_index", True)),
         allow_send_hotkey=bool(permissions.get("allow_send_hotkey", False)),
         allow_read_ui_tree=bool(permissions.get("allow_read_ui_tree", True)),
@@ -1418,6 +1453,10 @@ class CapabilityRegistry:
                 if isinstance(value, dict) and value.get("to"):
                     return "mail:" + ",".join(str(addr) for addr in value["to"][:3])
                 return "mail:unknown"
+            if name == "create_calendar_event":
+                if isinstance(value, dict) and value.get("calendar_name"):
+                    return "calendar:" + str(value["calendar_name"])
+                return "calendar:unknown"
             if name == "rebuild_index":
                 return "system:index"
             if name in _UI_ACTIONS:
