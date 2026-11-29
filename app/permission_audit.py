@@ -44,6 +44,9 @@ TOGGLE_LABELS = {
     "ui_mode": "软件操作档位",
     "allow_all_once": "允许一次批准整条流水线",
     "allow_delegate_gui": "允许 GUI 半自动派单（打开+填词，人工发送）",
+    # v0.77.0：补两处漏记开关（设置页可改、capabilities 据此鉴权，但审计未覆盖）
+    "allow_browser_skill": "允许操作已登录浏览器（BrowserSkill）",
+    "allow_delegate_cli": "允许派单给命令行 Agent",
     "allow_session_trust": "允许会话信任（重复确认后免问）",
     "trust_threshold": "会话免问确认次数",
     "auto_mode": "自动执行档位",
@@ -120,6 +123,8 @@ def snapshot(permissions):
         "ui_mode": str(permissions.get("ui_mode", "confirmed") or "confirmed").strip().lower(),
         "allow_all_once": bool(permissions.get("allow_all_once", False)),
         "allow_delegate_gui": bool(permissions.get("allow_delegate_gui", False)),
+        "allow_browser_skill": bool(permissions.get("allow_browser_skill", True)),
+        "allow_delegate_cli": bool(permissions.get("allow_delegate_cli", True)),
         "allow_session_trust": bool(permissions.get("allow_session_trust", True)),
         "trust_threshold": _threshold(permissions.get("trust_threshold", 3)),
         "auto_mode": str(permissions.get("auto_mode", "confirmed") or "confirmed").strip().lower(),

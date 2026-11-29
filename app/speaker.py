@@ -7,10 +7,13 @@
 纯 Python + numpy + sherpa-onnx，无 Qt 依赖，便于单元测试。
 模型：3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx（Apache-2.0，38MB）。
 """
+import concurrent.futures
 import json
 import math
 import os
 from pathlib import Path
+import queue
+import threading
 
 # 声纹文件存用户数据目录（不进项目目录，不随仓库/打包分发）。
 VOICEPRINT_FILE = os.path.join(
@@ -95,6 +98,68 @@ class SpeakerVerifier:
         emb = self.embedding(samples)
         score = cosine(emb, enrolled)
         return score >= self.threshold, score
+
+
+class SpeakerVerifierService:
+    """v0.77.0：常驻单线程复用一个 SpeakerVerifier，避免每句话重新加载 38MB ONNX。
+
+    SpeakerVerifier 的契约是「模型/流对象在调用线程内创建使用，不跨线程共享」。
+    这里用一个专用 daemon 线程持有唯一实例：所有验证任务进队列、在该线程内串行
+    执行，首次任务时懒加载模型一次，后续复用。调用方拿 concurrent.futures.Future
+    等待结果（线程安全）。服务进程级单例，可重复 start 而不重复加载。
+    """
+
+    _instance = None
+    _instance_lock = threading.Lock()
+
+    def __init__(self):
+        self._tasks = queue.Queue()
+        self._verifier = None       # 只在 _worker 线程内创建/使用
+        self._thread = None
+        self._start_lock = threading.Lock()
+
+    @classmethod
+    def get_instance(cls):
+        with cls._instance_lock:
+            if cls._instance is None:
+                cls._instance = cls()
+            return cls._instance
+
+    def _ensure_started(self):
+        with self._start_lock:
+            if self._thread is None or not self._thread.is_alive():
+                self._thread = threading.Thread(
+                    target=self._worker, name="speaker-verifier", daemon=True
+                )
+                self._thread.start()
+
+    def _worker(self):
+        while True:
+            task = self._tasks.get()
+            if task is None:
+                return
+            future, samples, enrolled, threshold = task
+            try:
+                if self._verifier is None:
+                    self._verifier = SpeakerVerifier(threshold=threshold)
+                else:
+                    self._verifier.threshold = threshold
+                future.set_result(self._verifier.verify(samples, enrolled))
+            except Exception as exc:  # noqa: BLE001 — 如实回传，不吞异常
+                future.set_exception(exc)
+            finally:
+                self._tasks.task_done()
+
+    def submit(self, samples, enrolled, threshold=DEFAULT_THRESHOLD, timeout=30.0):
+        """提交一次验证，返回 (passed, score)。异常原样抛给调用方。"""
+        self._ensure_started()
+        future = concurrent.futures.Future()
+        self._tasks.put((future, samples, enrolled, float(threshold or DEFAULT_THRESHOLD)))
+        return future.result(timeout=timeout)
+
+    def verifier_loaded(self):
+        """诊断/测试用：模型是否已加载（不触发加载）。"""
+        return self._verifier is not None
 
 
 def load_voiceprint(path=None):

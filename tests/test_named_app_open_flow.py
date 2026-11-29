@@ -35,7 +35,7 @@ class TypedNameCorrectionTests(unittest.TestCase):
             })
             chat.input.setText("打开小臭文AI")
 
-            def fake_build(config, user_text, history=None, env_text=None, image_url=None):
+            def fake_build(config, user_text, history=None, env_text=None, image_url=None, **_kwargs):
                 captured["text"] = user_text
                 return [{"role": "user", "content": user_text}]
 

@@ -168,7 +168,11 @@ def ensure_browser():
     args = [
         exe,
         f"--remote-debugging-port={DEBUG_PORT}",
-        "--remote-allow-origins=*",
+        # v0.77.0：移除 --remote-allow-origins=*。该开关允许「本机任意网页」以
+        # 浏览器源向 127.0.0.1:9223 建立 WebSocket CDP 连接并操控本受管 Edge。
+        # 我们的 CDP 客户端用 websocket.create_connection(..., suppress_origin=True)
+        # 不发送 Origin 头，不需要该白名单；去掉后自身连接不受影响，但本机网页
+        # 的跨站 CDP 握手会被 Edge 拒绝。真机需验浏览器技能连接仍正常。
         f"--user-data-dir={PROFILE_DIR}",
         "--no-first-run",
         "--no-default-browser-check",

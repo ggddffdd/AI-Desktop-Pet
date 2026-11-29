@@ -304,6 +304,12 @@ def create_event(calendar_name, summary, start, end, description=""):
         raise ValueError("日程标题不能为空")
     if not isinstance(start, datetime.datetime) or not isinstance(end, datetime.datetime):
         raise ValueError("start/end 必须是 datetime 对象")
+    # v0.77.0：统一时区——模型可能传带偏移的 ISO 串（+08:00/Z）而另一端 naive。
+    # 混用会让 end<=start 抛未捕获 TypeError；aware 与 naive 比较也恒 False，
+    # 使 _find_existing 的幂等判断失效。入口全部归一为本地 naive，一次修覆盖
+    # 所有调用方（包括幂等比较和写入）。
+    start = _to_local_naive(start)
+    end = _to_local_naive(end)
     if end <= start:
         raise ValueError("结束时间必须晚于开始时间")
     description = str(description or "").strip()[:MAX_DESCRIPTION_CHARS]
@@ -445,7 +451,11 @@ def _validate_create(arguments):
     try:
         start = datetime.datetime.fromisoformat(str(start_raw))
         end = datetime.datetime.fromisoformat(str(end_raw))
-    except (TypeError, ValueError) as exc:
+        # v0.77.0：比较前先归一为本地 naive，避免 aware/naive 混合在 try 外
+        # 抛未捕获 TypeError（报告③b）。归一后的值也用于 value/确认框展示。
+        start = _to_local_naive(start)
+        end = _to_local_naive(end)
+    except (TypeError, ValueError, OverflowError) as exc:
         raise ValueError(f"start/end 必须是 ISO 格式时间字符串，例如 2026-12-01T09:00:00：{exc}") from exc
     if end <= start:
         raise ValueError("结束时间必须晚于开始时间")

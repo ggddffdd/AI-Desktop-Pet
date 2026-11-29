@@ -111,7 +111,7 @@ class StreamCallTests(unittest.TestCase):
 class StreamingWorkerTests(unittest.TestCase):
     @patch("app.ai_client.call_api_stream")
     def test_worker_forwards_stream_deltas(self, mock_stream):
-        def fake_stream(config, messages, model_override=None, on_delta=None, cancel_token=None):
+        def fake_stream(config, messages, model_override=None, on_delta=None, cancel_token=None, **_kwargs):
             on_delta("你")
             on_delta("好")
             return {"role": "assistant", "content": "你好"}

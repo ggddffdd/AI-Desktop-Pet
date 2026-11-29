@@ -1,5 +1,31 @@
 # 更新日志
 
+## v0.77.0 — 2026-11-29 — 审查报告收口：7 个正确性/安全 Bug + 3 项优化 + README
+
+大哥贴出深度代码审查报告，逐条实地核查后全部收口（不照单全收，部分条目修正分级）。
+
+**一、7 个正确性/安全 Bug（全部属实，逐条修 + 回归测试）**
+1. **历史预算 >24000 被截回**：`build_messages` 新增 `max_chars` 并透传，chat_panel 传档位解析后的 budget。
+2. **CDP `--remote-allow-origins=*`**：移除该开关（客户端本就 `suppress_origin=True`），本机网页无法再跨站连 CDP。
+3a. **IMAP 搜索注入面**：`_sanitize_search_keyword` 剥离引号/反斜杠/控制字符，清洗后为空退化为 ALL。
+3b. **CalDAV 时区混合**：`create_event`/`_validate_create` 入口归一为本地 naive，修 `end<=start` 未捕获 TypeError 与幂等失效。
+4a. **新装配置漂移**：`config.example.json` 同步到 DEFAULTS（去 max_steps:6、工作流上限 6/300 → 20/900、补齐 background/delegate/proactive/auto_mode 等）；`load()` 段归一化补 proactive。
+4b. **提示词与契约矛盾**：`prompts.py` 删「window_control 可选任意窗口」错误说法，改为事实（只 active+4 内置应用），动作名实地核实。
+5. **权限审计漏记**：`permission_audit.TOGGLE_LABELS`/`snapshot` 补 `allow_browser_skill`/`allow_delegate_cli`。
+6. **测试卫生**：`test_action_evidence` mock `pywinauto.mouse.click`，单测不再真打屏 (10,20)。
+
+**二、3 项优化**
+- **声纹常驻复用**：`speaker.SpeakerVerifierService` 单 daemon 线程持有唯一 verifier，38MB ONNX 只加载一次（`SpeakerCheckWorker` 提交请求）。
+- **语音 key 解绑**：点话筒不再硬拦 DeepSeek Key（本地唤醒/声纹/录音不依赖 Key），走到云端 ASR 才提示怎么配；TTS 仍优先免费 edge-tts。
+- **上下文按需裁剪**：`brain.tool_routes.select_tools`——`system.enable_tool_routing` 默认关（全量工具面不变）；开后仅「单领域明确命中」才裁到核心+该域，模糊/多意图/未命中全量兜底；`transport` 加 `tools=` 参数透传，capabilities 独立鉴权不受影响。
+
+**三、其他**
+- README 从 v0.31/v0.27 纯大脑定位/1236 测试更新到 v0.77 当前定位/2266 测试；历史章节标注沿革。
+- 测试新增 `tests/test_v077_fixes.py` 24 条；既有 mock 签名兼容 `**kwargs`。
+- 全量 **2266 passed, 3 skipped**。
+
+---
+
 ## v0.76.0 — 2026-11-29 — 记忆层三处优化：FTS 自愈 + 近似 key + provider 档位预算
 
 大哥拍板三处记忆层优化，全部落地并测试覆盖。

@@ -45,6 +45,19 @@ MAX_SUBJECT_CHARS = 200
 MAX_RECIPIENTS = 10
 
 
+def _sanitize_search_keyword(keyword):
+    """清洗 IMAP TEXT 搜索词：去引号/反斜杠/控制字符（防命令注入），截断到 120。
+
+    v0.77.0：搜索词来自模型参数，conn.search(None, "TEXT", f'"{keyword}"') 直接
+    拼接会让 `"`, `\\`, CRLF 破坏 IMAP 字面量语法甚至注入命令。这里一律剥离
+    （这些字符对中文/英文搜索词没有实际语义），清洗后为空则返回空串（调用方
+    退化为 ALL，不发起畸形搜索）。
+    """
+    text = str(keyword or "").strip()[:120]
+    cleaned = "".join(ch for ch in text if ch not in '"\\' and ord(ch) >= 32 and ord(ch) != 127)
+    return cleaned.strip()
+
+
 class QQMailError(RuntimeError):
     """QQ 邮箱连接/认证/操作失败，统一用这个类型，便于上层识别。"""
 
@@ -151,8 +164,15 @@ def list_mails(limit=10, keyword=None, folder="INBOX"):
         if status != "OK":
             raise QQMailError(f"打开邮箱文件夹「{folder}」失败")
         if keyword:
-            keyword = str(keyword).strip()[:120]
-            status, data = conn.search(None, "TEXT", f'"{keyword}"')
+            # v0.77.0：IMAP SEARCH 的 TEXT 参数是引号包裹的字面量，关键词里带
+            # 引号/反斜杠/CRLF 会破坏语法甚至注入指令（IMAP 命令注入面）。
+            # 过滤掉引号和反斜杠（搜索词里的这些字符无实际语义），CRLF 和
+            # 控制字符一并剥离——宁可让搜索词略有偏差，也不让协议被操控。
+            keyword = _sanitize_search_keyword(keyword)
+            if keyword:
+                status, data = conn.search(None, "TEXT", f'"{keyword}"')
+            else:
+                status, data = conn.search(None, "ALL")
         else:
             status, data = conn.search(None, "ALL")
         if status != "OK":

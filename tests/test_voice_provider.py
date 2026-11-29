@@ -84,12 +84,21 @@ class VoiceProviderTests(unittest.TestCase):
             bar.close()
 
     def test_missing_deepseek_key_gives_actionable_error(self):
+        # v0.77.0：Key 解绑——本地唤醒/声纹不依赖 Key，点话筒不再被拦；
+        # 只有走到云端 ASR 才提示缺 Key。保留「提示可操作」判据，改断言位置。
         cfg.save_provider_key("zhipu", "zp-chat-key")
         bar = self._bar()
         try:
             bar.button.setChecked(True)
-            self.assertFalse(bar.listening_mode)
-            self.assertIn("DeepSeek Key", bar.note.text())
+            # 本地流程照常开启，Key 为空
+            self.assertTrue(bar.listening_mode)
+            self.assertEqual(bar.api_key, "")
+            # 真正送 ASR 时给出可操作提示（不再发必然 401 的请求）
+            from unittest.mock import patch
+            with patch.object(bar, "_on_asr_failed") as failed:
+                bar._send_to_asr(b"fake-wav")
+            failed.assert_called_once()
+            self.assertIn("DeepSeek Key", failed.call_args[0][0])
         finally:
             bar.close()
 

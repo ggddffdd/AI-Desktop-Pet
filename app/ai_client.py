@@ -33,6 +33,7 @@ from .brain.hollow_promise import (  # noqa: F401
     _looks_like_false_completion, _claims_done_without_hedge, _defers_to_user,
 )
 from .brain.route_fallback import fallback_hint  # noqa: F401
+from .brain.tool_routes import select_tools  # noqa: F401
 from .brain.transport import (  # noqa: F401
     _post_json, _request_parts, call_api, call_api_stream, classify_user_intent, summarize_history,
 )
@@ -645,6 +646,9 @@ class ChatWorker(QThread):
             ai_cfg = self.config.get("ai", {}) if isinstance(self.config, dict) else {}
             system_cfg = self.config.get("system", {}) if isinstance(self.config, dict) else {}
             use_stream = bool(ai_cfg.get("stream", True))
+            # v0.77.0：按需工具路由（默认关 → 全量；开且单领域明确 → 裁剪）。
+            # 每轮按最新用户文本算一次，纯函数无副作用。
+            routed_tools = select_tools(self.config, _latest_user_text(messages))
             if system_cfg.get("enable_intent_recognition", False):
                 user_text = _latest_user_text(messages)
                 if user_text:
@@ -697,13 +701,14 @@ class ChatWorker(QThread):
                         model_override=model_override,
                         on_delta=self.stream_delta.emit,
                         cancel_token=self.cancel_token,
+                        tools=routed_tools,
                     )
                     if message.get("tool_calls"):
                         self.stream_break.emit()
                 else:
                     message = call_api(
                         self.config, messages, model_override=model_override,
-                        cancel_token=self.cancel_token,
+                        cancel_token=self.cancel_token, tools=routed_tools,
                     )
                 self._api_calls += 1
                 # P2-7：模型轮数预算闸接线——此前 note_model_call 仅测试调用，

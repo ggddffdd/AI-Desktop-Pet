@@ -117,6 +117,9 @@ class StructuredResultTests(unittest.TestCase):
                          return_value={"ok": True, "image": _PNG_DATA_URL}),
             # v0.44.0：绝不让单测把真实按键打进本机前台窗口——send_keys 一律拦下。
             patch("pywinauto.keyboard.send_keys", lambda _seq: None),
+            # v0.77.0：同样绝不让单测把真实鼠标点击打到屏幕 (10,20)——
+            # _execute_mouse_click 走 pywinauto.mouse.click，必须 mock 掉。
+            patch("pywinauto.mouse.click", lambda **_kwargs: None),
         ]
         if name != "send_hotkey":
             # send_hotkey 走 pywinauto.keyboard，不走 UIA 窗口读取

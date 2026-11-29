@@ -62,14 +62,20 @@ def _latest_user_text(messages):
     return ""
 
 
-def build_messages(config, user_text, history=None, env_text=None, image_url=None):
+def build_messages(config, user_text, history=None, env_text=None, image_url=None,
+                   max_chars=None):
     """Build a cache-friendly message list.
 
     第一条 system 保持完全静态，环境快照放在本轮 user 消息里。这样同一会话
     的系统提示和历史前缀不随 CPU/时间变化，服务端的前缀缓存才有机会命中。
+
+    v0.77.0：新增 max_chars 参数透传给 trim_history。调用方（chat_panel）已按
+    provider 档位裁过一次历史，这里若仍用默认 24000 会把用户设置的更大预算
+    （settings 允许到 200000）悄悄截回 24000——设置失效。不传时保持旧行为。
     """
     messages = [{"role": "system", "content": SYSTEM_PROMPT}]
-    for item in trim_history(history or []):
+    trim_kwargs = {"max_chars": max_chars} if max_chars is not None else {}
+    for item in trim_history(history or [], **trim_kwargs):
         messages.append({"role": item["role"], "content": item["content"]})
     final = user_text
     if env_text:

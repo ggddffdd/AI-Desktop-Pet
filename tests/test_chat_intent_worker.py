@@ -30,7 +30,7 @@ class ChatIntentWorkerTests(unittest.TestCase):
         worker.finished_err.connect(lambda text: result.update(err=text))
         seen = []
 
-        def normal_call(_config, outgoing, model_override=None, cancel_token=None):
+        def normal_call(_config, outgoing, model_override=None, cancel_token=None, **_kwargs):
             seen.append(list(outgoing))
             return {"role": "assistant", "content": answer}
 

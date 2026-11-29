@@ -29,7 +29,7 @@ def _post_json(url, payload, api_key, timeout, config=None):
         return json.loads(response.read().decode("utf-8"))
 
 
-def _request_parts(config, messages, model_override=None, stream=False, include_tools=True):
+def _request_parts(config, messages, model_override=None, stream=False, include_tools=True, tools=None):
     ai = config.get("ai", {})
     api_key = ai.get("api_key", "")
     if not api_key or "在这里填" in str(api_key):
@@ -49,7 +49,8 @@ def _request_parts(config, messages, model_override=None, stream=False, include_
         # If a gateway ignores it, the UI simply reports that no usage arrived.
         payload["stream_options"] = {"include_usage": True}
     if include_tools:
-        payload["tools"] = TOOLS
+        # v0.77.0：可按需传裁剪后的工具集（select_tools）；不传仍是全量 TOOLS。
+        payload["tools"] = tools if tools is not None else TOOLS
         payload["tool_choice"] = "auto"
     # Thinking is enabled by default on current DeepSeek models. This app does
     # not persist reasoning_content, so disable it to keep multi-turn/tool-call
@@ -63,13 +64,14 @@ def _request_parts(config, messages, model_override=None, stream=False, include_
     return base_url + "/chat/completions", payload, api_key, timeout
 
 
-def call_api(config, messages, model_override=None, cancel_token=None, include_tools=True):
+def call_api(config, messages, model_override=None, cancel_token=None, include_tools=True, tools=None):
     """include_tools=False（v0.47.0）：不带工具定义发起请求，用于预算到顶后的文字收尾——
     模型在协议层面就没有工具可调，不会绕过任何确认闸门。"""
     if cancel_token is not None and cancel_token.is_cancelled():
         raise RequestCancelled()
     url, payload, api_key, timeout = _request_parts(
-        config, messages, model_override, stream=False, include_tools=include_tools
+        config, messages, model_override, stream=False, include_tools=include_tools,
+        tools=tools,
     )
     retry_codes = {429, 500, 502, 503, 504}
     last_error = None
@@ -210,14 +212,14 @@ def summarize_history(config, previous_summary, messages, max_chars=2000, cancel
     return _content_text(message.get("content")).strip()[:max_chars]
 
 
-def call_api_stream(config, messages, model_override=None, on_delta=None, cancel_token=None):
+def call_api_stream(config, messages, model_override=None, on_delta=None, cancel_token=None, tools=None):
     """Call the API with SSE streaming and return a normal assistant message.
 
     Content chunks are forwarded to ``on_delta`` as they arrive; tool-call
     fragments are accumulated by index and returned in the final message.
     """
     url, payload, api_key, timeout = _request_parts(
-        config, messages, model_override, stream=True
+        config, messages, model_override, stream=True, tools=tools
     )
     retry_codes = {429, 500, 502, 503, 504}
     last_error = None

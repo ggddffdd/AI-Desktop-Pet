@@ -507,9 +507,13 @@ class SpeakerCheckWorker(QThread):
 
     def run(self):
         try:
-            verifier = speaker.SpeakerVerifier(threshold=self.threshold)
+            # v0.77.0：走常驻验证服务（模型只加载一次），不再每句新建
+            # SpeakerVerifier 触发 38MB ONNX 重复加载。PCM 转换仍在本 worker
+            # 线程完成，只把归一化后的 samples 交给专用线程比对。
             samples = _pcm_to_float(self.pcm, self.source_rate, self.channels)
-            ok, score = verifier.verify(samples, self.enrolled)
+            ok, score = speaker.SpeakerVerifierService.get_instance().submit(
+                samples, self.enrolled, threshold=self.threshold
+            )
             (self.passed if ok else self.rejected).emit(score)
         except Exception as exc:
             self.failed.emit(str(exc))
@@ -863,17 +867,11 @@ class VoiceBar(QWidget):
             self.stop_conversation()
             return
         try:
-            # 语音识别（ASR）与朗读（TTS）只有 DeepSeek 提供这两个接口，
-            # 所以这一步固定用 DeepSeek 的 Key；聊天模型可以换成智谱/Agnes 等，
-            # 转写出来的文字照常走当前配置的模型。
-            key = cfg.provider_key("deepseek")
-            if not key:
-                raise RuntimeError(
-                    "语音识别与朗读需要一把 DeepSeek Key（其他通道没有这两个接口）。"
-                    "聊天模型可以另设：请在设置→AI 里把模型临时切回 DeepSeek，"
-                    "点「设置/更换 Key」填一把，再切回你要的模型即可。"
-                )
-            self.api_key = key
+            # v0.77.0：Key 解绑——唤醒词/声纹/录音全是本地流程，不依赖任何
+            # API Key；只有云端 ASR 转写才需要 DeepSeek Key，朗读（TTS）优先
+            # 走免费 edge-tts。因此点话筒不再强制拦 Key，让它先跑本地流程，
+            # 到真正要送 ASR 时若无 Key 再给出清晰提示（见 _send_to_asr）。
+            self.api_key = cfg.provider_key("deepseek") or ""
             # 模型加载放到后台：点话筒不再同步加载 3 个 ONNX 卡住界面。
             # 加载完成后由 _on_kws_loaded 再开麦克风，避免丢唤醒词。
             self.note.setText("正在加载本地唤醒模型…")
@@ -1330,7 +1328,18 @@ class VoiceBar(QWidget):
 
     def _send_to_asr(self, wav_bytes):
         self._retire_worker("asr_worker")  # 连续说话时先回收上一次的识别线程
-        self._asr_turn = self.turns.next()
+        self._asr_turn = self.turns.next()  # 占一个回合槽，失败处理才认这笔账
+        if not self.api_key:
+            # v0.77.0：本地唤醒/声纹已跑完，走到云端 ASR 才发现没 Key。
+            # 明确告诉用户怎么配（TTS 走免费 edge-tts 不受影响），不发出
+            # 必然 401 的畸形请求，也不让对话静默卡死。
+            msg = (
+                "语音转写需要一把 DeepSeek Key（只有它提供 ASR 接口）；"
+                "朗读走免费通道不受影响。请在设置→AI 里把模型临时切回 DeepSeek，"
+                "点「设置/更换 Key」填一把，再切回你要的模型即可。"
+            )
+            self._on_asr_failed(msg)
+            return
         self.asr_worker = AsrWorker(
             wav_bytes, self.api_key, config=cfg.load(), parent=self
         )

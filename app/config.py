@@ -107,6 +107,8 @@ DEFAULTS = {
         # 注意：读取端（chat_panel/settings_panel）与 config.example.json 都在
         # system 段，默认值必须放这里（曾误放 agent 段导致 test 假绿）。
         "recall_enabled": True,
+        # v0.77.0：按需工具路由（默认关，保持全量工具面；开后按单领域关键词裁剪）
+        "enable_tool_routing": False,
         "recall_max_items": 2,
         "recall_max_chars": 600,
     },
@@ -399,6 +401,22 @@ def _apply_env_api_key(data):
     return data
 
 
+# v0.77.0：补 proactive（手改配置把它设成 null/字符串时也要归一化）。
+# 提取成纯函数，便于测试直接验证归一化行为，不依赖 patch 全局路径造成测试污染。
+_SECTION_KEYS = (
+    "ai", "pet", "system", "permissions", "reminders",
+    "background", "delegate", "agent", "proactive",
+)
+
+
+def _normalize_sections(merged):
+    """A hand-edited config may set a section to null/string; keep callers simple."""
+    for section in _SECTION_KEYS:
+        if not isinstance(merged.get(section), dict):
+            merged[section] = {}
+    return merged
+
+
 def load():
     path = CONFIG_PATH if os.path.exists(CONFIG_PATH) else EXAMPLE_PATH
     with open(path, "r", encoding="utf-8") as f:
@@ -406,10 +424,7 @@ def load():
     if not isinstance(data, dict):
         data = {}
     merged = _deep_merge(copy.deepcopy(DEFAULTS), data)
-    # A hand-edited config may set a section to null or a string; keep callers simple.
-    for section in ("ai", "pet", "system", "permissions", "reminders", "background", "delegate", "agent"):
-        if not isinstance(merged.get(section), dict):
-            merged[section] = {}
+    merged = _normalize_sections(merged)
     merged = migrate_config(merged)
     return _apply_env_api_key(merged)
 

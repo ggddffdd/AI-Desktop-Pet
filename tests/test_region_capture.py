@@ -147,7 +147,7 @@ class ChatImageAttachmentTests(unittest.TestCase):
         })
         captured = {}
 
-        def fake_build(config, user_text, history=None, env_text=None, image_url=None):
+        def fake_build(config, user_text, history=None, env_text=None, image_url=None, **_kwargs):
             captured["image_url"] = image_url
             captured["user_text"] = user_text
             return [{"role": "user", "content": user_text}]
@@ -219,7 +219,7 @@ class ChatImageAttachmentTests(unittest.TestCase):
             "system": {"enable_env_awareness": False},
         })
 
-        def fake_build(config, user_text, history=None, env_text=None, image_url=None):
+        def fake_build(config, user_text, history=None, env_text=None, image_url=None, **_kwargs):
             captured["image_url"] = image_url
             captured["user_text"] = user_text
             return [{"role": "user", "content": user_text}]

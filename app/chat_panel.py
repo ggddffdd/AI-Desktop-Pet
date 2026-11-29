@@ -1088,7 +1088,7 @@ class ChatPanel(QWidget):
         history_for_prompt = ai_client.trim_history(visible_history, budget)
         messages = ai_client.build_messages(
             self.config, user_content, history_for_prompt, env_text,
-            image_url=image_url,
+            image_url=image_url, max_chars=budget,
         )
         # v0.41.0：语音关键信息复核提示注入 system 区；打字路径 voice_hint 为空。
         if voice_hint:
