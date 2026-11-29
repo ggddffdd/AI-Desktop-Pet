@@ -290,5 +290,58 @@ class FindCalendarMojibakeTests(unittest.TestCase):
         self.assertIsNone(result)
 
 
+class EventTimeLocalTests(unittest.TestCase):
+    """v0.74.3：QQ 邮箱返回的是 UTC 时间，必须转本地再交给模型。
+
+    真机踩坑：`2026-11-30T08:00:00+00:00` 被直接 isoformat() 给模型，
+    模型当成本地时间念成 08:00，实际本地是 16:00，差 8 小时。
+    """
+
+    def test_utc_datetime_converted_to_local(self):
+        dt = datetime.datetime(2026, 11, 30, 8, 0, 0, tzinfo=datetime.timezone.utc)
+        expected = dt.astimezone().replace(tzinfo=None).isoformat()
+        self.assertEqual(qq_calendar._to_local_iso(dt), expected)
+        # 关键判据：结果里不能再带时区后缀，否则模型仍可能误读。
+        self.assertNotIn("+00:00", qq_calendar._to_local_iso(dt))
+
+    def test_local_offset_converted_to_local(self):
+        tz8 = datetime.timezone(datetime.timedelta(hours=8))
+        dt = datetime.datetime(2026, 11, 30, 16, 0, 0, tzinfo=tz8)
+        expected = dt.astimezone().replace(tzinfo=None).isoformat()
+        self.assertEqual(qq_calendar._to_local_iso(dt), expected)
+
+    def test_naive_datetime_unchanged(self):
+        dt = datetime.datetime(2026, 11, 30, 16, 0, 0)
+        self.assertEqual(qq_calendar._to_local_iso(dt), dt.isoformat())
+
+    def test_none_returns_none(self):
+        self.assertIsNone(qq_calendar._to_local_iso(None))
+
+    def test_plain_date_returns_string(self):
+        # 全天事件（如好友生日）DTSTART 是 date，没有时分时区。
+        self.assertEqual(
+            qq_calendar._to_local_iso(datetime.date(2026, 12, 1)),
+            "2026-12-01",
+        )
+
+    def test_format_event_uses_local_time(self):
+        component = MagicMock()
+        component.get.side_effect = lambda key: {
+            "summary": "赶飞机",
+            "description": "",
+        }.get(key, None)
+        component.start = datetime.datetime(2026, 11, 30, 8, 0, 0, tzinfo=datetime.timezone.utc)
+        component.end = datetime.datetime(2026, 11, 30, 9, 0, 0, tzinfo=datetime.timezone.utc)
+        result = qq_calendar._format_event(component, "工作")
+        self.assertEqual(result["calendar"], "工作")
+        self.assertEqual(result["summary"], "赶飞机")
+        self.assertNotIn("+00:00", result["start"])
+        self.assertNotIn("+00:00", result["end"])
+        self.assertEqual(
+            result["start"],
+            component.start.astimezone().replace(tzinfo=None).isoformat(),
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

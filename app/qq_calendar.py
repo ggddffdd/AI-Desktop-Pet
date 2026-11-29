@@ -206,6 +206,24 @@ def list_events(days_ahead=7, calendar_name=None):
     return results[:MAX_EVENTS]
 
 
+def _to_local_iso(value):
+    """把事件时间转成本地时间（不带时区后缀）。
+
+    真机踩坑（v0.74.3）：QQ 邮箱 CalDAV 返回的 VEVENT 时间是 UTC
+    （2026-11-30T08:00:00+00:00）。直接 isoformat() 交给模型，模型会当
+    成本地时间念给用户——本地 16:00 被说成 08:00，差 8 小时。
+    纯日期（如好友生日 2026-12-01）没有时区信息，原样返回。
+    写入侧不受影响：create_event 收本地 naive 时间，caldav 正确带上时区。
+    """
+    if value is None:
+        return None
+    if isinstance(value, datetime.datetime):
+        if value.tzinfo is not None:
+            value = value.astimezone().replace(tzinfo=None)
+        return value.isoformat()
+    return str(value)
+
+
 def _format_event(component, calendar_name):
     summary = str(component.get("summary") or "(无标题)")[:MAX_SUMMARY_CHARS]
     description = str(component.get("description") or "")[:MAX_DESCRIPTION_CHARS]
@@ -215,8 +233,8 @@ def _format_event(component, calendar_name):
         "calendar": calendar_name,
         "summary": summary,
         "description": description,
-        "start": start_dt.isoformat() if start_dt else None,
-        "end": end_dt.isoformat() if end_dt else None,
+        "start": _to_local_iso(start_dt),
+        "end": _to_local_iso(end_dt),
     }
 
 
