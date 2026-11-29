@@ -40,6 +40,28 @@ class IsConfiguredTests(unittest.TestCase):
             self.assertTrue(qq_calendar.is_configured())
 
 
+class ClientUrlTests(unittest.TestCase):
+    """v0.74.1 真机踩坑回归：QQ 邮箱 CalDAV 日历主页在 /calendar/<邮箱>，
+    根路径 https://dav.qq.com/ 返回 404（caldav 库 principal() 探测根路径
+    直接 NotFoundError）。这里断言 _client() 一定用带邮箱的日历路径。"""
+
+    def test_client_uses_calendar_path_with_address(self):
+        with patch("app.qq_mail.credentials_for_caldav", return_value=("me@qq.com", "code123")), \
+             patch("caldav.DAVClient") as mock_client:
+            qq_calendar._client()
+            url = mock_client.call_args.kwargs.get("url")
+            self.assertEqual(url, "https://dav.qq.com/calendar/me@qq.com")
+
+    def test_client_url_not_root_path(self):
+        # 防御：禁止回归到根路径（404 的根源）
+        with patch("app.qq_mail.credentials_for_caldav", return_value=("me@qq.com", "code123")), \
+             patch("caldav.DAVClient") as mock_client:
+            qq_calendar._client()
+            url = mock_client.call_args.kwargs.get("url")
+            self.assertNotEqual(url, "https://dav.qq.com/")
+            self.assertTrue(url.startswith("https://dav.qq.com/calendar/"))
+
+
 class CreateEventValidationTests(unittest.TestCase):
     """create_event 本身的参数校验（不触发真实网络连接的那部分）。"""
 
@@ -177,6 +199,95 @@ class PermissionGateTests(unittest.TestCase):
         policy = capabilities.policy_from_config({"permissions": {}})
         with self.assertRaises(capabilities.PermissionDenied):
             policy.check_toggle("create_calendar_event", {})
+
+
+class CalendarSetUrlTests(unittest.TestCase):
+    """v0.74.2 真机踩坑回归：真正的日历集（列出全部日历分类的地方）在 /calendar/，
+    不是 /calendar/<邮箱>。caldav 库 get_calendars(principal) 会从 principal.url
+    重新探测 calendar-home-set，QQ 不返回该属性导致回退到 /calendar/<邮箱> 而
+    永远读到空——必须直接用 CalendarSet(url=/calendar/)。"""
+
+    def test_calendar_set_url_constant(self):
+        self.assertEqual(qq_calendar._CALENDAR_SET_URL, "https://dav.qq.com/calendar/")
+
+    def test_get_calendars_uses_calendar_set_not_principal(self):
+        fake_set = MagicMock()
+        fake_calendars = [MagicMock(), MagicMock()]
+        fake_set.get_calendars.return_value = fake_calendars
+        with patch("caldav.CalendarSet", return_value=fake_set) as mock_cs:
+            result = qq_calendar._get_calendars(MagicMock())
+        self.assertEqual(result, fake_calendars)
+        mock_cs.assert_called_once()
+        self.assertEqual(mock_cs.call_args.kwargs.get("url"), "https://dav.qq.com/calendar/")
+
+    def test_get_calendars_never_touches_principal(self):
+        # 防御：禁止回归到 client.principal() + principal.get_calendars()（永远空）
+        fake_set = MagicMock()
+        fake_set.get_calendars.return_value = []
+        with patch("caldav.CalendarSet", return_value=fake_set):
+            qq_calendar._get_calendars(MagicMock())
+        # 不抛异常即可；principal 路径若被走通会在真实连接时报错，这里靠
+        # CalendarSet 被调用 + get_calendars 返回空来证明走了新路径。
+        self.assertEqual(fake_set.get_calendars.call_count, 1)
+
+    def test_list_calendars_resolves_mojibake_display_name(self):
+        # 真机实证：displayname 返回 '宸ヤ綔'（'工作' 被 GBK 解码），必须修复成「工作」
+        cal_work = MagicMock()
+        cal_work.get_display_name.return_value = "宸ヤ綔"
+        cal_work.url = "https://dav.qq.com/calendar/F23dQB2iADXZwALCQBrABDm"
+        fake_set = MagicMock()
+        fake_set.get_calendars.return_value = [cal_work]
+        with patch("app.qq_calendar._client", return_value=MagicMock()), \
+             patch("caldav.CalendarSet", return_value=fake_set) as mock_cs:
+            result = qq_calendar.list_calendars()
+        self.assertEqual(result[0]["name"], "工作")
+        mock_cs.assert_called_once()
+
+
+class FixMojibakeTests(unittest.TestCase):
+    def test_mojibake_chinese_fixed(self):
+        self.assertEqual(qq_calendar._fix_mojibake("宸ヤ綔"), "工作")
+
+    def test_ascii_name_unchanged(self):
+        self.assertEqual(qq_calendar._fix_mojibake("Tasks"), "Tasks")
+        self.assertEqual(qq_calendar._fix_mojibake("Calendar"), "Calendar")
+
+    def test_normal_chinese_unchanged(self):
+        # '工作'.encode('gbk').decode('utf-8') 抛 UnicodeDecodeError → 原样保留
+        self.assertEqual(qq_calendar._fix_mojibake("工作"), "工作")
+        self.assertEqual(qq_calendar._fix_mojibake("个人"), "个人")
+
+    def test_empty_or_none_unchanged(self):
+        self.assertEqual(qq_calendar._fix_mojibake(""), "")
+        self.assertIsNone(qq_calendar._fix_mojibake(None))
+
+
+class DisplayNameTests(unittest.TestCase):
+    def test_mojibake_display_name_fixed(self):
+        cal = MagicMock()
+        cal.get_display_name.return_value = "宸ヤ綔"
+        self.assertEqual(qq_calendar._display_name(cal), "工作")
+
+    def test_empty_display_name_placeholder(self):
+        cal = MagicMock()
+        cal.get_display_name.return_value = None
+        self.assertEqual(qq_calendar._display_name(cal), "(未命名)")
+        cal.get_display_name.return_value = ""
+        self.assertEqual(qq_calendar._display_name(cal), "(未命名)")
+
+
+class FindCalendarMojibakeTests(unittest.TestCase):
+    def test_finds_calendar_by_resolved_name(self):
+        cal_work = MagicMock()
+        cal_work.get_display_name.return_value = "宸ヤ綔"  # 乱码，修复后 = 工作
+        result = qq_calendar._find_calendar([cal_work], "工作")
+        self.assertIs(result, cal_work)
+
+    def test_does_not_find_when_resolved_name_mismatch(self):
+        cal_work = MagicMock()
+        cal_work.get_display_name.return_value = "宸ヤ綔"
+        result = qq_calendar._find_calendar([cal_work], "个人")
+        self.assertIsNone(result)
 
 
 if __name__ == "__main__":

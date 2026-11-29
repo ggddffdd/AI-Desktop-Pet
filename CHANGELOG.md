@@ -1,5 +1,65 @@
 # 更新日志
 
+## v0.74.2 — 2026-11-29 — 真机修复二：列出日历为空 + 日历名乱码
+
+v0.74.1 修好 404 之后，真机（用户自己在 QQ 邮箱网页版手动新建了「工作」
+日历分类，界面确认已建好）仍然报"没有任何日历分类"。用真实凭据跑一次只读
+诊断脚本，把 QQ 邮箱 CalDAV 服务器的真实结构打出来，定位到**两个**根因。
+
+- **根因①：日历集 URL 用错了**（真正的功能根因）。caldav 库
+  `client.get_calendars(principal)` **不是**"列出日历"的那一层——它会从
+  `principal.url` 重新探测 `calendar-home-set` 属性，而 QQ 邮箱**不返回**
+  这个属性，于是库回退到 `/calendar/<邮箱>` 这一层，而这一层的
+  `PROPFIND depth=1` **返回 0 个结果**（那是 principal 层，QQ 不在那里暴露
+  日历）。真正的日历集在 `/calendar/`：同一层的 `PROPFIND depth=1` 返回
+  8 个结果，其中 5 个是 `caldav:calendar`（日历 / 好友生日 / Tasks / 用户
+  自建分类 / principal 自身）。
+- **修复①**：`list_calendars` / `list_events` / `create_event` 三处统一改用
+  `caldav.CalendarSet(client, url="https://dav.qq.com/calendar/")`，不再走
+  `principal.get_calendars()`。新增 `_CALENDAR_SET_URL` 常量，模块说明里
+  写清两层 URL 的区别（`/calendar/<邮箱>` 是 principal 层，`/calendar/` 才是
+  日历集）。**连接 URL 仍然带邮箱**（那层决定 `principal()` 探测，v0.74.1
+  的结论不变）；改的只是"去哪一层列日历"。
+- **根因②：日历名乱码**。QQ 服务器把 UTF-8 编码的中文按 GBK 解释返回，
+  自建分类「工作」的 `displayname` 读到的是 `'宸ヤ綔'`。
+- **修复②**：新增 `_fix_mojibake()` —— 乱码字符串按 GBK 编码再按 UTF-8
+  解码即可还原（`'宸ヤ綔'.encode('gbk').decode('utf-8') == '工作'`，本机
+  已实证）。若文本不含中文、或不是这种双重编码的产物（正常中文 / 纯英文
+  名字），encode 或 decode 会抛 `UnicodeError`，此时**原样保留**，不猜、
+  不乱改。所有 `get_display_name()` 结果统一走 `_display_name()`，因此
+  `list_calendars` 返回的名字、`_find_calendar` 的匹配、`list_events` 的
+  日历标注三处同时生效。
+- **数字**：测试 2174 → 2186（+12）。新增 `CalendarSetUrlTests`
+  （断言 `_CALENDAR_SET_URL` 常量值、断言 `_get_calendars` 用
+  `CalendarSet(url=...)` 而非 principal 路径、断言 `list_calendars` 修复
+  乱码）、`FixMojibakeTests`（乱码还原 / 纯英文不变 / 正常中文不变 / 空值
+  不变）、`DisplayNameTests`、`FindCalendarMojibakeTests`。
+- **已知残留**（如实记录）：`_fix_mojibake` 依赖"QQ 服务器用 GBK 误解
+  UTF-8"这个具体行为。如果 QQ 将来改成正确编码，`_fix_mojibake` 会因
+  `UnicodeError` 走 except 分支原样返回，**不会造成损坏**，只是失去修复
+  能力——退化方向是安全的。
+
+## v0.74.1 — 2026-11-29 — 真机修复：QQ 邮箱日历 404
+
+真机报 `NotFoundError at '404 Not Found'`，"连日历列表都读不到"。
+
+- **根因**：`CALDAV_URL` 用的是根路径 `https://dav.qq.com/`。QQ 邮箱
+  CalDAV 的"日历主页"挂在 `/calendar/<邮箱>` 这一层，**不是根路径**。
+  证据链两条互相独立：① 社区实测教程（2026-09-13，微信公众号「叁笙早安」
+  Mac/安卓日历同步文，命令探测序列 `/`→404、`/.well-known/caldav`→跳转、
+  `/calendar/`→401、`/calendar/<邮箱>`→日历主页）；② 本机 WebFetch
+  `https://dav.qq.com/` 复核，空响应体、404。
+- **修复**：连接 URL 改为 `https://dav.qq.com/calendar/<邮箱>`（结尾不加
+  斜杠）。邮箱里的 `@` 保持原样（社区实测 Mac 端直接填 `@` 成功；只有
+  企业微信才需要 `%40`）。根路径 404 的具体机制也写清了：caldav 库
+  `principal()` 会从连接 URL 探测 `current-user-principal`，根路径探测
+  直接 `NotFoundError`。
+- **测试**：新增 `ClientUrlTests` 2 条（断言连接 URL 带邮箱 + 禁止回归到
+  根路径）。全量 2172 → 2174 全绿。
+- **踩坑记录**：这两次修复的共同点——**caldav 库的官方文档和示例里
+  没有一处写 QQ 邮箱的服务器路径**，`dav.qq.com` 只是"官方示例用这个
+  域名"，路径细节必须靠社区实测 + 本机探测。这类协议集成不能只信文档。
+
 ## v0.74.0 — 2026-11-29 — QQ 邮箱日历集成：查看 + 新建日程（CalDAV）
 
 邮件集成（v0.73.0）之后继续补企业集成缺口，这次是日历。选定 QQ 邮箱日历

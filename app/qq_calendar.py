@@ -9,7 +9,15 @@ requirements.txt）。CalDAV 本身是 WebDAV + XML + iCalendar 的组合协议�
 官方示例本身就以 QQ 邮箱 dav.qq.com 作连接示例，自己手写协议细节的风险
 明显更高，所以选择引入依赖而不是重新发明。
 
-服务器地址：https://dav.qq.com/（CalDAV 和 CardDAV 共用同一地址）。
+服务器地址：QQ 邮箱 CalDAV 的「日历主页」挂在 /calendar/<邮箱> 这一层，**不是根路径**。
+真机踩坑（v0.74.1 修复）：根路径 https://dav.qq.com/ 返回 **404**，caldav 库 principal()
+从根路径探测 current-user-principal 直接抛 NotFoundError，导致「连日历列表都读不到」。
+按社区实测（2026-09-13，微信公众号叁笙早安「Mac 安卓日历同步」+ 本机 WebFetch 复核）：
+    /                 -> 404
+    /.well-known/caldav -> 跳转 /calendar/
+    /calendar/        -> 401（要求授权码登录）
+    /calendar/<邮箱>   -> 日历主页（principal 层），CalDAV 服务本身是活着的
+所以连接 URL 必须带上邮箱地址：https://dav.qq.com/calendar/<邮箱>（结尾不加斜杠）。
 
 只读/写入的权限设计（与 qq_mail.py 保持一致的思路）：
     list_calendars/list_events 只读，走 ai_client.run_readonly_tool 分发。
@@ -32,7 +40,15 @@ requirements.txt）。CalDAV 本身是 WebDAV + XML + iCalendar 的组合协议�
 import datetime
 
 _PROVIDER_LABEL = "QQ 邮箱日历"
-CALDAV_URL = "https://dav.qq.com/"
+_CALDAV_BASE = "https://dav.qq.com/calendar/"
+# 真正的日历集（列出全部日历分类的地方）在 /calendar/，不是 /calendar/<邮箱>。
+# 本机诊断（v0.74.2）：/calendar/<邮箱> 的 PROPFIND depth=1 返回 0 个结果（那是
+# principal 层，QQ 不在那层暴露 calendar-home-set）；/calendar/ 返回 8 个结果，
+# 其中 5 个是 caldav:calendar（日历/好友生日/Tasks/自建分类/principal 自身）。
+# caldav 库 client.get_calendars() 从 principal.url 重新探测 calendar-home-set，
+# QQ 不返回该属性导致回退到 /calendar/<邮箱> 而永远读到空——必须直接用
+# CalendarSet(url=/calendar/)，不能走 principal.get_calendars()。
+_CALENDAR_SET_URL = "https://dav.qq.com/calendar/"
 _CONNECT_TIMEOUT = 15.0
 MAX_DAYS_AHEAD = 60
 MAX_EVENTS = 50
@@ -70,8 +86,11 @@ def _client():
     address, code = qq_mail.credentials_for_caldav()
     if not address:
         raise QQCalendarError("还没配置 QQ 邮箱；日历功能和邮箱用同一套地址 + 授权码。")
+    # QQ 邮箱 CalDAV 日历主页在 /calendar/<邮箱>（根路径 404，见模块说明）。
+    # 邮箱里的 @ 保持原样（社区实测 Mac 端直接填 @ 成功；企业微信才需 %40）。
+    url = _CALDAV_BASE + address
     try:
-        client = caldav.DAVClient(url=CALDAV_URL, username=address, password=code, timeout=_CONNECT_TIMEOUT)
+        client = caldav.DAVClient(url=url, username=address, password=code, timeout=_CONNECT_TIMEOUT)
         return client
     except Exception as exc:  # noqa: BLE001 — 连接期异常来源未定，保守全捕获，如实转述
         raise QQCalendarError(f"连接 QQ 邮箱日历服务器失败：{exc}") from exc
@@ -85,24 +104,58 @@ def _is_permission_error(exc):
     return "403" in text or "Forbidden" in text or "forbidden" in text
 
 
+def _fix_mojibake(text):
+    """修复 QQ 邮箱 CalDAV 返回的日历名乱码（v0.74.2 真机诊断）。
+
+    QQ 服务器把 UTF-8 中文按 GBK 解释返回，displayname 里的中文名会变成
+    '宸ヤ綔' 这类乱码。修复方式：乱码字符串按 GBK 编码、再按 UTF-8 解码
+    （'宸ヤ綔'.encode('gbk').decode('utf-8') == '工作'，本机已实证）。
+    若文本不含中文、或不是这种双重编码的产物（例如正常中文 / 纯英文名字），
+    encode 或 decode 会抛 UnicodeError，此时原样保留——不猜、不乱改。
+    """
+    if not text:
+        return text
+    try:
+        return text.encode("gbk").decode("utf-8")
+    except UnicodeError:
+        return text
+
+
+def _display_name(cal):
+    """日历显示名，统一走 mojibake 修复；空名给占位符「(未命名)」。"""
+    return _fix_mojibake(cal.get_display_name() or "") or "(未命名)"
+
+
+def _get_calendars(client):
+    """列出账号下所有日历。
+
+    必须用 CalendarSet(url=_CALENDAR_SET_URL)，不能走
+    client.get_calendars(principal)——caldav 库会从 principal.url 重新探测
+    calendar-home-set，QQ 不返回该属性，导致回退到 /calendar/<邮箱> 而永远
+    读到空（v0.74.2 真机诊断，见模块说明）。
+    """
+    import caldav
+
+    return caldav.CalendarSet(client, url=_CALENDAR_SET_URL).get_calendars()
+
+
 def list_calendars():
     """只读：列出账号下所有日历的名字（不含默认聚合日历是否可写的判定——
     这件事只有真正尝试写入才能知道，见模块说明）。"""
     client = _client()
     try:
-        principal = client.principal()
-        calendars = principal.get_calendars()
+        calendars = _get_calendars(client)
     except Exception as exc:  # noqa: BLE001
         raise QQCalendarError(f"读取日历列表失败：{exc}") from exc
     return [
-        {"name": cal.get_display_name() or "(未命名)", "url": str(cal.url)}
+        {"name": _display_name(cal), "url": str(cal.url)}
         for cal in calendars
     ]
 
 
 def _find_calendar(calendars_obj, name):
     for cal in calendars_obj:
-        if (cal.get_display_name() or "") == name:
+        if _display_name(cal) == name:
             return cal
     return None
 
@@ -114,8 +167,7 @@ def list_events(days_ahead=7, calendar_name=None):
     days_ahead = max(1, min(MAX_DAYS_AHEAD, int(days_ahead or 7)))
     client = _client()
     try:
-        principal = client.principal()
-        calendars = principal.get_calendars()
+        calendars = _get_calendars(client)
     except Exception as exc:  # noqa: BLE001
         raise QQCalendarError(f"读取日历列表失败：{exc}") from exc
 
@@ -134,7 +186,7 @@ def list_events(days_ahead=7, calendar_name=None):
         except Exception as exc:  # noqa: BLE001
             # 单个日历查询失败不影响其他日历，如实记录但不中断整体结果。
             results.append({
-                "calendar": cal.get_display_name() or "(未命名)",
+                "calendar": _display_name(cal),
                 "error": f"查询失败：{exc}",
             })
             continue
@@ -143,10 +195,10 @@ def list_events(days_ahead=7, calendar_name=None):
                 for component in event.icalendar_instance.walk():
                     if component.name != "VEVENT":
                         continue
-                    results.append(_format_event(component, cal.get_display_name() or "(未命名)"))
+                    results.append(_format_event(component, _display_name(cal)))
             except Exception as exc:  # noqa: BLE001
                 results.append({
-                    "calendar": cal.get_display_name() or "(未命名)",
+                    "calendar": _display_name(cal),
                     "error": f"解析一个事件失败：{exc}",
                 })
         if len(results) >= MAX_EVENTS:
@@ -188,8 +240,7 @@ def create_event(calendar_name, summary, start, end, description=""):
 
     client = _client()
     try:
-        principal = client.principal()
-        calendars = principal.get_calendars()
+        calendars = _get_calendars(client)
     except Exception as exc:  # noqa: BLE001
         raise QQCalendarError(f"读取日历列表失败：{exc}") from exc
 
