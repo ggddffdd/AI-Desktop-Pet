@@ -1,5 +1,15 @@
 # 更新日志
 
+## v0.80.0 — 2026-11-29 — 联网检索 web_search + 网页正文 fetch_page
+
+补齐 AI PC 差距报告里的「信息检索断层」：查资料不用再拉起整个浏览器，也不用靠模型猜。
+
+- **新引擎 `app/web_tools.py`**：`search(query)` 走 Bing 网页版免 Key 检索（bs4 解析标题/URL/摘要，偶发 0 字节内置重试），`fetch_page(url)` 抓网页正文（去脚本/样式/导航，截断到 max_chars）。只做只读 GET，网络失败结构化降级不谎报。
+- **SSRF 拦截是底线**：禁内网/回环/链路本地/云元数据/CGNAT 地址，域名解析出的每个 IP 都必须公网，重定向链每跳重新校验；禁非 http(s)、禁 URL 带账号密码。按大哥拍板不受 web_domains 白名单约束，但内网拦截不省。
+- **接线**：两个只读工具进 `prompts._READONLY_TOOLS` + `ai_client.run_readonly_tool` 分支 + `tool_routes` 核心集 + 中文标签；提示词补「查资料先 web_search、要细节再 fetch_page，别拉浏览器也别猜」。
+- 工具数 95→97（只读 34→36，动作仍 61）；无新依赖（requests/bs4/lxml 均已在包内）。
+- 验证：真网中英文检索各 10 条、真网抓 python.org 正文、SSRF 拦截 8 类地址全拦；全量 2304 passed/3 skipped、变异 8/8 改坏必红。
+
 ## v0.79.0 — 2026-11-29 — 精确音量 set_volume：真机暴露缺口后补齐
 
 大哥真机用本地语音说「把音量调到 30%」，小伴如实回答音量工具只有上/下一格和静音、做不到精确值。按大哥拍板补上精确音量能力。

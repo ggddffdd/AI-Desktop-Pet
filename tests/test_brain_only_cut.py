@@ -184,9 +184,10 @@ class BrainToolSurfaceTests(unittest.TestCase):
         # 两个只读工具（QQ 邮箱日历，CalDAV）；
         # v0.75.0 加入 delete_calendar_event 动作（QQ 邮箱日历删除日程，无新只读工具）。
         # v0.79.0 加入 set_volume 动作（精确音量百分比，无新只读工具）。
+        # v0.80.0 加入 web_search/fetch_page 两个只读工具（联网检索与正文抓取）。
         # 方法名保留旧名，避免变异脚本按名定位失效。
-        self.assertEqual(len(ai_client.TOOLS), 95)
-        self.assertEqual(len(_tool_names(ai_client.TOOLS)), 95)
+        self.assertEqual(len(ai_client.TOOLS), 97)
+        self.assertEqual(len(_tool_names(ai_client.TOOLS)), 97)
 
     def test_propose_plan_enum_is_full_actions(self):
         spec = next(

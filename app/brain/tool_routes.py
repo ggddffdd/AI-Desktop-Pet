@@ -18,7 +18,7 @@ _CORE = frozenset({
     "get_active_window_text", "search_files", "read_document",
     "clipboard_read", "list_start_menu_apps",
     "propose_plan", "open_app", "focus_app", "start_menu_open",
-    "open_file", "open_website", "site_lookup",
+    "open_file", "open_website", "site_lookup", "web_search", "fetch_page",
     "delegate_cli", "delegate_gui", "delegate_stop", "list_agents",
     "agent_register", "agent_scan", "remember_fact", "recall_fact",
 })

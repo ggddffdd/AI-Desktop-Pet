@@ -63,6 +63,13 @@ hiddenimports = [
     "pycaw.pycaw",
     "comtypes",
     "comtypes.client",
+    # v0.80.0 联网检索：web_tools 内函数级延迟导入 bs4/requests，静态扫描
+    # 可能漏掉；lxml 由 bs4 的解析器间接需要（.pyd 二进制已在包内），一并显式收录。
+    "bs4",
+    "bs4.element",
+    "lxml",
+    "lxml.etree",
+    "requests",
     "aiohttp",
     # v0.50.0 画面文字定位默认引擎（离线开源 RapidOCR）
     "cv2",

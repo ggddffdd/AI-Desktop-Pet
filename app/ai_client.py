@@ -1427,6 +1427,20 @@ def run_readonly_tool(name, arguments):
         except Exception:
             pass
         return site_registry.lookup(query, host_hint=host_hint)
+    if name == "web_search":
+        from . import web_tools
+
+        if not isinstance(arguments, dict):
+            raise ValueError("联网检索参数格式无效")
+        return web_tools.search(arguments.get("query"))
+    if name == "fetch_page":
+        from . import web_tools
+
+        if not isinstance(arguments, dict):
+            raise ValueError("网页抓取参数格式无效")
+        url = arguments.get("url")
+        max_chars = arguments.get("max_chars", web_tools.DEFAULT_MAX_CHARS)
+        return web_tools.fetch(url, max_chars)
     if name == "clipboard_read":
         from . import config as cfg, system_actions
 
