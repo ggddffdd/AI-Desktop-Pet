@@ -39,6 +39,11 @@ MUTATIONS = [
      '    if not (isinstance(value, dict) and value.get("timeout")):\n        return value',
      '    if False:  # MUTATION 去掉 timeout 前置\n        return value',
      "tests/test_mcp_client.py::McpHttpTimeoutHintTests::test_non_timeout_error_not_annotated"),
+    # 点4：_describe_exception 不展开 ExceptionGroup 子异常——真因被吞（v0.85.1 真机踩坑）
+    ("app/mcp_client.py",
+     '    subs = getattr(exc, "exceptions", None)\n    if isinstance(subs, (list, tuple)) and subs:',
+     '    subs = getattr(exc, "exceptions", None)\n    if False and isinstance(subs, (list, tuple)) and subs:  # MUTATION 不展开',
+     "tests/test_mcp_client.py::McpExceptionDescriptionTests::test_exceptiongroup_expands_children"),
 ]
 
 

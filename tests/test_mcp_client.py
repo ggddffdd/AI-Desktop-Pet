@@ -342,5 +342,34 @@ class McpSdkDegradeTests(unittest.TestCase):
             mcp_client._SDK_IMPORT_ERROR = saved_err
 
 
+class McpExceptionDescriptionTests(unittest.TestCase):
+    """_describe_exception 必须展开 asyncio.ExceptionGroup 的子异常，不丢真因。"""
+
+    def test_plain_exception(self):
+        self.assertEqual(mcp_client._describe_exception(ValueError("bad")),
+                         "ValueError: bad")
+
+    def test_exceptiongroup_expands_children(self):
+        # str(ExceptionGroup) 只给「unhandled errors in a TaskGroup (1 sub-exception)」
+        exc = ExceptionGroup("group", [RuntimeError("real root cause")])
+        text = mcp_client._describe_exception(exc)
+        self.assertIn("ExceptionGroup", text)
+        self.assertIn("real root cause", text)  # 子异常必须被展开，不能只给摘要
+        self.assertNotEqual(text.strip(), "ExceptionGroup: unhandled errors in a TaskGroup (1 sub-exception)")
+
+    def test_nested_exceptiongroup(self):
+        inner = ExceptionGroup("inner", [OSError("deep error")])
+        outer = ExceptionGroup("outer", [inner])
+        text = mcp_client._describe_exception(outer)
+        self.assertIn("deep error", text)
+
+    def test_exceptiongroup_with_cause(self):
+        cause = KeyError("missing key")
+        exc = ExceptionGroup("group", [ValueError("child")])
+        exc.__cause__ = cause
+        text = mcp_client._describe_exception(exc)
+        self.assertIn("missing key", text)
+
+
 if __name__ == "__main__":
     unittest.main()

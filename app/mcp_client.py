@@ -268,6 +268,24 @@ def _async_session(server: str, spec: dict):
     return _AsyncSessionCtx(server, spec)
 
 
+def _describe_exception(exc: BaseException) -> str:
+    """把异常展开成可读字符串，不丢 asyncio.ExceptionGroup 的子异常。
+
+    str(ExceptionGroup) 只给「unhandled errors in a TaskGroup (N sub-exception)」，
+    真正的根因在 .exceptions 里。外部 MCP server 的 stdio/http 握手失败常以
+    ExceptionGroup 形式冒出来，不展开就永远看不到真因（v0.85.1 真机踩坑）。
+    """
+    lines = [f"{type(exc).__name__}: {exc}"]
+    subs = getattr(exc, "exceptions", None)
+    if isinstance(subs, (list, tuple)) and subs:
+        for sub in subs:
+            lines.append("  └─ " + _describe_exception(sub))
+    cause = getattr(exc, "__cause__", None)
+    if cause is not None and cause is not exc:
+        lines.append("  ══ cause: " + _describe_exception(cause))
+    return "\n".join(lines)
+
+
 def _run_in_thread(coro_factory: Callable, timeout: int) -> Any:
     """独立线程里 anyio.run(coro_factory())，主线程 join 等待。绝不在 Qt 主线程跑 loop。
 
@@ -280,7 +298,7 @@ def _run_in_thread(coro_factory: Callable, timeout: int) -> Any:
         try:
             box["value"] = anyio.run(lambda: coro_factory())
         except BaseException as exc:  # noqa: BLE001 - 外部 server 什么都可能抛
-            box["error"] = f"{type(exc).__name__}: {exc}"
+            box["error"] = _describe_exception(exc)
 
     t = threading.Thread(target=worker, daemon=True)
     t.start()
@@ -346,7 +364,7 @@ def call_tool(config: dict, name: str, arguments: dict, transport_factory=None) 
                 spec["timeout"],
             )
     except Exception as exc:
-        return {"ok": False, "error": f"MCP 调用异常：{type(exc).__name__}: {exc}"}
+        return {"ok": False, "error": f"MCP 调用异常：{_describe_exception(exc)}"}
     if isinstance(value, dict):
         return _annotate_http_timeout(spec, value)
     return {"ok": False, "error": "MCP 调用返回了非法结果"}
