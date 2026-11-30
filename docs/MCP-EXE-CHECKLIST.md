@@ -1,11 +1,21 @@
-# MCP 真机 EXE 验收清单（v0.85.1）
+# MCP 真机 EXE 验收清单（v0.85.4 — ✅ 已通过闭环）
 
-代码侧的 MCP 判据已全部通过（stdio 29 项 + streamable-http / sse 65 项，全量 2399 单测）。
-**还没验证的只有一件事**：PyInstaller 打出来的 EXE 里，`mcp` SDK 能不能被真加载并跑通一次调用。
-这件事只能在真机 EXE 上做（沙箱里 EXE 会被回收），所以留给你。清单尽量短。
+> **✅ 2026-11-30 20:10 真机验收通过（v0.85.4）**：EXE 里对小伴说「用 MCP 的 list_directory 列
+> D:\AI-Desktop-Pet\docs」，语音确认→允许→`{"ok": true, ...}` 返回 docs 全部 30 个文件清单。
+> MCP 在 PyInstaller EXE 里「发现→挂载→确认→调用→回传」全链路打通，B 阶段闭环。
 
-> v0.85.1 已修复 v0.85.0 的 EXE 启动崩溃（jsonschema 打包排除 + SDK 降级文案 NameError 掩盖），
-> 本次打包已重新自动验证，剩下只有**重启桌宠 + 说一句话**两个手工动作。
+## 通过过程（4 轮修复，全部是真实缺陷，非环境误报）
+
+| 版本 | 现象 | 根因 | 修复 |
+|---|---|---|---|
+| v0.85.1 | EXE 启动即崩 `No module named 'jsonschema'`（被 `NameError: exc` 掩盖） | spec excludes 残留 jsonschema + 降级文案 f-string 用未定义名 | 移出 excludes + `_exc` |
+| v0.85.2 | 报 `ExceptionGroup`（只有摘要） | `str(ExceptionGroup)` 不展开子异常；npm 缓存 12 条目损坏 | `_describe_exception` 展开 + npm cache verify |
+| v0.85.3 | 「本轮没有任何 mcp__ 工具」 | `enable_mcp` 先 unregister 再 discover，一次失败工具全丢 | 先 discover 成功再替换；失败写 app.log |
+| v0.85.4 | 工具在，call 报 `McpError: Connection closed` | windowed EXE 的 `sys.stderr` 无效，stdio 子进程 stderr 重定向到无效句柄→node 崩 | stdio errlog 显式落盘文件（诊断即修复） |
+
+代码侧判据：stdio 29 项 + streamable-http / sse 65 项，全量 2405 单测 + 变异 v0851 5/5。
+
+> 历史说明（v0.85.1 时期）：下面第 0/1/2 步是当时的操作清单，现保留作对照；v0.85.4 已全通过。
 
 ## 第 0 步：已自动验完（2026-11-30 16:47 打包后，不用你操作）
 
