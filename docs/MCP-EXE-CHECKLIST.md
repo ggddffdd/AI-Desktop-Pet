@@ -1,8 +1,12 @@
-# MCP 真机 EXE 验收清单（v0.85.4 — ✅ 已通过闭环）
+# MCP 真机 EXE 验收清单（v0.86.0 — 会话复用已落地）
 
 > **✅ 2026-11-30 20:10 真机验收通过（v0.85.4）**：EXE 里对小伴说「用 MCP 的 list_directory 列
 > D:\AI-Desktop-Pet\docs」，语音确认→允许→`{"ok": true, ...}` 返回 docs 全部 30 个文件清单。
 > MCP 在 PyInstaller EXE 里「发现→挂载→确认→调用→回传」全链路打通，B 阶段闭环。
+>
+> **v0.86.0（A 阶段）改了底层会话管理**：同一 server 的多次调用复用同一个常驻会话。
+> 真机行为不变（确认框、工具名、回传都一样），但**连续多次调用不再每次重起 npx**，
+> 首次约 2.3s、之后每次约 4ms。这一版需要在真机上确认「连续调两次」不异常。
 
 ## 通过过程（4 轮修复，全部是真实缺陷，非环境误报）
 
@@ -12,8 +16,9 @@
 | v0.85.2 | 报 `ExceptionGroup`（只有摘要） | `str(ExceptionGroup)` 不展开子异常；npm 缓存 12 条目损坏 | `_describe_exception` 展开 + npm cache verify |
 | v0.85.3 | 「本轮没有任何 mcp__ 工具」 | `enable_mcp` 先 unregister 再 discover，一次失败工具全丢 | 先 discover 成功再替换；失败写 app.log |
 | v0.85.4 | 工具在，call 报 `McpError: Connection closed` | windowed EXE 的 `sys.stderr` 无效，stdio 子进程 stderr 重定向到无效句柄→node 崩 | stdio errlog 显式落盘文件（诊断即修复） |
+| v0.86.0 | HTTP 会话堆积、stdio 每次冷启动 2.3s | 每次调用新建事件循环 + 新建会话 | 按 server 复用常驻会话（开关 `mcp.reuse_sessions`） |
 
-代码侧判据：stdio 29 项 + streamable-http / sse 65 项，全量 2405 单测 + 变异 v0851 5/5。
+代码侧判据：全量 2416 单测 + 变异 v0851 9/9；真 server E2E `tools/e2e_v086_session_reuse.py` 10/10。
 
 > 历史说明（v0.85.1 时期）：下面第 0/1/2 步是当时的操作清单，现保留作对照；v0.85.4 已全通过。
 
@@ -61,16 +66,18 @@
 |---|---|---|---|
 | 1 | 弹出确认框 | 标题/内容里是**可读名** `docs.list_directory`，**不是** `mcp__docs__list_directory` | 确认框文案降级了，回看 `mcp_bridge._mcp_display` |
 | 2 | 点「允许」后的回传 | 真实目录清单，包含 `DESIGN.md` | 工具调用失败，看第 3 步 |
-| 3 | 若报错 | 错误文案里若有「会话堆积」字样 | HTTP 传输的已知限制，改用 stdio |
+| 3 | 若报错 | 错误文案里有具体原因（v0.86.0 起失败必有 error，不再出现空错误） | 把文案贴出来 |
 | 4 | 日志 | `app.log` 里搜 `mcp`，有发现/调用记录、没有崩溃栈 | 有栈就把那段贴出来 |
+| 5 | **v0.86.0 新增**：连续说两次「列一下 docs」，第二次 | 应在 1 秒内返回、且不出现 `Connection closed` | 若第二次报会话断开，说明该 server 不兼容常驻会话，把 `mcp.reuse_sessions` 改成 `false` 重启即可回退 |
 
-## 已知限制（打包前就知道，别当成新 bug）
+## 已知限制
 
-- **stdio 每次调用新建 server 进程**，生命周期与调用绑定，不会堆积，可放心连续调用。
-- **streamable-http / sse 都是有状态会话**，而当前实现每次调用都新建会话，server 端会堆积：
-  实测 streamable-http 约 2 次、sse 约 4 次真调用后开始全部超时，**重试无效**。
-  这类超时的文案会明说「会话堆积、建议改用 stdio」，不是瞬时网络故障。
-- 根治方向是**会话复用**（常驻事件循环线程 + 按 server 缓存 session），属架构级改动，待办里。
+- **stdio（v0.86.0 起）**：同一 server 的多次调用复用**同一个** server 进程，首次触发起一次
+  npx（约 2.3s），之后每次约 4ms。进程在退出桌宠时关闭，不残留。
+- **streamable-http / sse**：同样复用同一会话，v0.85.0 实测的「第 3/6 次调用起必然超时」
+  的会话堆积问题已随之消失；现在这两类传输超时只意味着 server 慢或网络不通。
+- 若某个外部 server 与常驻会话不兼容（例如它自己会在空闲时关闭连接），把 config 里
+  `mcp.reuse_sessions` 改成 `false` 即可回到 v0.85 的「每次新建」行为，其他功能不受影响。
 
 ## 如果全部通过
 
