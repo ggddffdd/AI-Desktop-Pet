@@ -169,7 +169,61 @@ class DiscoveryTests(TempDirCase):
         removed = agent_runtime.prune_journals(self.dir, keep_days=1)
         self.assertEqual(removed, 1)
         self.assertFalse(os.path.exists(old))
+        # 新鲜的必须留着——「昨天崩了今天想续跑」全靠它
         self.assertTrue(os.path.exists(fresh))
+
+    def test_prune_never_touches_foreign_jsonl(self):
+        """PET_JOURNAL_DIR 能指向任意目录，只按 *.jsonl 通配会误删用户文件。
+
+        判据：不符合「任务号__短号.jsonl」命名的 jsonl 一律不碰，哪怕很旧。
+        """
+        mine_old = journal_path_for("7", "old", self.dir)
+        EventJournal("7", path=mine_old).append("plan")
+        # 用户自己的 jsonl（没双下划线），故意也做旧
+        foreign = os.path.join(self.dir, "我的笔记.jsonl")
+        with open(foreign, "w", encoding="utf-8") as handle:
+            handle.write('{"用户数据": true}\n')
+        # 别的后缀一律不碰
+        other_ext = os.path.join(self.dir, "3__x.json")
+        with open(other_ext, "w", encoding="utf-8") as handle:
+            handle.write("{}")
+
+        os.utime(mine_old, (1_000_000, 1_000_000))
+        os.utime(foreign, (1_000_000, 1_000_000))
+        os.utime(other_ext, (1_000_000, 1_000_000))
+
+        removed = agent_runtime.prune_journals(self.dir, keep_days=1)
+        self.assertEqual(removed, 1)                    # 只删了我自己那个
+        self.assertFalse(os.path.exists(mine_old))
+        self.assertTrue(os.path.exists(foreign), "用户自己的 jsonl 被误删了")
+        self.assertTrue(os.path.exists(other_ext), "非 .jsonl 文件被误删了")
+
+    def test_prune_keeps_within_retention_window(self):
+        """3 天前的留着、10 天前的删掉（默认 7 天保留）。
+
+        时间戳必须相对**当前时刻**算——写死绝对时间戳会随日历漂移，
+        写成未来时间就永远不该删，测试会假红/假绿。
+        """
+        import time as _time
+
+        within = journal_path_for("8", "recent", self.dir)
+        expired = journal_path_for("9", "stale", self.dir)
+        for path in (within, expired):
+            EventJournal(os.path.basename(path).split("__")[0], path=path).append("plan")
+        now = _time.time()
+        os.utime(within, (now - 3 * 86400, now - 3 * 86400))
+        os.utime(expired, (now - 10 * 86400, now - 10 * 86400))
+
+        removed = agent_runtime.prune_journals(self.dir, keep_days=7)
+        self.assertEqual(removed, 1)
+        self.assertTrue(os.path.exists(within))
+        self.assertFalse(os.path.exists(expired))
+
+    def test_prune_survives_missing_directory(self):
+        """目录不存在不能抛（启动时可能还没建）。"""
+        self.assertEqual(
+            agent_runtime.prune_journals(os.path.join(self.dir, "nope"), keep_days=7), 0
+        )
 
 
 class NormalFinishTests(TempDirCase):
@@ -300,6 +354,56 @@ class CrashRecoveryTests(TempDirCase):
         self.assertEqual(advice[1], "skip")
         self.assertEqual(advice[2], "replan")
         self.assertEqual(advice[3], "pending")
+
+    def test_skip_requires_verification_field_not_kind(self):
+        """v0.88.1 钉子：判定按 payload 里的 ``verification`` == "verified"，
+        不是「kind 叫 verified 就算数」。
+
+        写这条是因为真踩了：包内验证脚本伪造了一条 ``{"kind": "verified"}``
+        却没带 verification 字段，结果被判成 reobserve。若有人为了「简化」
+        改成只看 kind，这条测试立刻红——而生产侧的 ActionResult 必须填
+        verification 才能判成功，改坏就会把已完成的步骤当没做而重放。
+        """
+        only_kind = [
+            {"kind": "claim", "payload": {"source_index": 1}},
+            {"kind": "verified", "payload": {"source_index": 1}},   # 缺 verification
+        ]
+        advice = {s["source_index"]: s["action"]
+                  for s in recover_advice(make_plan().steps, only_kind)}
+        self.assertEqual(advice[1], "reobserve",
+                         "没有 verification=verified 就不能判 skip")
+
+        with_field = [
+            {"kind": "claim", "payload": {"source_index": 1}},
+            {"kind": "verified",
+             "payload": {"source_index": 1, "verification": "verified"}},
+        ]
+        advice = {s["source_index"]: s["action"]
+                  for s in recover_advice(make_plan().steps, with_field)}
+        self.assertEqual(advice[1], "skip",
+                         "带 verification=verified 必须判 skip")
+
+    def test_claim_carries_tool_name_for_rebuilt_steps(self):
+        """计划体读不到（plan_json 为空）时，recover_advice 按事件里出现过的
+        步骤号重建 steps，工具名从 claim 事件的 payload.tool 尽力取，
+        idempotency_key 从 claim 事件回填。
+
+        没有这一步，「缺计划」的崩溃现场就只能报「第 2 步该核对」而说不出
+        是哪一步、也没法用 key 做幂等兜底——用户看不懂，模型也没法接着做。
+        """
+        events = [
+            {"kind": "claim",
+             "payload": {"source_index": 2, "tool": "file_append",
+                         "idempotency_key": "file_append#b"}},
+        ]
+        advice = recover_advice([], events)
+        self.assertEqual(len(advice), 1)
+        self.assertEqual(advice[0]["source_index"], 2)
+        self.assertEqual(advice[0]["tool"], "file_append",
+                         "claim 的 tool 名必须回填到重建的 step 上")
+        self.assertEqual(advice[0]["idempotency_key"], "file_append#b",
+                         "claim 的幂等键必须回填，续跑才能用它兜底去重")
+        self.assertEqual(advice[0]["action"], "reobserve")
 
 
 class ResumePromptTests(TempDirCase):

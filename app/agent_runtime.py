@@ -90,15 +90,27 @@ def latest_journal(task_id: str, directory: Optional[str] = None) -> str:
 
 
 def prune_journals(directory: Optional[str] = None, keep_days: float = 7.0) -> int:
-    """删掉过期日志文件，返回删除个数。只删本目录下的 .jsonl，绝不递归。"""
+    """删掉过期事件日志，返回删除个数。
+
+    三条安全约束（v0.88.1 加固）：
+    1. **只删本目录下的 .jsonl，绝不递归**；
+    2. **只删符合 ``<任务号>__<短号>.jsonl`` 命名的**——``journal_dir()`` 能被
+       ``PET_JOURNAL_DIR`` 指向任意目录，只按 ``*.jsonl`` 通配的话，一旦指到用户
+       的文档目录就会把那里所有 jsonl 删掉；
+    3. 单个文件删除失败只跳过，绝不让整次清理抛异常。
+    """
     folder = directory or journal_dir()
     cutoff = time.time() - max(0.0, float(keep_days)) * 86400.0
     removed = 0
+    suffix = JOURNAL_FILE_SUFFIX
     try:
-        paths = glob.glob(os.path.join(folder, "*" + JOURNAL_FILE_SUFFIX))
+        paths = glob.glob(os.path.join(folder, "*" + suffix))
     except OSError:
         return 0
     for path in paths:
+        name = os.path.basename(path)
+        if "__" not in name[: -len(suffix)]:
+            continue                  # 不是本程序生成的日志，绝不碰
         try:
             if os.path.getmtime(path) < cutoff:
                 os.remove(path)

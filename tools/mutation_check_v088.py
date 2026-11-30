@@ -79,6 +79,32 @@ MUTATIONS = [
     ("9 无任务号也落盘", RUNTIME,
      '            if not self.task_label:\n                return ""',
      '            if False:\n                return ""'),
+    # --- v0.88.1：清理逻辑加固 ---
+    ("10 清理不认文件名（误删用户 jsonl）", RUNTIME,
+     "        if \"__\" not in name[: -len(suffix)]:\n"
+     "            continue                  # 不是本程序生成的日志，绝不碰",
+     "        if False:\n"
+     "            continue                  # 不是本程序生成的日志，绝不碰"),
+    ("11 清理不看时间（把新鲜日志也删了）", RUNTIME,
+     "            if os.path.getmtime(path) < cutoff:",
+     "            if True:"),
+    ("12 保留期算反（cutoff 变成未来）", RUNTIME,
+     "    cutoff = time.time() - max(0.0, float(keep_days)) * 86400.0",
+     "    cutoff = time.time() + max(0.0, float(keep_days)) * 86400.0"),
+    # v0.88.1 追加：把「判定看 verification 字段」改成「看 kind 就够了」。
+    # 这是极易发生的「简化」——写完 kind=verified 就以为成功了，但它们不是
+    # 一回事：verified 事件在验证未通过时也会落（verification 填别的值），
+    # 只看 kind 就会把「验证没过」判成「已完成」，续跑直接跳过没做成的步骤。
+    ("13 判 skip 只看 kind 不看 verification", RUNTIME,
+     "        if result is not None and result.get(\"verification\") == \"verified\":\n"
+     "            action = \"skip\"",
+     "        if source in [k for k, v in ()]:\n"
+     "            action = \"skip\""),
+    # v0.88.1 追加：claim 事件丢了 tool 名 → 缺计划时重建的 steps 没有工具名，
+    # 续跑提示只能说「第 2 步该核对」而说不出是哪一步。
+    ("14 claim 不带 tool 名（重建步骤丢线索）", RUNTIME,
+     "            tools.setdefault(source, str(payload[\"tool\"]))",
+     "            pass"),
 ]
 
 

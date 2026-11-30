@@ -105,6 +105,7 @@ from app.selection import SelectionBar
 from app import proactive as proactive_mod
 from app import action_timeout
 from app import target_changed
+from app import agent_runtime
 
 # 拖文件后浮条上两个按钮各自发给模型的提示语
 FILE_PROMPTS = {
@@ -488,6 +489,27 @@ def main():
 
     scheduled_timer = QTimer(app)
     scheduled_timer.timeout.connect(scheduled_tick)
+
+    # v0.88.1：事件日志清理。任务事件日志（journal/*.jsonl）是崩溃续跑的依据，
+    # 但写完就没人收——单个文件几 KB，日积月累会把用户目录撑满。
+    # 策略：启动先清一次；之后每 24h 清一次（防「一直开着不关」的情况）；
+    # 退出时再清一次。保留 7 天，够覆盖「昨天崩了今天想续跑」。
+    journal_timer = QTimer(app)
+    journal_timer.setInterval(24 * 60 * 60 * 1000)
+
+    def prune_journal_logs():
+        """删过期事件日志。绝不抛出——清理是保洁，不是任务的一部分。"""
+        try:
+            removed = agent_runtime.prune_journals(keep_days=7)
+        except Exception:
+            _log_swallowed("main.py:prune_journal_logs")
+            return
+        if removed:
+            _swallow_logger.info("已清理 %d 个过期事件日志", removed)
+
+    journal_timer.timeout.connect(prune_journal_logs)
+    prune_journal_logs()          # 启动即清一次：昨天崩的日志今天还能续跑，前天的不必留
+    journal_timer.start()
 
     def sync_scheduled_timer():
         interval = max(5, int(background_scheduler.config["check_interval_seconds"])) * 1000
@@ -1735,6 +1757,8 @@ def main():
     app.aboutToQuit.connect(instance.close)
     # v0.86.0：关闭 MCP 常驻会话，避免 npx 子进程在退出后残留。
     app.aboutToQuit.connect(mcp_client.shutdown_sessions)
+    # v0.88.1：退出时再清一次事件日志（开机才启动、连开多天的用户也能清到）。
+    app.aboutToQuit.connect(prune_journal_logs)
 
     sys.exit(app.exec())
 
