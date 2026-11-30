@@ -31,6 +31,8 @@ try:
 except ImportError:  # pragma: no cover - 运行环境已装
     send2trash = None
 
+from .target_changed import TargetChanged
+
 TEXT_EXTENSIONS = {".txt", ".md", ".csv", ".json", ".log"}
 MAX_TEXT_BYTES = 5 * 1024 * 1024  # 文本类操作上限 5MB
 MAX_COPY_BYTES = 500 * 1024 * 1024  # 复制上限与 open_file 对齐
@@ -288,14 +290,23 @@ def validate(name, arguments):
 
 
 def revalidate(name, value):
-    """执行前复核：白名单仍在、状态指纹未变、目标约束仍成立。"""
+    """执行前复核：白名单仍在、状态指纹未变、目标约束仍成立。
+
+    v0.87.0：目标「仍在但状态变了」抛 ``TargetChanged`` 而不是裸 ``ValueError``
+    ——路径没变、只是内容被外部改了，丢掉旧快照重新确认是安全的；执行层据此
+    走「重弹确认框」而不是「报失败让用户重打一遍」。白名单/参数类错误照旧抛
+    ``ValueError``（那是真的不能做，不是需要重问）。
+    """
     if not isinstance(value, dict):
         raise ValueError("文件操作确认数据无效")
 
     if name in {"append_text_file", "overwrite_text_file"}:
         path = check_in_whitelist(value.get("path"))
         if not _snapshot_matches(path, value.get("snapshot") or {}):
-            raise ValueError("文件在确认后发生了变化；请重新确认后再执行")
+            raise TargetChanged(
+                "文件在确认后发生了变化；请重新确认后再执行",
+                {"path": path, "content": value.get("content")},
+            )
         return validate(name, {"path": path, "content": value.get("content")})
 
     if name == "make_dir":
@@ -304,19 +315,28 @@ def revalidate(name, value):
     if name == "copy_file":
         src = check_in_whitelist(value.get("src"))
         if not _snapshot_matches(src, value.get("snapshot") or {}):
-            raise ValueError("源文件在确认后发生了变化；请重新确认后再执行")
+            raise TargetChanged(
+                "源文件在确认后发生了变化；请重新确认后再执行",
+                {"src": src, "dst": value.get("dst")},
+            )
         return validate(name, {"src": src, "dst": value.get("dst")})
 
     if name == "move_path":
         src = check_in_whitelist(value.get("src"))
         if not _snapshot_matches(src, value.get("snapshot") or {}):
-            raise ValueError("源路径在确认后发生了变化；请重新确认后再执行")
+            raise TargetChanged(
+                "源路径在确认后发生了变化；请重新确认后再执行",
+                {"src": src, "dst": value.get("dst")},
+            )
         return validate(name, {"src": src, "dst": value.get("dst")})
 
     if name == "delete_path":
         path = check_in_whitelist(value.get("path"))
         if not _snapshot_matches(path, value.get("snapshot") or {}):
-            raise ValueError("目标在确认后发生了变化；请重新确认后再执行")
+            raise TargetChanged(
+                "目标在确认后发生了变化；请重新确认后再执行",
+                {"path": path},
+            )
         return validate(name, {"path": path})
 
     raise ValueError("不支持此文件操作")

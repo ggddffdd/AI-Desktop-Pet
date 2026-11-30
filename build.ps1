@@ -1,6 +1,9 @@
 ﻿param(
     [string]$Python = "",
-    [string]$Version = "0.84.1"
+    # 留空则自动从 CHANGELOG.md 顶部取最新版本号（第一行 `## vX.Y.Z — ...`）。
+    # 曾写死 "0.84.1"，结果 0.85~0.87 每轮打包都产出同名 zip 互相覆盖，
+    # 交付物名字与实际版本不符——留空自动取，避免再犯。
+    [string]$Version = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -36,6 +39,24 @@ if ([string]::IsNullOrWhiteSpace($Python) -or -not (Test-Path -LiteralPath $Pyth
     throw "找不到带 PyInstaller/PySide6 的 Python。请用 -Python 参数显式指定路径。"
 }
 Write-Host "使用 Python: $Python"
+
+# 版本号：未显式指定时从 CHANGELOG.md 顶部取，保证 zip 名字与发布版本一致。
+if ([string]::IsNullOrWhiteSpace($Version)) {
+    $changelog = Join-Path $root "CHANGELOG.md"
+    if (Test-Path -LiteralPath $changelog) {
+        $head = Get-Content -LiteralPath $changelog -TotalCount 20 -Encoding UTF8
+        foreach ($line in $head) {
+            if ($line -match '^##\s+v(\d+\.\d+\.\d+)') {
+                $Version = $Matches[1]
+                break
+            }
+        }
+    }
+    if ([string]::IsNullOrWhiteSpace($Version)) {
+        throw "未能从 CHANGELOG.md 解析版本号，请用 -Version 参数显式指定。"
+    }
+}
+Write-Host "打包版本: $Version"
 
 # v0.78.0：SenseVoice 本地 ASR 模型（约 229MB）按约定不入 git，打包前按需下载。
 # 脚本幂等（已存在且大小匹配则跳过）+ 大小校验，网络失败即中止——绝不打出

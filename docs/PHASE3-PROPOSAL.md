@@ -303,6 +303,28 @@ Electron/Chromium 类软件（微信新版、VS Code）UIA 树可能不完整 �
 - 变异「改坏必红」六项：循环检测 / 依赖阻塞 / 逆序回滚 / scope 白名单 /
   revalidate 目标复核 / 依赖跳过（continue 策略隔离）——全部真实变红，恢复后全绿。
 
+### 端到端验收补齐（v0.87.0，2026-11-30）
+
+上面「验证」是引擎单测级别——**从来没有一条 E2E 把「一次批准 → 多步真执行 → 目标变化
+被拒 → 整体回滚」串起来**。v0.87.0 补 `tools/e2e_v087_workflow_crossapp.py`（7 条全绿，
+判据1/2/3/4/5 + 对照组 + 上限），并在这条链上抓到两个真实缺陷：
+
+- **「重新确认」这条路从未走通过**：`revalidate` 抛裸 `ValueError` → 被泛化 except 兜住
+  发 `failed` → `on_target_changed` 永远到不了（判据要的是「拒绝**并**重新确认」）。
+- **即使进到回弹也是死路**：降级时没清 `plan_value_key`，新 worker 拿旧指纹比对新值必然
+  不等 → 二次 `target_changed` → 被防循环保险丝终止。
+
+修法见 `CHANGELOG.md` v0.87.0：新增 `app/target_changed.py`（`TargetChanged` +
+`apply_reconfirm_target`），`ActionWorker` 单独 catch 后按现状重算再回弹。
+
+**安全边界（必须守住，已由测试锁死）**：内容变了可以重问一次，**对象换了必须拒**。
+文件的目标身份是路径，内容被改可重弹；窗口/坐标的目标身份是 hwnd/进程/标题，变了意味着
+可能是另一个程序，重新 `validate` 会静默改指到新窗口——所以 `ui_actions`/`system_actions`
+的窗口类目标变化仍抛裸 `ValueError` 走明确拒绝。
+
+**仍未覆盖**：真正跨 GUI 软件（Excel/记事本各写一份）那条需桌面会话，本脚本用「三份独立
+文件」等价表达，**真机手动验收待做**。
+
 ### 如实说明
 - 方案里「全局热键一键中断」：现有 `Ctrl+Alt+Q` 是唤起对话键、非专用制动键，本轮未新增；
   abort 失败策略 + 每步确认 + revalidate 已覆盖主要中断场景，全局一键中断留作后续增强。

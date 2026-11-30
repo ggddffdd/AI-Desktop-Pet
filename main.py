@@ -104,6 +104,7 @@ from app import undo_prompt as undo_prompt_mod
 from app.selection import SelectionBar
 from app import proactive as proactive_mod
 from app import action_timeout
+from app import target_changed
 
 # 拖文件后浮条上两个按钮各自发给模型的提示语
 FILE_PROMPTS = {
@@ -196,6 +197,28 @@ class ActionWorker(QThread):
             label, value = capabilities.revalidate(
                 self.name, self.details.get("value"), policy=self.policy
             )
+        except target_changed.TargetChanged as exc:
+            # v0.87.0：目标「仍在但状态变了」（文件被别的程序改过）。
+            # 这类变化可以重新确认——按目标现状重算一份新值，回主线程重弹确认框，
+            # 而不是报一句「失败」让用户自己重打一遍（PHASE3 判据：「拒绝**并**重新确认」）。
+            # 重算失败（比如目标已被删）就退回普通失败，绝不拿旧值硬执行。
+            arguments = getattr(exc, "arguments", None)
+            current = None
+            if isinstance(arguments, dict):
+                try:
+                    _new_label, current = capabilities.validate(
+                        self.name, arguments, policy=self.policy
+                    )
+                except Exception:
+                    current = None
+            if current is None:
+                self.failed.emit(
+                    label, str(exc), isinstance(exc, capabilities.PermissionDenied),
+                    self.batch,
+                )
+                return
+            self.target_changed.emit(label, current)
+            return
         except Exception as exc:
             self.failed.emit(
                 label, str(exc), isinstance(exc, capabilities.PermissionDenied), self.batch
@@ -1331,9 +1354,11 @@ def main():
                     )
                     return
                 details["_target_changed_once"] = True
-                details["value"] = value
-                details["label"] = label
-                details["batch_approved"] = False
+                # v0.87.0（关键修复）：三件事必须一起做，缺一件重新确认就是死路。
+                # 尤其 plan_value_key 必须清——不清的话重新确认后仍拿旧指纹比对新值，
+                # 必然二次 target_changed 被上面的保险丝杀掉，「重新确认」在真机上
+                # 从来没走通过。约束与理由见 app/target_changed.apply_reconfirm_target。
+                target_changed.apply_reconfirm_target(details, label, value)
                 report_action(f"计划内目标已变化，需重新确认：{label}")
                 ask_confirmation()
 

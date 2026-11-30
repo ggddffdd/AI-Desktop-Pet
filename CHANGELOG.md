@@ -1,5 +1,81 @@
 # 更新日志
 
+## v0.87.0 — 2026-11-30 — 跨软件工作流编排 E2E（补 PHASE3 短板③ 验收缺口）+ 修「重新确认」断链
+
+补 PHASE3 短板③ 的验收缺口，并在这条链上抓到一个**从上线起就没走通过**的真缺陷。
+
+### 一、新建跨软件工作流 E2E（`tools/e2e_v087_workflow_crossapp.py`，7 条全绿）
+
+`app/workflow.py` 的 DAG / `on_fail` / 撤销顺序 / 上限、`RollbackBatch`、`ActionWorker`
+都早已实现并有单测，但**从来没有一条 E2E 把「一次批准 → 多步真执行 → 目标变化被拒 →
+整体回滚」串起来**。新脚本严格照 `docs/PHASE3-PROPOSAL.md` 的验收判据逐条验：
+
+- **判据1 一次批准整条流水线**：`approval_scope=all_once` 三步真执行、每步计入完成；
+- **判据2 依赖缺失必须跳过**：前置步真失败（目标目录不存在）→ 依赖步 `is_blocked`，文件未被改写；
+- **判据3 中断后不重放**：真 `MemoryStore` 记两步（一完成一中断），真 `task_resume` 判据只封已完成那步；
+- **判据4 批量授权后目标变化必须拒绝并重新确认**（关键）；
+- **判据4 对照**：目标没变必须正常执行——防「永远拒绝」造成的假绿；
+- **判据4 安全边界**：窗口类目标变化**只能拒，不许重弹**（见下文）；
+- **上限**：副作用数超限必须抛 `WorkflowError` 停下。
+
+**两条边界如实交代**：①「跨软件」在本脚本里用「文件 A 写 → 文件 B 追加 → 文件 C 写」表达三份独立目标（等价三个软件的落点），真开 Excel/记事本需桌面会话且不可稳定复现，真正跨 GUI 软件那条留给真机手动验收；②模型 API 响应是桩（不联网），其余每层都真：真 `ChatWorker`、真 plan 解析、真 `ActionWorker`、真 `revalidate`、真 `capabilities.execute/verify/undo`、真 SQLite。
+
+### 二、修「目标变化 → 重新确认」断链（两个真缺陷）
+
+E2E 写完后判据4 **FAIL**，暴露出问题不在脚本而在代码：
+
+**缺陷1：重新确认这条路从未走通过。** `file_ops.revalidate` 发现目标被外部改过时抛裸
+`ValueError`，被 `ActionWorker.run` 的泛化 `except Exception` 兜住后统一发 `failed`。
+于是 main.py 里那个写得很完整的 `on_target_changed`（重弹确认框 + `_target_changed_once`
+防循环保险）**在真实链路里永远到不了**——用户只看到一句「操作失败：请重新确认」，
+得自己重打一遍请求。而 PHASE3 判据原文是「必须拒绝**并**重新确认」。
+
+**缺陷2（更隐蔽）：就算进到 `on_target_changed` 也是死路。** 它降级时只置了
+`batch_approved=False`，**没清 `plan_value_key`**。重新确认后新建的 worker 仍拿旧指纹
+比对新值（新值是按现状重算的，必然不等）→ 立刻再发一次 `target_changed` → 被
+`_target_changed_once` 当成「目标二次变化」直接终止。两个缺陷叠起来，这条路径等于不存在。
+
+**修法**：
+
+- 新增 `app/target_changed.py`：
+  - `TargetChanged(ValueError)`——把「目标仍在但状态变了」从「参数不合法」里拆出来，
+    **必须仍继承 `ValueError`**（既有按 `ValueError` 捕获的调用方不受影响）；
+  - `apply_reconfirm_target(details, label, value)`——重新确认时三个约束必须同时生效
+    （换新值 / 撤批量授权 / **清 `plan_value_key`**），单独成函数并写清理由，防止将来
+    有人只改一半。
+- `file_ops.revalidate` / `office_ops.revalidate`：四类快照不匹配改抛
+  `TargetChanged`（**带得回重建确认值所需的原始参数**）；白名单/参数类错误仍抛裸
+  `ValueError`（那是真的不能做，不是需要重问）。
+- `ActionWorker.run`：单独 `except TargetChanged` → 用原始参数重新跑 `validate`
+  得到「按目标现状」的新值 → 发 `target_changed` 回主线程重弹确认框；
+  **重算失败（目标已被删等）退回普通 `failed`**，绝不拿旧值硬执行。
+- `main.on_target_changed`：改用 `apply_reconfirm_target`。
+
+**关键安全边界（写进代码注释，防将来误改）**：内容变了可以重问一次，**对象换了必须拒**。
+
+- 文件的目标「身份」是路径，只是内容被外部改 → 丢掉旧快照按现状重算、重弹确认，安全；
+- 窗口/坐标的目标身份是 hwnd/进程/标题，变了就意味着**可能是另一个程序**。若照文件那样
+  重新确认，重新跑 `validate` 会按名字重新指纹、**静默改指到新窗口**，等于把「你批准的是
+  A 窗口」偷换成「B 窗口」。所以 `ui_actions` / `system_actions` 的窗口类目标变化
+  **仍抛裸 `ValueError` 走 `failed` 明确拒绝**，这条由新测试锁死。
+
+### 三、验证
+
+- 新增单测 `tests/test_v087_reconfirm.py` 11 条（`ActionWorker` 分流 3 条 +
+  `apply_reconfirm_target` 五约束 5 条 + 异常类型 3 条）、`tests/test_file_ops.py`
+  新增 `TargetChangedSemanticsTests` 5 条。
+- **变异 `tools/mutation_check_v087.py` 5 点，5/5 改坏必红**：①`revalidate` 退回裸
+  `ValueError`；②执行层不 catch `TargetChanged`；③回弹时不重算（发旧值）；④重算失败也
+  发 `target_changed`；⑤不清 `plan_value_key`。
+- 旧变异 `mutation_check_v0851.py` **11/11 仍全绿**（未破坏 MCP 侧）。
+- 全量 **2432 passed / 5 skipped / 655 subtests**（分三段跑：797 + 647 + 994）。
+- 跨软件 E2E **7/7 PASS**。
+
+**一处自纠**：变异首次跑出 2/5，原因是我给点2/点4 选的判据测试**不经过 `ActionWorker`
+的 catch 分支**（E2E 直接取异常参数执行），等于判据没钉住要修的代码；补了
+`ActionWorkerTargetChangedRoutingTests` 后 5/5。记在这里：**判据必须能覆盖被改坏的那行**，
+不是在旁边另写一条会绿的断言。
+
 ## v0.86.1 — 2026-11-30 — stderr 按 server 分段（修 A 失败附上 B 报错）+ HTTP 复用真机补验
 
 补 v0.86.0 的两个尾巴，都是这轮实测才暴露的。

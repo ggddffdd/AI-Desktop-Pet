@@ -33,6 +33,7 @@ from app.file_ops import (
     _snapshot_matches,
     check_in_whitelist,
 )
+from app.target_changed import TargetChanged
 
 try:
     import openpyxl
@@ -159,14 +160,27 @@ def validate(name, arguments):
 
 
 def revalidate(name, value):
-    """执行前复核：白名单仍在、状态指纹未变。"""
+    """执行前复核：白名单仍在、状态指纹未变。
+
+    v0.87.0：文档内容被外部改过时抛 ``TargetChanged``（可重新确认），
+    其余参数/白名单问题仍是 ``ValueError``（不能做，不是需要重问）。
+    """
     if not isinstance(value, dict):
         raise ValueError("办公文档操作确认数据无效")
     if name not in {"xlsx_write_cells", "docx_write_text"}:
         raise ValueError("不支持此办公文档操作")
     path = check_in_whitelist(value.get("path"))
     if not _snapshot_matches(path, value.get("snapshot") or {}):
-        raise ValueError("文件在确认后发生了变化；请重新确认后再执行")
+        raise TargetChanged(
+            "文件在确认后发生了变化；请重新确认后再执行",
+            {
+                "path": path,
+                "cells": value.get("cells"),
+                "sheet": value.get("sheet"),
+                "text": value.get("text"),
+                "style": value.get("style"),
+            },
+        )
     return validate(name, {
         "path": path,
         "cells": value.get("cells"),

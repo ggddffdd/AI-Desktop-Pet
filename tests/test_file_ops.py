@@ -9,12 +9,13 @@
   copy_file 删副本、move_path 逆 replace、delete_path 提示手动还原。
 """
 import os
+import shutil
 import stat
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from app import file_ops
+from app import file_ops, office_ops, target_changed
 
 
 def _fake_roots(folder):
@@ -374,6 +375,82 @@ class RegistryConsistencyTests(unittest.TestCase):
         # xlsx/docx 在 office 引擎，不在 actions.UNDOABLE_ACTIONS（路由不同）
         for name in ("xlsx_write_cells", "docx_write_text"):
             self.assertIn(name, actions.UNDOABLE_ACTIONS)
+
+
+class TargetChangedSemanticsTests(unittest.TestCase):
+    """v0.87.0：目标「仍在但状态变了」必须与「参数不合法」区分开。
+
+    这两类都拦，但后续动作完全不同：
+    - ``TargetChanged`` → 丢掉旧快照、按现状重算 → 重新弹确认框（可以重问一次）；
+    - 普通 ``ValueError`` → 直接失败（白名单越界这类是真的不能做）。
+    混在一起的话，「重新确认」这条路在真机上永远走不到，用户只能自己重打请求。
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="pet_tc_")
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        patcher = patch("app.file_ops.whitelist_roots", return_value=[self.tmp])
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.path = os.path.join(self.tmp, "note.txt")
+        with open(self.path, "w", encoding="utf-8") as fh:
+            fh.write("原始内容\n")
+
+    def _approved(self, name="overwrite_text_file", content="新内容"):
+        args = {"path": self.path, "content": content}
+        _label, value = file_ops.validate(name, args)
+        return args, value
+
+    def test_modified_target_raises_target_changed(self):
+        """文件被外部改过 → TargetChanged（可重新确认），不是裸 ValueError。"""
+        args, value = self._approved()
+        with open(self.path, "w", encoding="utf-8") as fh:
+            fh.write("外部程序改的\n")
+        with self.assertRaises(target_changed.TargetChanged) as ctx:
+            file_ops.revalidate("overwrite_text_file", value)
+        self.assertTrue(ctx.exception.target_changed)
+        # 必须带得回重建确认值所需的原始参数，否则没法重弹确认框
+        self.assertEqual(ctx.exception.arguments["content"], args["content"])
+        self.assertEqual(os.path.normcase(ctx.exception.arguments["path"]),
+                         os.path.normcase(self.path))
+
+    def test_target_changed_is_still_a_value_error(self):
+        """必须仍是 ValueError 的子类——既有按 ValueError 捕获的调用方不受影响。"""
+        self.assertTrue(issubclass(target_changed.TargetChanged, ValueError))
+
+    def test_deleted_target_falls_back_to_plain_value_error(self):
+        """目标被删了就不能重确认（重算 validate 会因不存在而失败）→ 普通 ValueError。
+
+        区分这两种的意义：重算不出可执行的新值时必须老实失败，不能拿旧值硬写。
+        """
+        _args, value = self._approved()
+        os.unlink(self.path)
+        with self.assertRaises(ValueError):
+            file_ops.revalidate("overwrite_text_file", value)
+
+    def test_whitelist_violation_stays_plain_value_error(self):
+        """白名单越界是「不能做」，不是「需要重问」——必须保持裸 ValueError。"""
+        outside = os.path.join(tempfile.gettempdir(), "pet_tc_outside.txt")
+        with self.assertRaises(ValueError) as ctx:
+            file_ops.revalidate(
+                "overwrite_text_file",
+                {"path": outside, "content": "x",
+                 "snapshot": {"size": 0, "mtime_ns": 0, "file_id": 0}},
+            )
+        self.assertNotIsInstance(ctx.exception, target_changed.TargetChanged)
+
+    def test_office_document_change_also_raises_target_changed(self):
+        """office_ops 走同一语义（xlsx/docx 被外部改过也要能重新确认）。"""
+        xlsx = os.path.join(self.tmp, "book.xlsx")
+        # 不依赖 openpyxl 真建表：直接用假快照触发 mismatch
+        with open(xlsx, "wb") as fh:
+            fh.write(b"not-a-real-xlsx")
+        with self.assertRaises(target_changed.TargetChanged):
+            office_ops.revalidate(
+                "xlsx_write_cells",
+                {"path": xlsx, "sheet": "Sheet1", "cells": {"A1": "x"},
+                 "snapshot": {"size": 0, "mtime_ns": 0, "file_id": 0}},
+            )
 
 
 if __name__ == "__main__":
