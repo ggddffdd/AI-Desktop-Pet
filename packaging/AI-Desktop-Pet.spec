@@ -169,7 +169,10 @@ a = Analysis(
         "torch", "torchvision", "torchaudio", "pandas", "scipy", "numba",
         # cv2 不能排除：v0.50.0 的 RapidOCR 顶层依赖它（同 lxml 的教训）。
         "llvmlite", "sklearn", "faiss", "pyarrow", "yt_dlp",
-        "uvicorn", "opentelemetry", "grpc", "jsonschema",
+        "uvicorn", "opentelemetry", "grpc",
+        # v0.85.1：jsonschema 移出排除清单——mcp SDK 的运行时依赖（mcp.server.lowlevel.server
+        # import jsonschema），hiddenimports 已收录但 excludes 会覆盖它，导致 EXE 里
+        # ModuleNotFoundError（大哥真机启动即崩）。同 lxml 的教训。
         # v0.9.0：lxml 从排除清单移出——python-docx 顶层依赖 lxml.etree，
         # 排除会导致包内 docx_write_text import 失败（v0.8 的文档读取走
         # stdlib zipfile+xml 不受影响，但 python-docx 写入必须真 lxml）。

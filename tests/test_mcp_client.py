@@ -4,6 +4,7 @@
 真 SDK 端到端（stdio 握手发现调用）见 tools/e2e_v083_live.py，不在单测里跑外部进程。
 """
 import json
+import sys
 import unittest
 
 from app import capabilities, mcp_bridge, mcp_client
@@ -288,6 +289,57 @@ class McpBridgeTests(unittest.TestCase):
         self.assertTrue(mcp_bridge.is_mcp_tool("mcp__srv__x"))
         self.assertFalse(mcp_bridge.is_mcp_tool("open_app"))
         self.assertFalse(mcp_bridge.is_mcp_tool(None))
+
+
+class McpSdkDegradeTests(unittest.TestCase):
+    """SDK 导入失败时的降级文案必须如实记录真实错误，不能掩盖成 NameError。
+
+    历史（v0.85.1，大哥真机启动即崩）：mcp_client.py 第 41 行 f-string 误写
+    ``f"{type(_exc).__name__}: {exc}"``，而 except 绑定的是 ``_exc``，导致 SDK
+    缺失时的真实 ImportError 被 NameError 覆盖，EXE 里直接崩栈、看不清根因。
+    本测试用**子进程**模拟 mcp 导入抛错（pytest 的 import 缓存会干扰同进程
+    reload 技巧），断言 _SDK_IMPORT_ERROR 记录的是真实错误类名、绝不含 NameError。
+    """
+
+    def test_degrade_records_real_error_not_nameerror(self):
+        import os
+        import subprocess
+
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        code = (
+            "import sys, types\n"
+            "fake = types.ModuleType('mcp')\n"
+            "def boom(name): raise RuntimeError('boom-mcp-unavailable')\n"
+            "fake.__getattr__ = boom\n"
+            "for k in list(sys.modules):\n"
+            "    if k == 'mcp' or k.startswith('mcp.'):\n"
+            "        del sys.modules[k]\n"
+            "sys.modules['mcp'] = fake\n"
+            "import app.mcp_client as mc\n"
+            "print('AVAIL', mc._SDK_AVAILABLE)\n"
+            "print('ERR', repr(mc._SDK_IMPORT_ERROR))\n"
+        )
+        r = subprocess.run([sys.executable, "-c", code], capture_output=True,
+                           text=True, cwd=root, timeout=60)
+        out = r.stdout
+        self.assertEqual(r.returncode, 0, out + r.stderr)
+        self.assertIn("AVAIL False", out)
+        self.assertIn("RuntimeError", out)
+        # 关键判据：真实错误被如实记录，绝不掩盖成 NameError
+        self.assertNotIn("NameError", out)
+
+    def test_sdk_status_renders_when_degraded(self):
+        saved_avail = mcp_client._SDK_AVAILABLE
+        saved_err = mcp_client._SDK_IMPORT_ERROR
+        try:
+            mcp_client._SDK_AVAILABLE = False
+            mcp_client._SDK_IMPORT_ERROR = "ModuleNotFoundError: No module named 'mcp'"
+            self.assertFalse(mcp_client.sdk_available())
+            st = mcp_client.sdk_status()
+            self.assertIn("ModuleNotFoundError", st)
+        finally:
+            mcp_client._SDK_AVAILABLE = saved_avail
+            mcp_client._SDK_IMPORT_ERROR = saved_err
 
 
 if __name__ == "__main__":

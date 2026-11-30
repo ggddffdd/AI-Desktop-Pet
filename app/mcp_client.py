@@ -38,7 +38,7 @@ except Exception as _exc:  # pragma: no cover - 环境相关
     StdioServerParameters = None  # type: ignore
     stdio_client = None  # type: ignore
     _SDK_AVAILABLE = False
-    _SDK_IMPORT_ERROR = f"{type(_exc).__name__}: {exc}"  # type: ignore
+    _SDK_IMPORT_ERROR = f"{type(_exc).__name__}: {_exc}"  # type: ignore
 
 
 TOOL_PREFIX = "mcp__"
