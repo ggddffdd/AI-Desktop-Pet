@@ -93,14 +93,20 @@ def enable_mcp(config: dict, transport_factory=None) -> List[str]:
 
     transport_factory 透传给 mcp_client.discover_tools（测试注入假 server 用）。
     """
-    unregister_mcp_tools()
     if not mcp_client.mcp_enabled(config):
+        unregister_mcp_tools()
         return []
+    # v0.85.3：先发现、成功后才替换。发现失败时保留已挂载的旧工具，绝不凭空清空。
+    # 旧实现先 unregister 再 discover——一次 discover 抖动/超时（npx 冷启动、网络抖动）
+    # 就把工具全注销且不重注册；而 ai_client 每轮对话都调本函数，丢一次后工具列表持续
+    # 为空，用户看到「本轮没有任何 mcp__ 工具」（v0.85.2 真机踩坑）。
     specs = mcp_client.discover_tools(config, transport_factory=transport_factory)
-    if not specs:
-        return []
     if not mcp_client.sdk_available() and transport_factory is None:
         return []
+    if not specs:
+        return []
+    # 发现成功：用新结果替换旧的（配置变更时旧工具才会被真正清掉）
+    unregister_mcp_tools()
     config_holder = {"config": config}
     registry = capabilities.registry()
     added: List[str] = []

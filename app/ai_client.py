@@ -655,8 +655,14 @@ class ChatWorker(QThread):
                 try:
                     mcp_bridge.enable_mcp(self.config)
                     routed_tools = mcp_bridge.visible_tool_specs(routed_tools)
-                except Exception:
-                    pass  # 外部 server 挂掉不能拖垮对话主循环
+                except Exception as exc:  # 外部 server 挂掉不能拖垮对话主循环
+                    try:
+                        import logging
+                        logging.getLogger("ai_desktop_pet.swallowed").warning(
+                            "MCP 挂载失败：%s: %s", type(exc).__name__, exc
+                        )
+                    except Exception:
+                        pass
             if system_cfg.get("enable_intent_recognition", False):
                 user_text = _latest_user_text(messages)
                 if user_text:

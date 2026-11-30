@@ -44,6 +44,11 @@ MUTATIONS = [
      '    subs = getattr(exc, "exceptions", None)\n    if isinstance(subs, (list, tuple)) and subs:',
      '    subs = getattr(exc, "exceptions", None)\n    if False and isinstance(subs, (list, tuple)) and subs:  # MUTATION 不展开',
      "tests/test_mcp_client.py::McpExceptionDescriptionTests::test_exceptiongroup_expands_children"),
+    # 点5：enable_mcp 先清空再发现（旧缺陷）——discover 失败时工具凭空消失
+    ("app/mcp_bridge.py",
+     '    specs = mcp_client.discover_tools(config, transport_factory=transport_factory)\n    if not mcp_client.sdk_available() and transport_factory is None:',
+     '    unregister_mcp_tools()  # MUTATION 先清空\n    specs = mcp_client.discover_tools(config, transport_factory=transport_factory)\n    if not mcp_client.sdk_available() and transport_factory is None:',
+     "tests/test_mcp_client.py::McpBridgeTests::test_discover_failure_keeps_existing_tools"),
 ]
 
 

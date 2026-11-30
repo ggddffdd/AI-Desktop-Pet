@@ -286,6 +286,22 @@ def _describe_exception(exc: BaseException) -> str:
     return "\n".join(lines)
 
 
+def _log_discover_failure(server: str, exc: BaseException) -> None:
+    """MCP 发现失败写 app.log（不打断主流程，但留下诊断证据）。
+
+    旧实现静默吞掉 discover 失败，导致 EXE 里「MCP 工具凭空消失」时无法定位根因
+    （v0.85.2 真机踩坑：工具列表里一个 mcp__ 工具都没有，但 app.log 空）。
+    """
+    try:
+        import logging
+        logging.getLogger("ai_desktop_pet.swallowed").warning(
+            "MCP discover 失败 server=%s sdk=%s err=%s",
+            server, sdk_status(), _describe_exception(exc),
+        )
+    except Exception:
+        pass
+
+
 def _run_in_thread(coro_factory: Callable, timeout: int) -> Any:
     """独立线程里 anyio.run(coro_factory())，主线程 join 等待。绝不在 Qt 主线程跑 loop。
 
@@ -331,11 +347,17 @@ def discover_tools(config: dict, transport_factory=None) -> List[dict]:
                 value = _run_in_thread(
                     lambda s=name, sp=spec: _async_discover(s, sp), spec["timeout"]
                 )
-        except Exception:
+        except Exception as exc:
+            _log_discover_failure(name, exc)
             value = None  # 一个 server 挂了不影响其它工具面和主程序
         if isinstance(value, list):
             all_specs.extend(value)
-        # 失败静默跳过：一个 server 挂了不影响其它工具面和主程序。
+        elif value is not None:
+            # _run_in_thread 超时/失败返回 dict（不抛异常），也要留证据
+            _log_discover_failure(
+                name, RuntimeError(str((value or {}).get("error") or "discover 返回非列表"))
+            )
+        # 失败不中断：一个 server 挂了不影响其它工具面和主程序，但写 app.log 留证据。
     return all_specs[:_MAX_TOOLS]
 
 

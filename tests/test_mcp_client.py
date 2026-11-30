@@ -290,6 +290,40 @@ class McpBridgeTests(unittest.TestCase):
         self.assertFalse(mcp_bridge.is_mcp_tool("open_app"))
         self.assertFalse(mcp_bridge.is_mcp_tool(None))
 
+    def test_discover_failure_keeps_existing_tools(self):
+        # v0.85.3：discover 偶发失败（npx 抖动/超时）不得把已挂载的工具凭空清空。
+        # 旧实现先 unregister 再 discover，一次失败就把工具全注销且不重注册。
+        cfg = _cfg(servers=_stdio())
+        mcp_bridge.enable_mcp(cfg, transport_factory=self._factory())  # 先成功挂载
+        self.assertIn("mcp__srv__ping", capabilities.action_names())
+
+        def empty_factory(name, spec, op, payload):
+            if op == "discover":
+                return []  # 模拟发现失败（无工具）
+            return {"ok": True}
+
+        added = mcp_bridge.enable_mcp(cfg, transport_factory=empty_factory)
+        self.assertEqual(added, [])
+        # 旧工具仍在：命令列表不得因为一次发现失败而清空
+        self.assertIn("mcp__srv__ping", capabilities.action_names())
+        mcp_bridge.unregister_mcp_tools()
+
+    def test_discover_timeout_keeps_existing_tools(self):
+        # _run_in_thread 超时返回 dict（不抛异常）的路径同样不得清空旧工具。
+        cfg = _cfg(servers=_stdio())
+        mcp_bridge.enable_mcp(cfg, transport_factory=self._factory())
+        self.assertIn("mcp__srv__ping", capabilities.action_names())
+
+        def timeout_factory(name, spec, op, payload):
+            if op == "discover":
+                return {"ok": False, "error": "MCP server 调用超时（120s）", "timeout": True}
+            return {"ok": True}
+
+        added = mcp_bridge.enable_mcp(cfg, transport_factory=timeout_factory)
+        self.assertEqual(added, [])
+        self.assertIn("mcp__srv__ping", capabilities.action_names())
+        mcp_bridge.unregister_mcp_tools()
+
 
 class McpSdkDegradeTests(unittest.TestCase):
     """SDK 导入失败时的降级文案必须如实记录真实错误，不能掩盖成 NameError。
