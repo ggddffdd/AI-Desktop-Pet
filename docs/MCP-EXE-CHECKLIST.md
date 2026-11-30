@@ -81,8 +81,16 @@
   npx（约 2.3s），之后每次约 4ms。进程在退出桌宠时关闭，不残留。
 - **streamable-http / sse**：同样复用同一会话，v0.85.0 实测的「第 3/6 次调用起必然超时」
   的会话堆积问题已随之消失；现在这两类传输超时只意味着 server 慢或网络不通。
+  **v0.86.1 已补真 server 证据**（此前只验过 stdio）：`py tools/e2e_v0861_http_reuse.py`
+  在真 streamable-http server 上 10/10 PASS——6 次连续调用 6~8ms 全成功、后半段无超时、
+  关闭干净；回退路径（另起新进程）3/3 成功。
 - 若某个外部 server 与常驻会话不兼容（例如它自己会在空闲时关闭连接），把 config 里
   `mcp.reuse_sessions` 改成 `false` 即可回到 v0.85 的「每次新建」行为，其他功能不受影响。
+- **`mcp_server_stderr.log` 是所有 stdio server 共用一个文件**（便于一次性回捞）。v0.86.1 起
+  每次 launch 前打一行 `[server=xxx]` 分段标记，call 失败时只附**该 server 最后一段**；
+  早于 v0.86.1 写的旧日志没有标记，此时不附加（宁可空着，也不把别家日志当自己的）。
+- **HTTP server 不产生 stderr 落盘**（它没有 stdio 子进程），所以 HTTP 调用失败时
+  errlog 区不会有内容——这是正常的，别误判成"没有日志就是没报错"。
 
 ## 如果全部通过
 

@@ -498,5 +498,77 @@ class McpSessionReuseTests(unittest.TestCase):
         pool.close_all(timeout=1)
 
 
+class McpStderrIsolationTests(unittest.TestCase):
+    """v0.86.1：共用 errlog 必须按 server 分段，否则 A 失败会附上 B 的报错。
+
+    真机现象（本轮实测）：httpdocs（HTTP server）调用失败时，错误里附的却是
+    最后写入者 stdio docs 的 `launch server=docs cmd='npx' ...` —— 排障方向直接被带偏。
+    """
+
+    LOG = (
+        "[server=alpha]\n"
+        "[09:00:01] launch server=alpha cmd='npx' args=['a'] cwd=None\n"
+        "alpha boom\n"
+        "\n"
+        "[server=beta]\n"
+        "[09:00:02] launch server=beta cmd='npx' args=['b'] cwd=None\n"
+        "beta boom\n"
+    )
+
+    def test_extract_picks_own_section(self):
+        self.assertIn("alpha boom", mcp_client._extract_server_section(self.LOG, "alpha"))
+        self.assertNotIn("beta boom", mcp_client._extract_server_section(self.LOG, "alpha"))
+        self.assertIn("beta boom", mcp_client._extract_server_section(self.LOG, "beta"))
+        self.assertNotIn("alpha boom", mcp_client._extract_server_section(self.LOG, "beta"))
+
+    def test_extract_unknown_server_returns_empty(self):
+        """没写过的 server 必须返回空串——绝不退化成「把别人的日志当自己的」。"""
+        self.assertEqual(mcp_client._extract_server_section(self.LOG, "gamma"), "")
+
+    def test_extract_legacy_log_without_marks_returns_empty(self):
+        """v0.86.0 及更早的文件没有分段标记：宁可空着，也不能乱认。"""
+        self.assertEqual(mcp_client._extract_server_section("plain legacy text", "alpha"), "")
+        self.assertEqual(mcp_client._extract_server_section("", "alpha"), "")
+
+    def test_extract_keeps_last_section_for_same_server(self):
+        """同一 server 重启多次（复用关闭时每次调用都新起进程）：取最后一段。"""
+        log = ("[server=alpha]\nfirst run error\n"
+               "[server=alpha]\nsecond run error\n")
+        got = mcp_client._extract_server_section(log, "alpha")
+        self.assertIn("second run error", got)
+        self.assertNotIn("first run error", got)
+
+    def test_tail_reads_only_target_server(self):
+        """_tail_server_stderr 必须传 server 且只回该 server 段（本轮修的核心行为）。"""
+        import tempfile
+        import os as _os
+        tmp = tempfile.mkdtemp()
+        path = _os.path.join(tmp, mcp_client._ERRLOG_NAME)
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(self.LOG)
+        old = mcp_client._base_dir
+        mcp_client._base_dir = lambda: tmp
+        try:
+            beta_tail = mcp_client._tail_server_stderr("beta")
+            self.assertIn("beta boom", beta_tail)
+            self.assertNotIn("alpha boom", beta_tail)
+            self.assertEqual(mcp_client._tail_server_stderr("gamma"), "")
+        finally:
+            mcp_client._base_dir = old
+            try:
+                _os.remove(path)
+                _os.rmdir(tmp)
+            except Exception:
+                pass
+
+    def test_tail_missing_file_returns_empty(self):
+        old = mcp_client._base_dir
+        mcp_client._base_dir = lambda: "Z:\\definitely-not-here"
+        try:
+            self.assertEqual(mcp_client._tail_server_stderr("alpha"), "")
+        finally:
+            mcp_client._base_dir = old
+
+
 if __name__ == "__main__":
     unittest.main()

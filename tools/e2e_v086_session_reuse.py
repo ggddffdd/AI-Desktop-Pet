@@ -38,7 +38,7 @@ def check(name, ok, detail=""):
 
 
 def errlog_path():
-    return os.path.join(mcp_client._base_dir(), "mcp_server_stderr.log")
+    return os.path.join(mcp_client._base_dir(), mcp_client._ERRLOG_NAME)
 
 
 def launches():

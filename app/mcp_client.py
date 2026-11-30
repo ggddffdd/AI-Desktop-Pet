@@ -26,6 +26,7 @@
 import atexit
 import json
 import os
+import re
 import sys
 import threading
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -257,8 +258,10 @@ class _AsyncSessionCtx:
             if errlog is not None:
                 try:
                     import time as _time
-                    errlog.write("[%s] launch server=%s cmd=%r args=%r cwd=%r\n" % (
-                        _time.strftime("%H:%M:%S"), self.server,
+                    # v0.86.1：分段标记 + launch 行一次性写出并 flush。标记必须打在这里：
+                    # launch 是 stdio 生命周期的天然起点，读取侧据此只取本 server 最后一段。
+                    errlog.write("%s\n[%s] launch server=%s cmd=%r args=%r cwd=%r\n" % (
+                        _server_mark(self.server), _time.strftime("%H:%M:%S"), self.server,
                         params.command, params.args, params.cwd))
                     errlog.flush()
                 except Exception:
@@ -341,6 +344,38 @@ def _base_dir() -> str:
 
 _ERRLOG_LOCK = threading.Lock()
 _ERRLOG_HANDLES: Dict[str, Any] = {}
+_ERRLOG_NAME = "mcp_server_stderr.log"
+
+# v0.86.1：stderr 落盘文件是**所有 server 共用一个**（stdio 的 npx/node 报错要能被回捞），
+# 但读回来附到错误信息里时**必须按 server 分段**——否则 A server 调用失败，
+# 附上的可能是最后写入者 B server 的 stderr，真机排障被直接带偏（本轮实测踩到）。
+# 每条写入前打一行分段标记，读取时只取本 server 最后一段。
+_ERRLOG_MARK = "[server=%s]"
+_ERRLOG_MARK_RE = re.compile(r"^\[server=.*?\]\s*$", re.M)
+
+
+def _server_mark(server: str) -> str:
+    return _ERRLOG_MARK % server
+
+
+def _extract_server_section(data: str, server: str) -> str:
+    """从共用 errlog 全文里取出**该 server 最后一段**。
+
+    分段依据是 `_server_mark(server)` 独占一行（前后可有空白）。
+    找不到该 server 的任何标记时返回空串——绝不退化成「把别人的日志当自己的」。
+    """
+    if not data:
+        return ""
+    marks = list(_ERRLOG_MARK_RE.finditer(data))
+    if not marks:
+        return ""
+    want = _server_mark(server).strip()
+    chunks: Dict[str, str] = {}
+    for i, match in enumerate(marks):
+        end = marks[i + 1].start() if i + 1 < len(marks) else len(data)
+        body = data[match.end():end]
+        chunks[match.group(0).strip()] = body          # 同一 server 多段时保留最后一段
+    return (chunks.get(want) or "").strip()
 
 
 def _server_errlog(server: str):
@@ -349,13 +384,17 @@ def _server_errlog(server: str):
     mcp SDK 的 stdio_client 默认把 server stderr 写到 sys.stderr；PyInstaller windowed
     EXE 的 sys.stderr 可能是 None，真机「McpError: Connection closed」就是因此看不到 server
     为什么退出（v0.85.3 真机踩坑）。这里显式落盘到 exe 目录 mcp_server_stderr.log。
+
+    v0.86.1：文件仍是所有 stdio server 共用一个（便于一次性回捞）。分段标记**不在这里打**，
+    而是每次进程真正 launch 时打（见 `_AsyncSessionCtx.__aenter__`）——launch 是 stdio
+    生命周期的天然起点，标记落在这里才能保证「每次新进程都切新段」。
     """
     try:
         with _ERRLOG_LOCK:
             handle = _ERRLOG_HANDLES.get(server)
             if handle is not None and not handle.closed:
                 return handle
-            handle = open(os.path.join(_base_dir(), "mcp_server_stderr.log"),
+            handle = open(os.path.join(_base_dir(), _ERRLOG_NAME),
                           "a", encoding="utf-8", errors="replace")
             _ERRLOG_HANDLES[server] = handle
             return handle
@@ -375,15 +414,22 @@ def _log_call_failure(server: str, tool: str, value: dict) -> None:
         pass
 
 
-def _tail_server_stderr(limit: int = 900) -> str:
-    """读 server stderr 落盘文件尾部，附到错误信息里让真机自解释（无需回捞文件）。"""
+def _tail_server_stderr(server: str, limit: int = 900) -> str:
+    """读**指定 server** 的 stderr 尾部，附到错误信息里让真机自解释（无需回捞文件）。
+
+    v0.86.1：必须按 server 取段。旧实现读整个共用文件的尾部，于是 httpdocs 调用失败时
+    附上的可能是最后写入者（如 stdio 的 docs）的报错——排障方向直接被带偏（实测踩到）。
+    """
     try:
-        path = os.path.join(_base_dir(), "mcp_server_stderr.log")
+        path = os.path.join(_base_dir(), _ERRLOG_NAME)
         if not os.path.exists(path):
             return ""
         with open(path, "r", encoding="utf-8", errors="replace") as handle:
             data = handle.read()
-        return data[-limit:].strip()
+        section = _extract_server_section(data, server)
+        if not section:
+            return ""
+        return section[-limit:].strip()
     except Exception:
         return ""
 
@@ -755,7 +801,7 @@ def call_tool(config: dict, name: str, arguments: dict, transport_factory=None) 
             # 绝不在此重试——有副作用的外部调用重试可能被执行两遍。
             if _looks_like_session_lost(str(value.get("error") or "")):
                 _POOL.drop(server)
-            tail = _tail_server_stderr()
+            tail = _tail_server_stderr(server)
             if tail and "[server stderr" not in str(value.get("error")):
                 value = dict(value)
                 value["error"] = str(value.get("error") or "") + \

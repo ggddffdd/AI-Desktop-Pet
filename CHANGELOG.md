@@ -1,5 +1,104 @@
 # 更新日志
 
+## v0.86.1 — 2026-11-30 — stderr 按 server 分段（修 A 失败附上 B 报错）+ HTTP 复用真机补验
+
+补 v0.86.0 的两个尾巴，都是这轮实测才暴露的。
+
+- **发现并修掉一个真缺陷：错误信息串味**。v0.85.4 起 server stderr 落盘到 `mcp_server_stderr.log`，但那是**所有 server 共用一个文件**，而 call 失败时 `_tail_server_stderr()` 读的是**整个文件尾部**。后果：`httpdocs`（HTTP server）调用失败，错误里附的却是最后写入者 stdio `docs` 的 `launch server=docs cmd='npx' ...`——排障方向直接被带偏。
+  - 修法：写入侧在每次进程真正 launch 时打一行分段标记 `[server=xxx]`（launch 是 stdio 生命周期的天然起点）；读取侧新增 `_extract_server_section(data, server)` 只取**该 server 最后一段**。找不到该 server 标记时返回空串——**宁可空着，也不把别人的日志当自己的**（v0.86.0 及更早的老文件没有标记，同样落到空串分支，不乱认）。
+  - 判据：新增 `McpStderrIsolationTests` 6 条（取自己段 / 不混入别家 / 未知 server 返回空 / 老格式返回空 / 同 server 多段取最后 / `_tail_server_stderr` 端到端只回目标 server）。MCP 专项 45 → **51 passed**。
+- **补上 v0.86.0 从未验证的那半个收益**：`tools/e2e_v086_session_reuse.py` 的 `pick_server()` 只挑 stdio 传输，所以「HTTP 不再因每次新建会话而堆积」这条**一直没有真 server 证据**。新增 `tools/e2e_v0861_http_reuse.py`，本机起真 streamable-http server（`tools/_mcp_http_probe_server.py`，127.0.0.1 随机端口，零公网零凭据）跑完整链路，**10/10 PASS**：
+  - reuse=true：discover 发现 2 工具（1.22s）→ **6 次连续调用全成功，8/6/7/7/8/7 ms**，后半段无超时（v0.85.0 的「第 3 次起必然超时」病征消失）→ 后续调用均值远低于首次（无需重复握手）→ `shutdown_sessions()` 干净退出无异常。
+  - reuse=false：**另起全新 server 进程**再测回退路径（同一 server 被断过会话后探针单 worker 会卡，那是探针的问题不是客户端的），3/3 成功。
+- **排掉一个假警报（记下来，别再误判）**：同一进程内「先 reuse=ON 再 reuse=OFF」时，OFF 组会 3/3 全部超时 20s，看起来是客户端坏了。实测根因在**测试探针 server 端**——我们把常驻会话断掉后探针卡住；重启探针进程后 OFF 立刻 2/2 成功、各 1.0s。所以 E2E 脚本的 B 组必须换新进程。
+- **环境提醒**：`mcp` 库装在系统 Python 3.12（`py` 命令），项目内 `python` 没有——跑任何 MCP 真 server 的脚本都要用 `py`。
+- **验证**：MCP 专项 **51 passed**；变异 `tools/mutation_check_v0851.py` 扩到 **11 点，11/11 改坏必红**（新增：读侧退化成整文件、分段不认 server 名）；全量 **2422 passed / 3 skipped / 655 subtests**（分三段跑，单段 24~47s）。
+
+## v0.86.0 — 2026-11-30 — MCP 会话复用：同一 server 复用常驻会话，stdio 不再反复冷启动、HTTP 不再堆积
+
+A 阶段（v0.85 之后约定要做的架构债）。旧实现每次 discover/call 都新建事件循环 + 新建会话：
+
+- **stdio**：每次调用重起 npx 并重新握手，实测冷启动 ~2.3s；而 `enable_mcp` 每轮对话都会 discover，等于每轮都白付一次冷启动。
+- **streamable-http / sse**：两类传输都是**有状态会话**，每次调用新建会话 → server 端会话只增不减，v0.85.0 实测 streamable-http 约第 3 次、sse 约第 6 次调用起全部超时且重试无效。
+
+实现（`app/mcp_client.py`，+340 行）：
+
+- 新增 `_SessionPool`：按 server 缓存常驻会话，所有 server 共享一个后台 blocking portal（anyio `start_blocking_portal`，独立线程跑事件循环，**绝不在 Qt 主线程跑 loop**）。
+- 新增 `_SessionHolder`：会话的 `async with` 活在该 portal 的一个专属 task 里（anyio 硬约束：async CM 必须在创建它的同一个 task 内 enter/exit）。关闭时只 `set` 一个 `anyio.Event` 唤醒 task 让它自己走 `__aexit__`，**不 cancel**——cancel 会打断清理，导致 npx 子进程残留。
+- 配置新增 `mcp.reuse_sessions`（默认 true），false 回到 v0.85 的每次新建行为，**一条开关可回退**。
+- 坏会话（连接断/管道关）只**丢弃**不自动重试：重试有副作用的外部调用可能被执行两遍（安全红线）。
+- 退出时 `shutdown_sessions()`（`atexit` + `QApplication.aboutToQuit`）关闭会话，npx 不残留。
+
+顺带修掉自测抓到的两个真缺陷：
+
+- `close_all` 旧实现把池标记为永久关闭，任何一次关闭（设置页关再开 MCP）后所有调用永久报「会话池已关闭」。改为关闭仅释放资源，下次 `acquire` 惰性重建。
+- 调用失败时 `error` 可能为空串（server 只返回 `isError` 不写文本），用户和日志都看不到原因。统一走 `_build_call_result` 保证**失败必有 error**。
+
+验证：
+
+- 全量 **2416 passed / 3 skipped / 655 subtests**。
+- 变异 v0851 扩到 9 点，**9/9 改坏必红**（新增：复用开关、坏会话判定、关闭后可重建、失败必有 error）。
+- 真 server E2E `tools/e2e_v086_session_reuse.py` **10/10 PASS**：reuse=true 4 次调用只起 1 个进程、后续每次 0.004s；reuse=false 4 次调用起 4 个进程；关闭后 node 子进程归零且池可重建。
+- A/B 实测（同一 server 4 次调用）：v0.85 **10.40s / 4 次启动** → v0.86 **2.29s / 1 次启动**（省约 78%）。
+- 真机：大哥连续 3 次 `docs.list_directory` 全 `{"ok": true}`，无 `Connection closed`、无超时；磁盘证据 `mcp_server_stderr.log` **全程只有 1 条 launch**。
+
+## v0.85.4 — 2026-11-30 — MCP stdio 诊断增强：server stderr 落盘 + call 失败自解释（定位 Connection closed）
+
+真机现象：v0.85.3 工具已挂载（`enable_mcp` 修复生效、确认框出现 `docs.list_directory`），但 call 报 `McpError: Connection closed`（`_describe_exception` 修复后展开的真子异常）。
+
+排查：源码树 pythonw 模拟 discover+call 连续场景完全成功（14 工具、连续 2 次 call 都 `ok:true`）→ 该失败是 **PyInstaller EXE 特有**，与 npm 缓存/网络无关（v0.85.1 那个 ExceptionGroup 内部子异常大概率也是它）。mcp SDK 在 Windows 用 `CREATE_NO_WINDOW` + Job Object 起 npx 子进程，而 **windowed EXE 的 `sys.stderr` 可能是 None**，server 进程的真实报错全部丢失，所以只看到「Connection closed」这一句。
+
+诊断增强（不改行为）：
+
+- stdio 的 errlog 显式落盘到 exe 目录 `mcp_server_stderr.log`：记录 launch 的 command/args/cwd + npx/node 的全部 stderr。
+- call 失败写 `app.log`（之前只记 discover 失败，call 失败无痕）。
+- call 失败时自动把 server stderr 尾部附到错误信息里——**真机错误直接自解释**，无需回捞文件。
+
+验证：全量 2405 passed / 3 skipped / 655 subtests；MCP 专项 34 passed。
+
+## v0.85.3 — 2026-11-30 — 修复 MCP 工具凭空消失：enable_mcp 先发现成功再替换 + 失败写 app.log
+
+真机现象：v0.85.2 EXE 里说「用 MCP 的 list_directory 列 docs」，小伴回「本轮工具列表里没有出现任何 mcp__ 开头的工具」——MCP 工具完全没挂载。
+
+根因（逻辑缺陷，非环境）：`enable_mcp` 旧实现是 ① `unregister_mcp_tools()` 先清空所有已注册 MCP 工具 ② `discover_tools()` 再重新发现。如果第 2 步一次抖动/超时（npx 冷启动、网络瞬断），工具已被第 1 步清空且**不会重挂**；而 ai_client 每轮对话都调 `enable_mcp`，丢一次之后工具列表持续为空。源码树/pythonw 每次全新 discover 成功，所以**只在真机上暴露**。
+
+修复：
+
+- `enable_mcp` 改为「先 discover，成功后才 unregister+替换」；发现失败**保留已挂载旧工具**，绝不凭空清空（配置确实关闭时才注销）。
+- `discover_tools` 失败不再静默：写 `app.log`（server 名 + `sdk_status` + 展开后的真异常），覆盖抛异常和超时返回 dict 两条路径；ai_client 的 except 也记日志。`app.log` 之前是空的，正是因为失败被静默吞掉，导致这次真机无法定位。
+- 新增 2 条测试：discover 返回空 / 超时 dict 时，已挂载工具必须保留。
+
+验证：全量 2405 passed / 3 skipped / 655 subtests；变异 v0851 5/5 改坏必红（新增点 5 击穿 `enable_mcp` 先清空再发现的旧缺陷）；pythonw（模拟 windowed）跑 `enable_mcp` 真实挂载 14 工具、二次调用幂等仍 14。
+
+## v0.85.2 — 2026-11-30 — MCP 诊断改进：展开 ExceptionGroup 子异常，不再吞真因
+
+真机 EXE 触发 `docs.list_directory`，4 次全报 `ExceptionGroup: unhandled errors in a TaskGroup (1 sub-exception)`。`str(ExceptionGroup)` 只给摘要、不展开 `.exceptions`，真正的根因（**npm 缓存损坏导致 npx 解包 server-filesystem 失败**）被吞了。
+
+根因（环境层，非代码）：npm 缓存 `_cacache` 有 12 个损坏内容条目，`npx -y` 每次解包 `server-filesystem` 报 `TAR_ENTRY_ERROR UNKNOWN open` 失败，server 启动极慢，20s 握手超时（源码树复现实测「MCP server 调用超时（20s）」）。`npm cache verify` 清理损坏条目后，复现 `list_directory` 立即成功（`ok:true`，返回 docs 清单）。
+
+代码改进（诊断层）：
+
+- 新增 `_describe_exception()`：递归展开 `ExceptionGroup` 的 `.exceptions` 子异常 + `__cause__`，不再只给「N sub-exception」摘要。
+- `_run_in_thread` 与 `call_tool` 的错误文案都走它，今后任何 MCP 失败都带真因。
+- 新增 `McpExceptionDescriptionTests` 4 条（普通/嵌套/带 cause/不吞子异常）。
+
+验证：全量 2403 passed / 3 skipped / 655 subtests（+4）；变异 v0851 4/4 改坏必红（新增点 4 击穿 `_describe_exception` 不展开）。
+
+## v0.85.1 — 2026-11-30 — 修复 EXE 启动崩溃：jsonschema 打包排除 + SDK 降级文案 NameError 掩盖
+
+用户粘贴的 EXE 启动崩溃 Traceback 揭示**两个叠加 bug**：
+
+1. `app/mcp_client.py` 的 `_SDK_IMPORT_ERROR` f-string 用了未定义名 `exc`（应为 `_exc`）。SDK 导入失败（如缺 jsonschema）时，这个 NameError 会**掩盖真正的 ModuleNotFoundError**，导致降级路径报出误导性的 NameError，且主程序启动即崩。
+2. `packaging/AI-Desktop-Pet.spec` 的 `excludes` 里残留 `jsonschema`，与 `hiddenimports` 冲突：**excludes 优先**，把 mcp SDK 的运行时依赖（`mcp.server.lowlevel.server` import jsonschema）从 EXE 里剥掉，SDK 导入必然失败。
+
+修复：
+
+- `_SDK_IMPORT_ERROR` 改用 `_exc`（真实异常类名），不再掩盖。
+- spec `excludes` 移除 `jsonschema`（同 lxml v0.9.0 教训：**新加第三方库先查 excludes 与传递依赖**）。
+- 新增 `McpSdkDegradeTests`（2 条，子进程模拟 mcp 导入失败）：断言降级记录真实错误类名、NameError 不出现。pytest 的 import 缓存会干扰同进程 reload，故用子进程。
+
+验证：全量 2399 passed / 3 skipped / 655 subtests；变异 v0851 3/3 改坏必红。
+
 ## v0.85.0 — 2026-11-30 — MCP 的 streamable-http / sse 实机联调 + 超时文案点明会话堆积
 
 补 v0.83.0 / v0.84.1 遗留的验证缺口：MCP 客户端的 stdio / streamable-http / sse 三种传输**代码分支齐**，但此前只联调过 stdio（v0.83.0 本地 probe、v0.84.1 官方 `server-filesystem`）。这轮把另两种 HTTP 传输接真 server 跑通全链路，并据此发现一个真缺陷。

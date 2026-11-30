@@ -1,10 +1,11 @@
 # -*- coding: utf-8 -*-
-"""v0.85.1 起的 MCP 变异测试（v0.86.0 扩充至 8 点）：改坏必红，验证判据有效。
+"""v0.85.1 起的 MCP 变异测试（v0.86.1 扩充至 11 点）：改坏必红，验证判据有效。
 
 本脚本覆盖 MCP 客户端四条真机踩坑链上可单测的判据：
   v0.85.1：_exc 降级文案、HTTP 超时注解、_describe_exception 展开 ExceptionGroup
   v0.85.3：enable_mcp 先清空再发现（工具凭空消失）
-  v0.86.0：会话复用开关、坏会话判定、关闭后池可重建
+  v0.86.0：会话复用开关、坏会话判定、关闭后池可重建、失败必有 error
+  v0.86.1：errlog 按 server 分段（A 失败不得附上 B 的报错）
 
 每次变异只针对「可在单元测试里验证」的判据；打包配置（spec excludes 等）靠打包后实测验证。
 """
@@ -65,6 +66,16 @@ MUTATIONS = [
      '    if is_error:\n        reason = (text or "").strip()',
      '    if False:  # MUTATION 失败不给 error\n        reason = (text or "").strip()',
      "tests/test_mcp_client.py::McpDegradeTests::test_error_without_text_still_has_error"),
+    # 点10：errlog 读取不再按 server 分段（v0.86.1 修的真缺陷形态：A 失败附上 B 的报错）
+    ("app/mcp_client.py",
+     "        section = _extract_server_section(data, server)\n        if not section:\n            return \"\"",
+     "        section = data  # MUTATION 退化成读整个共用文件\n        if not section:\n            return \"\"",
+     "tests/test_mcp_client.py::McpStderrIsolationTests::test_tail_reads_only_target_server"),
+    # 点11：分段切分不认 server 名（一律回最后一段——等价于「谁最后写谁是自己的」）
+    ("app/mcp_client.py",
+     '    want = _server_mark(server).strip()',
+     '    want = marks[-1].group(0).strip()  # MUTATION 不认 server 名，恒取最后一段',
+     "tests/test_mcp_client.py::McpStderrIsolationTests::test_extract_picks_own_section"),
 ]
 
 
