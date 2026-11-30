@@ -4,18 +4,24 @@
 **还没验证的只有一件事**：PyInstaller 打出来的 EXE 里，`mcp` SDK 能不能被真加载并跑通一次调用。
 这件事只能在真机 EXE 上做（沙箱里 EXE 会被回收），所以留给你。清单尽量短。
 
-## 第 0 步：打包后先确认包内有 mcp（一条命令，不用开桌宠）
+## 第 0 步：已自动验完（2026-11-30 08:36 打包后，不用你操作）
 
-```powershell
-Test-Path "D:\AI-Desktop-Pet\dist\AI-Desktop-Pet\_internal\mcp"
-```
+| 检查项 | 结果 |
+|---|---|
+| `_internal\mcp` 已进包 | ✅ `True` |
+| 三种传输客户端模块齐全 | ✅ `stdio\__init__.py` / `sse.py` / `streamable_http.py` |
+| EXE 是新版本 | ✅ 08:36:28 构建，27.6 MB |
+| zip | ✅ `AI-Desktop-Pet-0.85.0-win64.zip`，436.9 MB |
+| 包内 config 无明文密钥 | ✅ `api_key` 为空、无疑似密钥键 |
+| 配置继承 | ✅ 沿用上一版包内 config（11 个顶层键，SHA-256 回读一致） |
+| 桌面快捷方式 | ✅ 指向 `dist\AI-Desktop-Pet\AI-Desktop-Pet.exe`（本次新包，非 `.old-` 归档） |
 
-返回 `True` 即 SDK 已进包（spec 里 `mcp` 在 hiddenimports 和 `collect_all` 两处都收录了）。
-返回 `False` 就不要往下走了 —— 那是打包问题，跟功能无关。
+**注意：包内 `mcp.enabled = false`、`servers` 为空** —— 你之前没在 EXE 里配过 MCP，
+所以下面第 1 步不能省。
 
 ## 第 1 步：config.json 里配一个最稳的 stdio server
 
-用 stdio，不要用 HTTP 两类传输（原因见下方「已知限制」）。以官方 filesystem server 为例：
+打开 `D:\AI-Desktop-Pet\dist\AI-Desktop-Pet\config.json`，找到 `mcp` 段，改成：
 
 ```json
 "mcp": {
