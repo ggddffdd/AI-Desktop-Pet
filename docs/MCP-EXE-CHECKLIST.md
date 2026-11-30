@@ -1,12 +1,17 @@
-# MCP 真机 EXE 验收清单（v0.86.0 — 会话复用已落地）
+# MCP 真机 EXE 验收清单（v0.86.0 — ✅ 会话复用已真机通过）
 
-> **✅ 2026-11-30 20:10 真机验收通过（v0.85.4）**：EXE 里对小伴说「用 MCP 的 list_directory 列
-> D:\AI-Desktop-Pet\docs」，语音确认→允许→`{"ok": true, ...}` 返回 docs 全部 30 个文件清单。
-> MCP 在 PyInstaller EXE 里「发现→挂载→确认→调用→回传」全链路打通，B 阶段闭环。
+> **✅ 2026-11-30 21:01 真机验收通过（v0.86.0，A 阶段闭环）**：同一会话里连续 3 次
+> 「列一下 D:\AI-Desktop-Pet\docs」全部 `{"ok": true}` 返回 30 文件清单，无 `Connection closed`、
+> 无超时。磁盘证据 `dist\AI-Desktop-Pet\mcp_server_stderr.log`：**全程只有 1 条 launch（21:01:06）**、
+> server 正常启动、无错误行；`app.log` 未生成（说明 discover/call 都没走失败路径）。
+> 即 3 轮调用共用同一个 npx 会话——会话复用真机生效。
+>
+> **✅ 2026-11-30 20:10 真机验收通过（v0.85.4，B 阶段闭环）**：EXE 里调用 `docs.list_directory`
+> 返回 docs 全部 30 个文件清单。MCP 在 PyInstaller EXE 里「发现→挂载→确认→调用→回传」全链路打通。
 >
 > **v0.86.0（A 阶段）改了底层会话管理**：同一 server 的多次调用复用同一个常驻会话。
 > 真机行为不变（确认框、工具名、回传都一样），但**连续多次调用不再每次重起 npx**，
-> 首次约 2.3s、之后每次约 4ms。这一版需要在真机上确认「连续调两次」不异常。
+> 首次约 2.3s、之后每次约 4ms。
 
 ## 通过过程（4 轮修复，全部是真实缺陷，非环境误报）
 
@@ -16,7 +21,7 @@
 | v0.85.2 | 报 `ExceptionGroup`（只有摘要） | `str(ExceptionGroup)` 不展开子异常；npm 缓存 12 条目损坏 | `_describe_exception` 展开 + npm cache verify |
 | v0.85.3 | 「本轮没有任何 mcp__ 工具」 | `enable_mcp` 先 unregister 再 discover，一次失败工具全丢 | 先 discover 成功再替换；失败写 app.log |
 | v0.85.4 | 工具在，call 报 `McpError: Connection closed` | windowed EXE 的 `sys.stderr` 无效，stdio 子进程 stderr 重定向到无效句柄→node 崩 | stdio errlog 显式落盘文件（诊断即修复） |
-| v0.86.0 | HTTP 会话堆积、stdio 每次冷启动 2.3s | 每次调用新建事件循环 + 新建会话 | 按 server 复用常驻会话（开关 `mcp.reuse_sessions`） |
+| v0.86.0 | HTTP 会话堆积、stdio 每次冷启动 2.3s | 每次调用新建事件循环 + 新建会话 | 按 server 复用常驻会话（开关 `mcp.reuse_sessions`）→ 21:01 真机 3 连调只起 1 进程 |
 
 代码侧判据：全量 2416 单测 + 变异 v0851 9/9；真 server E2E `tools/e2e_v086_session_reuse.py` 10/10。
 
