@@ -55,8 +55,19 @@ undo_receipt），恢复时按任务/步骤/幂等键对账。**对「十步任�
 > `task_resume` 把它写进续跑提示并标注「上次没有正常收尾」。
 > 验证：`tests/test_v088_journal.py` 20 条 + `tools/e2e_v088_journal_crash.py`
 > 17/17（真子进程 `os.kill -9` 后按任务号找回日志）+ 变异 9/9。详见 CHANGELOG
-> v0.88.0。**遗留**：真机「长任务中途关闭程序再继续」待手动验；`prune_journals`
-> 已实现但没接定时调用。
+> v0.88.0。
+>
+> **后续补齐（v0.88.1 / v0.88.2，2026-12-01）**：
+> ①`prune_journals` 接定时（启动 + 24h QTimer + 退出各清一次，保留 7 天），并加固成
+> **只删 `<任务号>__<短号>.jsonl` 命名**——`journal_dir()` 能被 `PET_JOURNAL_DIR`
+> 指向任意目录，只按 `*.jsonl` 通配会误删用户文件。
+> ②单测 20→**25 条**、变异 9→**14 点（14/14 全红）**。
+> ③**真机验证的真实结论**：在桌面上真跑了 4 轮对话（任务 361–364），一次都没生成
+> journal 文件——根因是模型全程走 MCP 外部工具、`planned_steps=0`，而 runtime 只在
+> **计划批准**时创建，这条路径没走到（顺带发现内置 `docs` MCP 只授权了 `docs` 一个
+> 目录）。改用更强的证据：`tools/_pyz_loader.py` 从 EXE 解出 `PYZ.pyz` + `MetaPathFinder`，
+> 在**包内字节码**环境跑完整生命周期，`tools/e2e_v088_packaged_journal.py` **25/25 PASS**。
+> **遗留**：让真实对话走到计划路径（改提示词或补 MCP 授权）后仍应补一次手动真机验证。
 
 ### 4. AgentRuntime 独立任务状态机（意见书核心主张） ⭐⭐
 
