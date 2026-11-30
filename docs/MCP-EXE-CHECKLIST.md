@@ -1,5 +1,12 @@
-# MCP 真机 EXE 验收清单（v0.86.0 — ✅ 会话复用已真机通过）
+# MCP 真机 EXE 验收清单（v0.86.1 — ✅ stderr 分段已真机生效）
 
+> **✅ 2026-11-30 22:34 真机验收通过（v0.86.1，分段标记真机生效）**：新对话里连调
+> 「列一下 D:\AI-Desktop-Pet\docs」返回 `{"ok": true}` + 30 文件清单，前两条排队后依次执行成功。
+> 磁盘证据 `dist\AI-Desktop-Pet\mcp_server_stderr.log`（481 B，22:34）：
+> **`[server=docs]` 分段标记 1 条 + `launch server=` 1 条**——**标记行确实由新代码在 launch 时写出**，
+> 这是 v0.86.1 改动在打包产物里生效的直接证据（旧包只会写 launch 行、没有 `[server=]` 前缀）；
+> `app.log` 未生成（无失败路径）。即「连续调用共用 1 个会话」与「errlog 分段」两条同时成立。
+>
 > **✅ 2026-11-30 21:01 真机验收通过（v0.86.0，A 阶段闭环）**：同一会话里连续 3 次
 > 「列一下 D:\AI-Desktop-Pet\docs」全部 `{"ok": true}` 返回 30 文件清单，无 `Connection closed`、
 > 无超时。磁盘证据 `dist\AI-Desktop-Pet\mcp_server_stderr.log`：**全程只有 1 条 launch（21:01:06）**、
@@ -9,9 +16,8 @@
 > **✅ 2026-11-30 20:10 真机验收通过（v0.85.4，B 阶段闭环）**：EXE 里调用 `docs.list_directory`
 > 返回 docs 全部 30 个文件清单。MCP 在 PyInstaller EXE 里「发现→挂载→确认→调用→回传」全链路打通。
 >
-> **v0.86.0（A 阶段）改了底层会话管理**：同一 server 的多次调用复用同一个常驻会话。
-> 真机行为不变（确认框、工具名、回传都一样），但**连续多次调用不再每次重起 npx**，
-> 首次约 2.3s、之后每次约 4ms。
+> **v0.86.1 改了 errlog 语义**：文件仍所有 stdio server 共用一个，但每条 launch 前打
+> `[server=xxx]` 分段标记；call 失败时只附**该 server 最后一段**，不再把别家的报错当自己的。
 
 ## 通过过程（4 轮修复，全部是真实缺陷，非环境误报）
 
@@ -22,12 +28,27 @@
 | v0.85.3 | 「本轮没有任何 mcp__ 工具」 | `enable_mcp` 先 unregister 再 discover，一次失败工具全丢 | 先 discover 成功再替换；失败写 app.log |
 | v0.85.4 | 工具在，call 报 `McpError: Connection closed` | windowed EXE 的 `sys.stderr` 无效，stdio 子进程 stderr 重定向到无效句柄→node 崩 | stdio errlog 显式落盘文件（诊断即修复） |
 | v0.86.0 | HTTP 会话堆积、stdio 每次冷启动 2.3s | 每次调用新建事件循环 + 新建会话 | 按 server 复用常驻会话（开关 `mcp.reuse_sessions`）→ 21:01 真机 3 连调只起 1 进程 |
+| v0.86.1 | A server 调用失败却附上 B server 的 stderr | errlog 共用一文件，`_tail_server_stderr()` 读整个文件尾部 | launch 时打 `[server=xxx]` 分段 + 读侧 `_extract_server_section` 只取本段 → 22:34 真机 errlog 出现标记行 |
 
-代码侧判据：全量 2416 单测 + 变异 v0851 9/9；真 server E2E `tools/e2e_v086_session_reuse.py` 10/10。
+代码侧判据：全量 2422 单测 + 变异 v0851 11/11；真 server E2E `tools/e2e_v086_session_reuse.py`（stdio）10/10
++ `tools/e2e_v0861_http_reuse.py`（streamable-http）10/10。
 
 > 历史说明（v0.85.1 时期）：下面第 0/1/2 步是当时的操作清单，现保留作对照；v0.85.4 已全通过。
 
-## 第 0 步：已自动验完（2026-11-30 16:47 打包后，不用你操作）
+## 第 0 步（v0.86.1）：已自动验完（2026-11-30 22:27 打包后，不用你操作）
+
+| 检查项 | 结果 |
+|---|---|
+| EXE 是新版本 | ✅ 22:27:09 构建，29,090,455 B |
+| zip | ✅ `AI-Desktop-Pet-0.86.1-win64.zip`，458,475,967 B |
+| 包内字节码含新符号 | ✅ 从 EXE 实解 PYZ（4466 模块）取 `app.mcp_client`，`_extract_server_section` / `_ERRLOG_MARK` / `_ERRLOG_NAME` / `_SessionPool` / `shutdown_sessions` / `_tail_server_stderr` 全部 present |
+| 包内 `mcp` 段 | ✅ `enabled=true`、`reuse_sessions=true`、servers=`['docs']` |
+| 包内 config 无明文密钥 | ✅ `api_key` 为空；明文密钥扫描 0 命中 |
+| 配置继承 | ✅ 6 个自定义键（agent/delegate/mcp/permissions/pet/system）原样保留 |
+| 桌面快捷方式 | ✅ 指向 `dist\AI-Desktop-Pet\AI-Desktop-Pet.exe`（fix_shortcut.py 独立复核） |
+| 真机 errlog 出现分段标记 | ✅ 22:34 调用后 `[server=docs]` × 1 + `launch server=` × 1（见文件顶部验收记录） |
+
+## 第 0 步（v0.85.1 存档，仅供对照）：已自动验完
 
 | 检查项 | 结果 |
 |---|---|
