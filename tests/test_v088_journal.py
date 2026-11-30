@@ -1,0 +1,371 @@
+"""事件日志落盘与崩溃续跑判据（v0.88.0）。
+
+改坏必红（每条都对应一个真实会犯的错）：
+1. **同步落盘**：append 之后不 close 也能从文件读到——若改成攒够再写、
+   或只在 close 时写，崩溃就丢最后几条关键事实，测试立刻红。
+2. **崩溃现场**：子进程写两条后被 SIGKILL/强杀，重启读回**一条不少**、
+   且被截断的半行能被跳过而不损坏前面的记录。
+3. **正常收尾标记**：走完正常路径会落 journal_closed；崩溃则没有——
+   续跑据此区分「做完了」和「崩了」，判错会把没做的步骤当完成。
+4. **精确续跑**：只凭日志就能算出每步该 skip / reobserve / pending /
+   replan，与内存里的 recover() 逐条一致（两边曾经各写一份判定而走样）。
+5. **序号接续**：崩溃后重启往同一文件续写，seq 必须接上去而不是从 1 重来，
+   否则按 seq 排序的对账会乱。
+6. **任务号关联**：日志文件名带 memory.db 的任务号，latest_journal 能凭
+   任务号找回最近的运行；任务 12 不能命中任务 123 的日志。
+7. **落盘失败不拖垮任务**：目录不可写时降级为纯内存，write_errors 计数，
+   任务照常推进（日志是旁路，不是主链路）。
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+
+# v0.88.0：日志目录必须隔离到临时目录。否则跑一次测试就在用户真实的
+# %LOCALAPPDATA%\AI-Desktop-Pet\journal 里留下文件（实测留了 17 个
+# unknown__*.jsonl 垃圾）。下面每个用例还会把 PET_JOURNAL_DIR 指向自己的
+# 临时目录，这里先兜底，防止导入期/漏设的路径写到用户目录。
+_ISOLATED_DIR = tempfile.mkdtemp(prefix="pet_journal_import_")
+os.environ["PET_JOURNAL_DIR"] = _ISOLATED_DIR
+
+from app import agent_runtime, workflow
+from app.action_result import normalize_action_result
+from app.agent_runtime import (
+    AgentRuntime,
+    EventJournal,
+    journal_path_for,
+    latest_journal,
+    recover_advice,
+)
+
+
+def make_plan(steps=None, scope="low_only"):
+    steps = steps or [
+        {"tool": "open_app", "arguments": {"app": "notepad"}, "value": {"app": "notepad"},
+         "label": "打开记事本", "source_index": 1, "depends_on": (), "on_fail": "abort",
+         "value_key": "app:notepad", "risk": "normal", "reason": "", "undoable": False},
+        {"tool": "append_text_file", "arguments": {"path": "x.txt", "content": "a"},
+         "value": {"path": "x.txt", "content": "a"}, "label": "追加", "source_index": 2,
+         "depends_on": (1,), "on_fail": "abort", "value_key": "file:x", "risk": "normal",
+         "reason": "", "undoable": True},
+        {"tool": "open_file", "arguments": {"path": "x.txt"}, "value": {"path": "x.txt"},
+         "label": "打开文件", "source_index": 3, "depends_on": (2,), "on_fail": "continue",
+         "value_key": "file:x", "risk": "normal", "reason": "", "undoable": False},
+    ]
+    return workflow.WorkflowPlan(steps, scope, len(steps))
+
+
+def ok_result(name="open_app", verified=True):
+    return normalize_action_result(name, "完成", verified=verified)
+
+
+class TempDirCase(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="pet_journal_")
+        # 每个用例独立隔离：journal_dir() 会读这个环境变量。
+        self._saved_env = os.environ.get("PET_JOURNAL_DIR")
+        os.environ["PET_JOURNAL_DIR"] = self.dir
+        self.addCleanup(self._restore_env)
+        self.addCleanup(shutil.rmtree, self.dir, True)
+
+    def _restore_env(self):
+        if self._saved_env is None:
+            os.environ.pop("PET_JOURNAL_DIR", None)
+        else:
+            os.environ["PET_JOURNAL_DIR"] = self._saved_env
+
+
+class PersistTests(TempDirCase):
+
+    def test_append_is_durable_without_close(self):
+        """不 close 也能在文件里读到——这就是「崩溃前最后一条必须落盘」。"""
+        path = os.path.join(self.dir, "t.jsonl")
+        journal = EventJournal("t", path=path)
+        journal.append("claim", source_index=1, idempotency_key="open_app#abc")
+        journal.append("verified", source_index=1, verification="verified",
+                       execution_status="executed")
+        # 故意不 close，模拟进程被强杀
+        with open(path, "r", encoding="utf-8") as handle:
+            rows = [json.loads(line) for line in handle if line.strip()]
+        self.assertEqual([row["kind"] for row in rows], ["claim", "verified"])
+        self.assertEqual(rows[0]["payload"]["idempotency_key"], "open_app#abc")
+
+    def test_seq_continues_after_reattach(self):
+        """重启后往同一文件续写，seq 接着上一条（不能从 1 重来）。"""
+        path = os.path.join(self.dir, "t.jsonl")
+        first = EventJournal("t", path=path)
+        first.append("claim", source_index=1)
+        first.append("verified", source_index=1, verification="verified")
+        first.close()
+
+        second = EventJournal("t", path=path)
+        event = second.append("claim", source_index=2)
+        self.assertEqual(event.seq, 3)
+        second.close()
+        loaded = EventJournal.load(path)
+        self.assertEqual([e["seq"] for e in loaded.events()], [1, 2, 3])
+
+    def test_truncated_tail_line_is_skipped(self):
+        """崩溃时最后一行可能只写了一半——跳过它但保留前面全部。"""
+        path = os.path.join(self.dir, "t.jsonl")
+        journal = EventJournal("t", path=path)
+        journal.append("claim", source_index=1)
+        journal.append("verified", source_index=1, verification="verified")
+        journal.close()
+        # 手工追加半行，等价于写盘途中断电
+        with open(path, "a", encoding="utf-8") as handle:
+            handle.write('{"seq": 3, "kind": "cla')
+        loaded = EventJournal.load(path)
+        self.assertEqual([e["kind"] for e in loaded.events()], ["claim", "verified"])
+
+    def test_task_id_round_trip_from_filename(self):
+        self.assertEqual(EventJournal._task_id_of("/x/42__a1b2c3d4.jsonl"), "42")
+        self.assertEqual(EventJournal._task_id_of("C:\\x\\7.jsonl"), "7")
+
+    def test_unwritable_path_degrades_to_memory(self):
+        """落盘失败不能让任务挂掉：降级纯内存 + 计 write_errors。"""
+        # 指向一个已存在的**文件**当目录 → makedirs 必失败
+        blocker = os.path.join(self.dir, "blocker")
+        with open(blocker, "w", encoding="utf-8") as handle:
+            handle.write("x")
+        journal = EventJournal("t")
+        self.assertEqual(journal.attach(os.path.join(blocker, "t.jsonl")), "")
+        event = journal.append("claim", source_index=1)
+        self.assertEqual(event.seq, 1)          # 内存照常
+        self.assertEqual(len(journal.events()), 1)
+        self.assertGreaterEqual(journal.write_errors, 1)
+
+
+class DiscoveryTests(TempDirCase):
+
+    def test_latest_journal_matches_exact_task_id(self):
+        """任务 12 不能命中任务 123 的日志（前缀匹配必须带分隔符）。"""
+        older = journal_path_for("12", "aaaa1111", self.dir)
+        newer = journal_path_for("123", "bbbb2222", self.dir)
+        for path in (older, newer):
+            EventJournal(os.path.basename(path).split("__")[0], path=path).append("plan")
+        self.assertEqual(latest_journal("123", self.dir), newer)
+        self.assertEqual(latest_journal("12", self.dir), older)
+        self.assertEqual(latest_journal("9", self.dir), "")
+
+    def test_latest_returns_most_recent_run(self):
+        first = journal_path_for("5", "run1", self.dir)
+        second = journal_path_for("5", "run2", self.dir)
+        EventJournal("5", path=first).append("plan")
+        EventJournal("5", path=second).append("plan")
+        os.utime(first, (1_000_000, 1_000_000))     # 明确把第一次运行做旧
+        self.assertEqual(latest_journal("5", self.dir), second)
+
+    def test_prune_only_removes_expired_in_folder(self):
+        old = journal_path_for("1", "old", self.dir)
+        fresh = journal_path_for("2", "fresh", self.dir)
+        EventJournal("1", path=old).append("plan")
+        EventJournal("2", path=fresh).append("plan")
+        os.utime(old, (1_000_000, 1_000_000))
+        removed = agent_runtime.prune_journals(self.dir, keep_days=1)
+        self.assertEqual(removed, 1)
+        self.assertFalse(os.path.exists(old))
+        self.assertTrue(os.path.exists(fresh))
+
+
+class NormalFinishTests(TempDirCase):
+
+    def test_finish_writes_closed_marker(self):
+        path = os.path.join(self.dir, "t.jsonl")
+        rt = AgentRuntime("run-1", make_plan(), journal=EventJournal("run-1", path=path))
+        rt.claim(1)
+        rt.complete(1, ok_result(verified=True))
+        rt.finish("completed", "")
+        rt.close_journal()
+        kinds = [e["kind"] for e in EventJournal.load(path).events()]
+        self.assertIn("task_end", kinds)
+        self.assertEqual(kinds[-1], "journal_closed")
+
+    def test_bind_without_task_id_writes_nothing(self):
+        """没有任务号就不落盘——``unknown__*.jsonl`` 续跑永远找不到，
+        只会往用户目录堆垃圾（实测堆了 17 个），必须如实返回空串。"""
+        rt = AgentRuntime("abcdef0123456789", make_plan())
+        try:
+            self.assertEqual(rt.bind_task(""), "")
+            self.assertEqual(rt.journal.path, "")
+            self.assertEqual(
+                [p for p in os.listdir(self.dir) if p.endswith(".jsonl")], []
+            )
+            # 内存里照常有事件，只是没落盘
+            self.assertIn("plan", [e["kind"] for e in rt.journal.events()])
+        finally:
+            rt.close_journal()
+
+    def test_bind_task_uses_task_label_and_short_run_id(self):
+        rt = AgentRuntime("abcdef0123456789", make_plan())
+        path = rt.bind_task("77")
+        try:
+            self.assertTrue(os.path.basename(path).startswith("77__abcdef01"))
+            self.assertEqual(rt.task_label, "77")
+            loaded = EventJournal.load(path)
+            kinds = [e["kind"] for e in loaded.events()]
+            # 绑定前已经产生的 plan 事件必须补写进文件，否则续跑少了对账基准
+            self.assertIn("plan", kinds)
+            self.assertIn("run_attach", kinds)
+            attach = loaded.of_kind("run_attach")[0]
+            self.assertEqual(attach["payload"]["task_label"], "77")
+            self.assertEqual(attach["payload"]["run_id"], "abcdef0123456789")
+        finally:
+            rt.close_journal()
+            if os.path.exists(path):
+                os.remove(path)
+
+
+class CrashRecoveryTests(TempDirCase):
+    """真崩溃：子进程写日志写到一半被强杀，父进程重启读回。"""
+
+    def test_killed_process_keeps_every_flushed_event(self):
+        path = os.path.join(self.dir, "crash.jsonl")
+        script = textwrap.dedent("""
+            import os, sys
+            sys.path.insert(0, %r)
+            from app.agent_runtime import EventJournal
+            journal = EventJournal("crash", path=%r)
+            journal.append("plan", steps=3)
+            journal.append("claim", source_index=1, idempotency_key="open_app#dead")
+            print("ready", flush=True)
+            os.kill(os.getpid(), 9)
+        """) % (os.path.dirname(os.path.dirname(os.path.abspath(__file__))), path)
+        proc = subprocess.run(
+            [sys.executable, "-c", script], capture_output=True, text=True, timeout=60
+        )
+        self.assertNotEqual(proc.returncode, 0, "子进程应当被强杀")
+        events = EventJournal.load(path).events()
+        self.assertEqual([e["kind"] for e in events], ["plan", "claim"])
+        # 崩了 → 没有 journal_closed，续跑必须能看出「没正常收尾」
+        self.assertNotIn("journal_closed", [e["kind"] for e in events])
+
+    def test_recover_advice_needs_no_memory_state(self):
+        """只凭日志算出建议——这正是崩溃后唯一还剩的东西。"""
+        path = os.path.join(self.dir, "t.jsonl")
+        rt = AgentRuntime("run", make_plan(), journal=EventJournal("run", path=path))
+        rt.claim(1)
+        rt.complete(1, ok_result(verified=True))
+        rt.claim(2)                        # 认领后崩溃：第 2 步结果不明
+        rt.journal.close()
+
+        # 全新进程视角：不碰 rt 的任何内存字典
+        events = EventJournal.load(path).events()
+        advice = {s["source_index"]: s["action"]
+                  for s in recover_advice(make_plan().steps, events)}
+        self.assertEqual(advice[1], "skip")        # 已验证 → 跳过
+        self.assertEqual(advice[2], "reobserve")   # 认领未完成 → 先核对
+        self.assertEqual(advice[3], "pending")     # 没动过 → 可以执行
+
+    def test_recover_matches_memory_path(self):
+        """日志重建与内存 recover() 必须逐条一致（两边走样就会重放副作用）。"""
+        path = os.path.join(self.dir, "t.jsonl")
+        rt = AgentRuntime("run", make_plan(), journal=EventJournal("run", path=path))
+        rt.claim(1)
+        rt.complete(1, ok_result(verified=True))
+        rt.claim(2)
+        rt.complete(2, ok_result(verified=False))
+        from_memory = rt.recover()["steps"]
+        from_log = recover_advice(make_plan().steps, EventJournal.load(path).events())
+        self.assertEqual(from_memory, from_log)
+
+    def test_failed_before_execution_is_pending_not_replay(self):
+        """执行前就失败（用户拒绝）→ pending，可重新执行；
+        已执行但没验证 → reobserve，绝不重放。"""
+        events = [
+            {"kind": "claim", "payload": {"source_index": 1, "idempotency_key": "k1"}},
+            {"kind": "result", "payload": {"source_index": 1, "execution_status": "failed",
+                                           "verification": "failed"}},
+            {"kind": "claim", "payload": {"source_index": 2, "idempotency_key": "k2"}},
+            {"kind": "result", "payload": {"source_index": 2, "execution_status": "executed",
+                                           "verification": "unverifiable"}},
+        ]
+        advice = {s["source_index"]: s["action"]
+                  for s in recover_advice(make_plan().steps, events)}
+        self.assertEqual(advice[1], "pending")
+        self.assertEqual(advice[2], "reobserve")
+
+    def test_reobserved_met_skips_and_not_met_replans(self):
+        events = [
+            {"kind": "reobserved", "payload": {"source_index": 1, "verdict": "met"}},
+            {"kind": "reobserved", "payload": {"source_index": 2, "verdict": "not_met"}},
+            {"kind": "reobserved", "payload": {"source_index": 3, "verdict": "unknown"}},
+        ]
+        advice = {s["source_index"]: s["action"]
+                  for s in recover_advice(make_plan().steps, events)}
+        self.assertEqual(advice[1], "skip")
+        self.assertEqual(advice[2], "replan")
+        self.assertEqual(advice[3], "pending")
+
+
+class ResumePromptTests(TempDirCase):
+
+    def _runtime(self, task_id="31"):
+        path = journal_path_for(task_id, "run", self.dir)
+        rt = AgentRuntime("run", make_plan(), journal=EventJournal("run", path=path))
+        return rt, path
+
+    def test_prompt_contains_journal_reconciliation(self):
+        from app import task_resume
+        rt, path = self._runtime()
+        rt.claim(1)
+        rt.complete(1, ok_result(verified=True))
+        rt.claim(2)
+        rt.journal.close()
+
+        plan = {"title": "写文件", "steps": [
+            {"tool": s["tool"], "label": s["label"], "source_index": s["source_index"]}
+            for s in make_plan().steps
+        ]}
+        advice = task_resume.load_journal_advice("31", plan, journal_path=path)
+        self.assertEqual(len(advice["steps"]), 3)
+        self.assertTrue(advice["crashed"], "没有 journal_closed 必须判为崩溃")
+
+        text = task_resume.format_journal_advice(advice, plan)
+        self.assertIn("事件日志对账", text)
+        self.assertIn("不要重放", text)
+        self.assertIn("没有正常收尾", text)
+        squashed = "".join(text.split())
+        self.assertIn("第1步打开记事本：已完成并核对过，不要重放".replace(" ", ""), squashed)
+
+    def test_prompt_without_journal_says_so_honestly(self):
+        from app import task_resume
+        advice = task_resume.load_journal_advice("999", {"steps": []},
+                                                 journal_path=os.path.join(self.dir, "none"))
+        self.assertEqual(advice["steps"], [])
+        self.assertTrue(advice["reason"])
+        self.assertEqual(task_resume.format_journal_advice(advice, {}), "")
+
+    def test_normal_finish_is_not_reported_as_crash(self):
+        from app import task_resume
+        rt, path = self._runtime("32")
+        rt.claim(1)
+        rt.complete(1, ok_result(verified=True))
+        rt.finish("completed", "")
+        rt.close_journal()
+        advice = task_resume.load_journal_advice("32", {}, journal_path=path)
+        self.assertFalse(advice["crashed"])
+        text = task_resume.format_journal_advice(advice, {})
+        self.assertNotIn("没有正常收尾", text)
+
+    def test_build_resume_prompt_accepts_advice(self):
+        from app import task_resume
+        rt, path = self._runtime("33")
+        rt.claim(1)
+        rt.complete(1, ok_result(verified=True))
+        rt.journal.close()
+        advice = task_resume.load_journal_advice("33", {}, journal_path=path)
+        text = task_resume.build_resume_prompt(
+            {"id": 33, "goal": "把数据写进表格"}, [], {}, journal_advice=advice
+        )
+        self.assertIn("把数据写进表格", text)
+        self.assertIn("事件日志对账", text)
+        self.assertLessEqual(len(text), task_resume.MAX_RESUME_PROMPT_CHARS)
+
+
+if __name__ == "__main__":
+    unittest.main()

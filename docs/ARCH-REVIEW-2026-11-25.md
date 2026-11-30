@@ -47,6 +47,17 @@ v0.12.0 只做了「凭据不丢 + 警告可见」，但三类结果并存的结
 undo_receipt），恢复时按任务/步骤/幂等键对账。**对「十步任务中途崩溃可续跑」
 是刚需**，比现在的「读日志让模型重新猜」强得多。
 
+> **✅ 已落地（v0.88.0，2026-12-01）**：`EventJournal` 每条事件 write+flush+fsync
+> 同步落盘到 `%LOCALAPPDATA%\AI-Desktop-Pet\journal\<任务号>__<短号>.jsonl`，
+> 跳过被截断的末行、重启后 seq 接续；`AgentRuntime.bind_task()` 把 uuid 运行号与
+> memory.db 任务号绑上（没任务号不落盘）；续跑改用纯函数 `recover_advice()` **只凭
+> 事件序列**算逐步建议（skip/replan/reobserve/pending），不再依赖内存字典，
+> `task_resume` 把它写进续跑提示并标注「上次没有正常收尾」。
+> 验证：`tests/test_v088_journal.py` 20 条 + `tools/e2e_v088_journal_crash.py`
+> 17/17（真子进程 `os.kill -9` 后按任务号找回日志）+ 变异 9/9。详见 CHANGELOG
+> v0.88.0。**遗留**：真机「长任务中途关闭程序再继续」待手动验；`prune_journals`
+> 已实现但没接定时调用。
+
 ### 4. AgentRuntime 独立任务状态机（意见书核心主张） ⭐⭐
 
 把「模型工具循环」和「任务调度」拆开：Scheduler 消费 workflow.actionable_steps()，

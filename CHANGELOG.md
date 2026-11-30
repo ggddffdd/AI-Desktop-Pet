@@ -1,5 +1,78 @@
 # 更新日志
 
+## v0.88.0 — 2026-12-01 — 事件日志落盘：十步任务中途崩溃可精确续跑
+
+补上架构审查第 3 项的最后一块。`EventJournal` 与 `recover()` 早就写好并有单测，
+但**生产侧零调用方**——`grep "journal\." app/ai_client.py` 零命中。更关键的是
+`recover()` 读的是 `self._results` / `self._observed` 两个**内存字典**：进程一崩
+就全空，所有步骤退化成 pending/reobserve，「精确续跑」名存实亡。
+
+### 一、每条事件同步落盘（崩溃前最后一条必须写进磁盘）
+
+`EventJournal` 加 `attach(path)` / `close()` / `load(path)`：
+
+- **每条 append 都 write + flush + os.fsync**。崩溃（断电、强杀、蓝屏）不会给
+  收尾机会，内存里最后几条正好是「哪一步认领了、哪一步执行完了」的关键事实。
+  一条事件几十字节，实测对动作节奏无可感知影响。
+- **跳过被截断的末行**：写盘途中断电会留下半行 JSON，读回时丢掉它但保留前面全部
+  ——整份放弃等于把崩溃现场全扔了。
+- **seq 接着上次续写**：重启往同一文件写时序号从已有最大值往后接，否则按 seq
+  排序的对账会乱。
+- **落盘失败不拖垮任务**：目录不可写 → 降级纯内存 + `write_errors` 计数。日志是
+  旁路，不是主链路。
+
+### 二、任务号关联（这是续跑能接上的前提）
+
+`AgentRuntime` 的 `task_id` 是 `uuid.uuid4().hex`，与 memory.db 的 `tasks.id`
+不是一回事。日志若按 uuid 命名，重启后凭任务号永远找不回。做法：
+
+- `AgentRuntime(task_label=...)` 接收对外任务号，`bind_task(task_id)` 把日志落到
+  `<任务号>__<本次运行短号>.jsonl`（同一任务多次续跑各留一份，互不覆盖）；
+- `latest_journal(task_id)` 按 `任务号__` 前缀找最近一次运行，带分隔符避免
+  任务 12 命中任务 123；
+- **没有任务号就不落盘**——`unknown__*.jsonl` 续跑永远用不到，只会堆垃圾
+  （实测踩过：单元测试在用户真实 AppData 里留了 17 个这样的文件，已清进回收站）。
+- 计划一批准（`ai_client._request_plan`）就 `bind_task` 并立即 attach；`ChatWorker`
+  所有退出路径（正常/取消/异常/预算到顶）都在 `finally` 里 `close_journal()`，
+  正常收尾会多落一条 `journal_closed`——**续跑据此区分「跑完了」和「崩了」**。
+
+### 三、续跑改为按日志逐步对账（不再让模型猜进度）
+
+- 新增纯函数 `recover_advice(steps, events)`：**只凭事件序列**算每步建议，
+  优先级 skip > replan > pending(执行前失败) > reobserve > pending；
+  `AgentRuntime.recover()` 改为复用同一函数——两边各写一份判定曾经走过样。
+- `task_resume.load_journal_advice()` + `format_journal_advice()`：续跑提示里插入
+  一段「事件日志对账」，逐步写明「已完成不要重放 / 结果不确定先核对 / 没达成换做法 /
+  还没执行」，崩过的话明确写「上次没有正常收尾，之后的进展未知」。
+- 读不到日志一律如实说原因（没有该任务的日志 / 文件读失败 / 日志是空的），
+  绝不编造进度让模型以为已经做完了什么。
+
+### 四、验证
+
+- 新增 `tests/test_v088_journal.py` **20 条**：同步落盘、截断末行、seq 接续、
+  任务号往返、无任务号不落盘、降级内存、路径发现不误配、正常收尾标记、
+  日志重建与内存判定逐条一致、执行前失败判 pending（不重放）、提示文案。
+- 新增 `tools/e2e_v088_journal_crash.py` **17/17 PASS**：**真子进程跑真 AgentRuntime
+  → 当场 `os.kill(pid, 9)` → 父进程按任务号找回日志**。验到崩溃时 5 条事件一条不少、
+  续跑建议正是 skip/reobserve/pending、`crashed=True`、提示不含 base64、重启续写
+  seq 接在崩溃之后且原有事件未被覆盖。
+- 变异 `tools/mutation_check_v088.py` **9/9 全红**（不落盘 / 不 flush / 不补写历史 /
+  半行就整份放弃 / 认领未完成判 pending / 崩溃恒 False / 不写 run_attach /
+  seq 不接续 / 无任务号也落盘），还原后回绿。
+- 全量回归 **1859 条**（`test_a*`~`test_w*` 分段）：全部通过，仅 `test_p*.py`
+  4 条 `setUpClass` error——**已用 `git worktree` 在改动前的 HEAD 上复现同样 4 条**，
+  根因是前面某个测试先建了 `QCoreApplication`，导致 `QApplication.instance()`
+  返回它、缺 `setQuitOnLastWindowClosed`，属既有的批量跑相互干扰，与本次无关。
+- 顺带：`PET_JOURNAL_DIR` 环境变量让测试把日志写进临时目录。实测改造前跑一次测试
+  就在用户 `%LOCALAPPDATA%\AI-Desktop-Pet\journal` 留 17 个文件，改造后残留为 0。
+
+### 五、这版没解决的
+
+- **真机对话验证**：沙箱拉起 EXE 会被回收，需手动拉起后跑一次「长任务中途关掉
+  程序再点继续」，看续跑提示是否按日志对账。代码路径已由 E2E 覆盖，真机待验。
+- 日志保留策略已有 `prune_journals(keep_days=7)` 但**没有定时调用**，需要接进
+  启动流程或用托盘定时器，否则文件会慢慢堆积（单个文件几 KB，短期无压力）。
+
 ## v0.87.0 — 2026-11-30 — 跨软件工作流编排 E2E（补 PHASE3 短板③ 验收缺口）+ 修「重新确认」断链
 
 补 PHASE3 短板③ 的验收缺口，并在这条链上抓到一个**从上线起就没走通过**的真缺陷。

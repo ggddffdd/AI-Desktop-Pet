@@ -123,6 +123,89 @@ def _short(text, limit):
     return text
 
 
+# v0.88.0：事件日志里的动作 → 续跑提示用的状态词
+_JOURNAL_STATE_LABELS = {
+    "skip": "已完成并核对过，不要重放",
+    "replan": "核对显示没达成，需要换做法",
+    "reobserve": "执行过但结果不确定，先核对再决定",
+    "pending": "还没执行",
+}
+
+
+def load_journal_advice(task_id, plan=None, journal_path=""):
+    """读该任务最近一次运行的事件日志，算出每步的恢复建议（v0.88.0）。
+
+    这是「崩溃后精确续跑」的入口：日志是每条同步 fsync 落盘的，进程被强杀/
+    断电也不会丢已写部分，重启后凭任务号就能找回。
+
+    返回 ``{"path": 实际文件, "crashed": 是否没走正常收尾, "steps": [...],
+    "reason": 读不到时的原因}``；读不到一律返回空 steps + 如实 reason，
+    绝不编造进度让模型以为已经做完了什么。
+    """
+    from . import agent_runtime
+
+    task_id = str(task_id or "").strip()
+    if not task_id:
+        return {"path": "", "crashed": False, "steps": [], "reason": "没有任务号"}
+    path = str(journal_path or "").strip() or agent_runtime.latest_journal(task_id)
+    if not path:
+        return {"path": "", "crashed": False, "steps": [],
+                "reason": "这台机器上还没有该任务的事件日志"}
+    try:
+        journal = agent_runtime.EventJournal.load(path)
+    except Exception as exc:
+        return {"path": path, "crashed": False, "steps": [],
+                "reason": f"事件日志读取失败：{type(exc).__name__}: {exc}"}
+    events = journal.events()
+    if not events:
+        return {"path": path, "crashed": False, "steps": [],
+                "reason": "事件日志是空的（可能刚建立就中断了）"}
+    plan_steps = []
+    if isinstance(plan, dict) and isinstance(plan.get("steps"), list):
+        plan_steps = [step for step in plan["steps"] if isinstance(step, dict)]
+    # 日志里的 plan 事件带步骤数；计划体本身以 SQLite 存的为准（更完整）。
+    steps = agent_runtime.recover_advice(plan_steps, events)
+    crashed = not any(str(e.get("kind", "")) == "journal_closed" for e in events)
+    return {"path": path, "crashed": crashed, "steps": steps, "reason": ""}
+
+
+def format_journal_advice(advice, plan=None):
+    """把事件日志对账结果排成给模型看的一段话（无结论时返回空串）。"""
+    if not isinstance(advice, dict):
+        return ""
+    steps = [s for s in (advice.get("steps") or []) if isinstance(s, dict)]
+    if not steps:
+        return ""
+    labels = []
+    plan_steps = []
+    if isinstance(plan, dict) and isinstance(plan.get("steps"), list):
+        plan_steps = plan["steps"]
+    for index, step in enumerate(steps[:20], 1):
+        source = int(step.get("source_index", 0) or 0)
+        label = ""
+        for candidate in plan_steps:
+            if isinstance(candidate, dict) and int(candidate.get("source_index", 0) or 0) == source:
+                label = str(candidate.get("label", "") or candidate.get("tool", "") or "")
+                break
+        action = str(step.get("action", "") or "")
+        state = _JOURNAL_STATE_LABELS.get(action, action or "未知")
+        labels.append(f"第 {source} 步 {_short(label, 80) or '（未命名）'}：{state}")
+    parts = [
+        "事件日志对账（本机逐条同步落盘，崩溃也不丢；来自日志不是模型猜测）：",
+        "\n".join(labels),
+    ]
+    if bool(advice.get("crashed")):
+        parts.append(
+            "上次运行**没有正常收尾**（进程被关闭或机器重启），"
+            "所以上面的状态是最后一条已落盘的事实，之后的进展未知。"
+        )
+    parts.append(
+        "请严格按这份对账继续：标「已完成」的绝不重放；标「结果不确定」的先核对真实状态；"
+        "标「没达成」的先说明情况再换做法。"
+    )
+    return "\n".join(parts)
+
+
 def _format_plan(plan, actions=None):
     if not isinstance(plan, dict):
         return ""
@@ -192,8 +275,13 @@ def _format_actions(actions):
     return completed, other
 
 
-def build_resume_prompt(task, actions=None, plan=None):
-    """Build a compact resume instruction from one interrupted task row."""
+def build_resume_prompt(task, actions=None, plan=None, journal_advice=None):
+    """Build a compact resume instruction from one interrupted task row.
+
+    ``journal_advice``（v0.88.0）：``load_journal_advice()`` 的结果。带上它就
+    从「读日志让模型自己猜进度」升级成「按事件日志逐步对账」——每一步该跳过、
+    该核对还是该重做都是确定的，不再依赖模型从动作摘要里推测。
+    """
     task = task if isinstance(task, dict) else {}
     goal = _short(task.get("goal", ""), 2000)
     title = _short(task.get("plan_title", ""), 200)
@@ -224,6 +312,9 @@ def build_resume_prompt(task, actions=None, plan=None):
         parts.append("上次任务结束的原因（系统记录，供参考）：\n" + error)
     if title or plan_text:
         parts.append("上次计划：\n" + (plan_text or title))
+    journal_text = format_journal_advice(journal_advice, plan)
+    if journal_text:
+        parts.append(journal_text)
     if resume_choice in {"continue", "restart"}:
         parts.append(
             "上次处理选择："

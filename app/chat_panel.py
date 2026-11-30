@@ -865,7 +865,7 @@ class ChatPanel(QWidget):
         self._prefetched = (list(worker.paths), blocks, notes)
 
     def _start_worker(self, messages, model_override=None, resume_blocked=None,
-                      resume_blocked_keys=None):
+                      resume_blocked_keys=None, task_label=None):
         """Start one agent turn; callers have already created the task row."""
         agent = self.config.get("agent", {})
         self._reset_stream()
@@ -888,6 +888,8 @@ class ChatPanel(QWidget):
             self.config, messages, memory_store=self.memory,
             model_override=model_override, resume_blocked=resume_blocked,
             resume_blocked_keys=resume_blocked_keys, observer=observer,
+            # v0.88.0：事件日志按对外任务号命名，崩溃后凭它精确续跑。
+            task_label=task_label if task_label is not None else self.current_task_id,
         )
         self.worker.finished_ok.connect(self._on_ok)
         self.worker.finished_err.connect(self._on_err)
@@ -948,7 +950,13 @@ class ChatPanel(QWidget):
         except Exception:
             pass
         plan = task_resume.parse_plan(task.get("plan_json"))
-        prompt = task_resume.build_resume_prompt(task, actions, plan)
+        # v0.88.0：读该任务最近一次运行的事件日志（每条同步落盘，崩溃也不丢），
+        # 按日志逐步对账——哪些步骤已完成、哪些结果不确定、哪些还没做都是确定的，
+        # 不再靠模型从动作摘要里猜进度。
+        journal_advice = task_resume.load_journal_advice(task_id, plan)
+        prompt = task_resume.build_resume_prompt(
+            task, actions, plan, journal_advice=journal_advice
+        )
         env_text = self._current_env_text()
         messages = ai_client.build_messages(self.config, prompt, [], env_text)
         # v0.48.0（自检 B14）：带参数指纹的动作行按「工具 + 参数」封禁，
@@ -959,9 +967,22 @@ class ChatPanel(QWidget):
             f"↻ 继续任务 #{task_id}：{goal[:120]}；已执行过的动作不会自动重放，"
             "新的电脑操作仍需确认。"
         )
+        journal_hint = ""
+        if journal_advice.get("steps"):
+            journal_hint = (
+                f"事件日志对账 {len(journal_advice['steps'])} 步"
+                + ("（上次是崩溃/强退，之后的进展未知）"
+                   if journal_advice.get("crashed") else "")
+                + "。"
+            )
+        elif journal_advice.get("reason"):
+            journal_hint = f"没有可用的事件日志（{journal_advice['reason']}），按动作记录续跑。"
+        if journal_hint:
+            self.append_status(journal_hint)
         try:
             self._start_worker(
-                messages, resume_blocked=blocked, resume_blocked_keys=blocked_keys
+                messages, resume_blocked=blocked, resume_blocked_keys=blocked_keys,
+                task_label=task_id,
             )
         except Exception as exc:
             self._finish_task("failed", f"续跑启动失败：{exc}")

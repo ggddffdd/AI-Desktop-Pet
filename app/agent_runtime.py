@@ -32,14 +32,80 @@ v0.14.0 阶段 2（观察闭环）：
 """
 from __future__ import annotations
 
+import glob
 import json
+import os
 import threading
 import time
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterable, List, Optional
 
 from . import workflow
 from .action_result import ActionResult, idempotency_key
+
+# v0.88.0：事件日志落盘目录。与 memory.db / key.dat 同在 LOCALAPPDATA 下，
+# 只存本机；日志里绝不含截图 base64（见 test_journal_jsonl_no_base64）。
+JOURNAL_DIR_NAME = "journal"
+JOURNAL_FILE_SUFFIX = ".jsonl"
+
+
+def journal_dir() -> str:
+    """事件日志目录（不存在时由 attach 创建）。
+
+    ``PET_JOURNAL_DIR`` 可覆盖——测试靠它把日志写进临时目录，绝不污染用户
+    真实的 LOCALAPPDATA（v0.88.0 实测踩过：单元测试在用户目录留了一堆
+    ``unknown__*.jsonl`` 垃圾）。
+    """
+    override = os.environ.get("PET_JOURNAL_DIR", "").strip()
+    if override:
+        return override
+    base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+    return os.path.join(base, "AI-Desktop-Pet", JOURNAL_DIR_NAME)
+
+
+def journal_path_for(task_id: str, run_id: str, directory: Optional[str] = None) -> str:
+    """``<任务号>__<本次运行短号>.jsonl``：同一任务多次续跑各留一份，互不覆盖。"""
+    name = f"{str(task_id or 'unknown')}__{str(run_id or 'run')}{JOURNAL_FILE_SUFFIX}"
+    return os.path.join(directory or journal_dir(), name)
+
+
+def latest_journal(task_id: str, directory: Optional[str] = None) -> str:
+    """该任务最近一次运行的事件文件（崩溃那次就是最新的）；没有返回空串。
+
+    只按文件名前缀匹配 ``<任务号>__``，避免任务 12 命中 123 的日志。
+    """
+    prefix = f"{str(task_id or 'unknown')}__"
+    folder = directory or journal_dir()
+    try:
+        candidates = glob.glob(os.path.join(folder, prefix + "*" + JOURNAL_FILE_SUFFIX))
+    except OSError:
+        return ""
+    candidates = [path for path in candidates if os.path.basename(path).startswith(prefix)]
+    if not candidates:
+        return ""
+    try:
+        return max(candidates, key=lambda path: os.path.getmtime(path))
+    except OSError:
+        return ""
+
+
+def prune_journals(directory: Optional[str] = None, keep_days: float = 7.0) -> int:
+    """删掉过期日志文件，返回删除个数。只删本目录下的 .jsonl，绝不递归。"""
+    folder = directory or journal_dir()
+    cutoff = time.time() - max(0.0, float(keep_days)) * 86400.0
+    removed = 0
+    try:
+        paths = glob.glob(os.path.join(folder, "*" + JOURNAL_FILE_SUFFIX))
+    except OSError:
+        return 0
+    for path in paths:
+        try:
+            if os.path.getmtime(path) < cutoff:
+                os.remove(path)
+                removed += 1
+        except OSError:
+            continue
+    return removed
 
 
 @dataclass
@@ -63,14 +129,87 @@ class TaskEvent:
 
 
 class EventJournal:
-    """内存追加式事件日志（可序列化落盘；默认 500 条上限防无限增长）。"""
+    """追加式事件日志：内存一份 + 可选同步落盘（v0.88.0）。
 
-    def __init__(self, task_id: str, max_events: int = 500):
+    落盘为什么必须**每条 flush**：崩溃（断电、强杀、蓝屏）不会给我们收尾机会，
+    内存里最后几条正好是「哪一步认领了、哪一步执行完了」的关键事实。因此
+    ``append`` 在持锁状态下 write + flush + os.fsync，宁可慢也不丢——一条事件
+    只有几十字节，实测对动作节奏没有可感知影响。
+
+    为什么保留 ``max_events`` 上限：内存只留最近 N 条防无限增长；**落盘文件
+    不做截断**，续跑对账读的是完整文件，两者用途不同。
+    """
+
+    def __init__(self, task_id: str, max_events: int = 500, path: Optional[str] = None):
         self.task_id = str(task_id or "")
         self.max_events = max(10, int(max_events or 500))
         self._events: List[TaskEvent] = []
         self._seq = 0
-        self._lock = threading.Lock()
+        # 必须可重入：attach() 持锁后要调 close()，而 close() 自己也要加锁；
+        # 用普通 Lock 会把自己锁死（v0.88.0 实测：测试挂死无输出）。
+        self._lock = threading.RLock()
+        self._path = ""
+        self._fh = None
+        self._write_errors = 0
+        # 崩溃后继续写同一个文件时序号要接着上一条，否则续跑按 seq 排序会错。
+        if path:
+            self.attach(path)
+
+    # ---- 落盘 ---------------------------------------------------------
+    @property
+    def path(self) -> str:
+        return self._path
+
+    def attach(self, path: str) -> str:
+        """打开（或新建）事件文件并接着已有序号续写。返回实际路径。
+
+        打不开就降级为纯内存（``path`` 保持空串、``write_errors`` 计数），
+        绝不让日志写失败拖垮任务本身——日志是旁路，不是主链路。
+        """
+        path = str(path or "").strip()
+        if not path:
+            return ""
+        with self._lock:
+            self.close()
+            self._path = path
+            try:
+                os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+                existing = self._read_file(path)
+                if existing:
+                    self._seq = max(int(e.get("seq", 0) or 0) for e in existing)
+                self._fh = open(path, "a", encoding="utf-8", newline="\n")
+            except OSError:
+                self._path = ""
+                self._fh = None
+                self._write_errors += 1
+                return ""
+            # 绑定之前产生的事件（典型是计划批准那一刻的 plan 事件）只存在内存里。
+            # 不补写的话，续跑读文件看不到「原计划是什么」，对账就少了基准。
+            self._backfill_locked(existing)
+            return self._path
+
+    def _backfill_locked(self, existing: List[Dict[str, Any]]):
+        """把内存里还没落盘的事件补写到文件（按 seq 去重，不重写已有行）。"""
+        handle = self._fh
+        if handle is None:
+            return
+        written = {int(e.get("seq", 0) or 0) for e in existing}
+        for event in self._events:
+            if event.seq in written:
+                continue
+            self._persist_locked(event)
+
+    def close(self):
+        """关掉文件句柄（任务收尾/进程退出时调用；可重复调用）。"""
+        with self._lock:
+            handle = self._fh
+            self._fh = None
+            if handle is not None:
+                try:
+                    handle.flush()
+                    handle.close()
+                except OSError:
+                    pass
 
     def append(self, kind: str, **payload) -> TaskEvent:
         with self._lock:
@@ -85,7 +224,77 @@ class EventJournal:
             self._events.append(event)
             if len(self._events) > self.max_events:
                 self._events.pop(0)
+            self._persist_locked(event)
             return event
+
+    def _persist_locked(self, event: TaskEvent):
+        handle = self._fh
+        if handle is None:
+            return
+        try:
+            handle.write(json.dumps(event.to_dict(), ensure_ascii=False) + "\n")
+            handle.flush()
+            # fsync 才能挡住「进程活着但机器断电」；Windows 上非管理员也允许。
+            os.fsync(handle.fileno())
+        except (OSError, ValueError):
+            self._write_errors += 1
+            # 写坏了就摘掉句柄，避免每条事件都刷异常拖慢主链路。
+            self._fh = None
+            try:
+                handle.close()
+            except OSError:
+                pass
+
+    @staticmethod
+    def _read_file(path: str) -> List[Dict[str, Any]]:
+        """读 JSONL；**跳过被截断的末行**（崩溃时最后一条可能只写了一半）。"""
+        rows: List[Dict[str, Any]] = []
+        try:
+            with open(path, "r", encoding="utf-8") as handle:
+                for line in handle:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        value = json.loads(line)
+                    except (ValueError, TypeError):
+                        continue          # 半行 = 崩溃现场，丢掉但保留前面全部
+                    if isinstance(value, dict):
+                        rows.append(value)
+        except OSError:
+            return []
+        return rows
+
+    @classmethod
+    def load(cls, path: str, task_id: str = "", max_events: int = 500) -> "EventJournal":
+        """从文件重建一个**不再写入**的日志对象（供续跑对账读历史）。"""
+        journal = cls(task_id or EventJournal._task_id_of(path), max_events=max_events)
+        rows = sorted(cls._read_file(path), key=lambda e: int(e.get("seq", 0) or 0))
+        with journal._lock:
+            for row in rows[-journal.max_events:]:
+                journal._events.append(TaskEvent(
+                    seq=int(row.get("seq", 0) or 0),
+                    task_id=str(row.get("task_id", "") or journal.task_id),
+                    kind=str(row.get("kind", "") or ""),
+                    payload=dict(row.get("payload") or {}),
+                    at=float(row.get("at", 0.0) or 0.0),
+                ))
+            journal._seq = max((e.seq for e in journal._events), default=0)
+        journal._path = str(path or "")
+        return journal
+
+    @staticmethod
+    def _task_id_of(path: str) -> str:
+        """``<任务号>__<短号>.jsonl`` → 任务号（文件名不合法时返回空串）。"""
+        name = os.path.basename(str(path or ""))
+        if not name.endswith(JOURNAL_FILE_SUFFIX):
+            return ""
+        stem = name[: -len(JOURNAL_FILE_SUFFIX)]
+        return stem.split("__", 1)[0] if "__" in stem else stem
+
+    @property
+    def write_errors(self) -> int:
+        return int(self._write_errors)
 
     def events(self) -> List[Dict[str, Any]]:
         with self._lock:
@@ -96,6 +305,95 @@ class EventJournal:
 
     def to_jsonl(self) -> str:
         return "\n".join(json.dumps(e, ensure_ascii=False) for e in self.events())
+
+
+def recover_advice(steps: Iterable[Dict[str, Any]],
+                   events: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """**只凭事件序列**算出每一步的恢复建议（v0.88.0，纯函数、无内存依赖）。
+
+    这是「进程崩溃后精确续跑」的关键：旧 ``AgentRuntime.recover()`` 读的是
+    ``self._results`` / ``self._observed`` 两个内存字典，进程一死就全空，于是
+    所有步骤都退化成 pending/reobserve。这里改成完全从事件日志重建——
+
+    ===========  ================================================
+    skip          已验证成功；或再观察判定 met（副作用已达成）
+    replan        再观察判定 not_met（副作用没达成，交模型重规划）
+    pending       执行前就失败（用户拒绝/边界拒绝，无副作用）或压根没动过
+    reobserve     认领过/执行过但结论不确定 → 先核对，**绝不盲目重放**
+    ===========  ================================================
+
+    优先级按上表自上而下；与 ``recover()`` 的历史判定逐条一致。
+
+    ``steps`` 为空（计划体读不到）时，改为**按事件里出现过的步骤号**重建，
+    工具名尽力从 claim 事件里取——宁可少一条线索，也不能因为缺计划就把
+    「已经做了什么」整段丢掉。
+    """
+    claimed: Dict[int, str] = {}
+    results: Dict[int, Dict[str, Any]] = {}
+    observed: Dict[int, str] = {}
+    tools: Dict[int, str] = {}
+    for event in events or []:
+        if not isinstance(event, dict):
+            continue
+        kind = str(event.get("kind", "") or "")
+        payload = event.get("payload")
+        if not isinstance(payload, dict):
+            payload = {}
+        try:
+            source = int(payload.get("source_index", 0) or 0)
+        except (TypeError, ValueError):
+            continue
+        if source <= 0:
+            continue
+        if str(payload.get("tool", "") or ""):
+            tools.setdefault(source, str(payload["tool"]))
+        if kind == "claim":
+            claimed[source] = str(payload.get("idempotency_key", "") or "")
+        elif kind in {"verified", "result"}:
+            results[source] = {
+                "execution_status": str(payload.get("execution_status", "") or ""),
+                "verification": str(payload.get("verification", "") or ""),
+            }
+        elif kind == "reobserved":
+            observed[source] = str(payload.get("verdict", "") or "")
+    steps = [s for s in (steps or []) if isinstance(s, dict)]
+    if not steps:
+        steps = [
+            {"source_index": source, "tool": tools.get(source, "")}
+            for source in sorted(set(claimed) | set(results) | set(observed))
+        ]
+    return _advice_from_state(steps, claimed, results, observed)
+
+
+def _advice_from_state(steps, claimed, results, observed):
+    advice = []
+    for step in steps or []:
+        if not isinstance(step, dict):
+            continue
+        source = int(step.get("source_index", 0) or 0)
+        result = results.get(source)
+        verdict = observed.get(source, "")
+        if result is not None and result.get("verification") == "verified":
+            action = "skip"
+        elif verdict == "met":
+            action = "skip"
+        elif verdict == "not_met":
+            action = "replan"
+        elif result is not None and result.get("execution_status") == "failed":
+            action = "pending"
+        elif result is not None or source in claimed:
+            action = "reobserve"
+        else:
+            action = "pending"
+        advice.append({
+            "source_index": source,
+            "tool": str(step.get("tool", "") or ""),
+            "idempotency_key": claimed.get(source)
+            or idempotency_key(step.get("tool", ""), step.get("value")),
+            "action": action,
+            "observed_verdict": verdict,
+        })
+    return advice
 
 
 class AgentRuntime:
@@ -111,7 +409,11 @@ class AgentRuntime:
         max_seconds: Optional[float] = None,
         journal: Optional[EventJournal] = None,
         observer=None,
+        task_label: str = "",
     ):
+        # v0.88.0：task_id 仍是本运行的内存标识（uuid），``task_label`` 是对外的
+        # 任务号（memory.db 的 tasks.id）。两者必须能对上，否则日志落在
+        # <uuid>.jsonl 里，重启后想按任务号找日志就找不到——续跑直接断链。
         self.task_id = str(task_id or "")
         if not isinstance(plan, workflow.WorkflowPlan):
             raise TypeError("plan 必须是 WorkflowPlan")
@@ -130,10 +432,43 @@ class AgentRuntime:
         self._baselines: Dict[int, Any] = {}     # source_index -> 动作前 Snapshot
         self._observed: Dict[int, str] = {}      # source_index -> 断言 verdict
         self._lock = threading.RLock()
+        self.task_label = str(task_label or "")
         self.journal.append(
             "plan", title=str(getattr(plan, "title", "") or ""),
             steps=len(plan.steps), approval_scope=plan.approval_scope,
+            task_label=self.task_label, run_id=self.task_id,
         )
+
+    # ---- 落盘绑定 -----------------------------------------------------
+    def bind_task(self, task_id) -> str:
+        """把本次运行的日志落到 ``<任务号>__<短号>.jsonl``（v0.88.0）。
+
+        由 UI 层在建好 memory.db 任务行之后调用——计划批准时才知道任务号，
+        而 AgentRuntime 是批准那一刻创建的，所以只能事后绑定。返回实际路径。
+
+        **没有任务号就不落盘**：落成 ``unknown__xxx.jsonl`` 谁也对不上，
+        续跑永远用不到，只会在用户目录里堆垃圾。此时留纯内存，如实返回空串。
+        """
+        with self._lock:
+            self.task_label = str(task_id or "").strip() or self.task_label
+            if not self.task_label:
+                return ""
+            path = journal_path_for(self.task_label, self.task_id[:8])
+            self.journal.attach(path)
+            # 补一条带任务号的绑定记录：plan 事件在构造时就写了，那时还不知道
+            # 任务号，所以「这条日志属于哪个任务」以本事件为准（续跑用它兜底）。
+            self.journal.append(
+                "run_attach", task_label=self.task_label, run_id=self.task_id,
+                path=self.journal.path, write_errors=self.journal.write_errors,
+            )
+            return self.journal.path
+
+    def close_journal(self):
+        """任务收尾时落一条 ``journal_closed`` 再关句柄（供续跑区分「正常结束」）。"""
+        with self._lock:
+            if self.journal.path:
+                self.journal.append("journal_closed", write_errors=self.journal.write_errors)
+            self.journal.close()
 
     # ---- 查询 ---------------------------------------------------------
     def actionable(self) -> List[Dict[str, Any]]:
@@ -339,41 +674,28 @@ class AgentRuntime:
 
         verified 且已记录 → skip；unknown/unverifiable → reobserve
         （重新观察真实状态，绝不盲目重放有副作用的动作）；未认领 → pending。
+
+        v0.88.0 起判定与 ``recover_advice()`` 完全同源——两边各写一份曾经
+        走过样（内存判定对了、日志重建判错了），续跑就会重放副作用。
         """
         with self._lock:
-            claimed_events = {
-                int(e["payload"]["source_index"]): e["payload"]["idempotency_key"]
-                for e in self.journal.of_kind("claim")
+            claimed = dict(self._claimed)
+            for event in self.journal.of_kind("claim"):
+                payload = event.get("payload") or {}
+                try:
+                    source = int(payload.get("source_index", 0) or 0)
+                except (TypeError, ValueError):
+                    continue
+                if source > 0 and str(payload.get("idempotency_key", "") or ""):
+                    claimed.setdefault(source, str(payload["idempotency_key"]))
+            results = {
+                source: {"execution_status": r.execution_status,
+                         "verification": r.verification}
+                for source, r in self._results.items()
             }
-            advice = []
-            for step in self.plan.steps:
-                source = int(step.get("source_index", 0))
-                result = self._results.get(source)
-                observed = self._observed.get(source)
-                if result is not None and result.verification == "verified":
-                    action = "skip"
-                elif observed == "met":
-                    # 阶段 2：再观察的后验证据已确认副作用达成 → skip，绝不重放
-                    action = "skip"
-                elif observed == "not_met":
-                    action = "replan"
-                elif result is not None and result.execution_status == "failed":
-                    # P3-12：执行前即失败（用户拒绝/边界拒绝/叫停，未产生副作用）
-                    # → pending，可重新执行；绝不把已执行副作用（executed）标
-                    # pending 造成重放。
-                    action = "pending"
-                elif result is not None or source in claimed_events:
-                    action = "reobserve"  # 认领过/执行过但结论不确定：禁止盲目重放
-                else:
-                    action = "pending"
-                advice.append({
-                    "source_index": source,
-                    "tool": step.get("tool", ""),
-                    "idempotency_key": claimed_events.get(source)
-                    or idempotency_key(step.get("tool", ""), step.get("value")),
-                    "action": action,
-                    "observed_verdict": observed or "",
-                })
+            advice = _advice_from_state(
+                self.plan.steps, claimed, results, dict(self._observed)
+            )
             return {"task_id": self.task_id, "steps": advice}
 
     @property

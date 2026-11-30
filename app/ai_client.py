@@ -62,7 +62,7 @@ class ChatWorker(QThread):
     def __init__(
         self, config, messages, parent=None, memory_store=None,
         model_override=None, resume_blocked=None, observer=None,
-        resume_blocked_keys=None,
+        resume_blocked_keys=None, task_label=None,
     ):
         super().__init__(parent)
         self.config = config
@@ -70,6 +70,9 @@ class ChatWorker(QThread):
         self.memory_store = memory_store
         self.model_override = model_override
         self.observer = observer  # 阶段 2：观察服务（默认 None，兼容既有调用）
+        # v0.88.0：对外任务号（memory.db 的 tasks.id）。事件日志按它命名，
+        # 崩溃后重启才能凭任务号找回那次运行的 jsonl 再精确续跑。
+        self.task_label = str(task_label or "").strip()
         self.resume_blocked = {
             str(name).strip() for name in (resume_blocked or set()) if str(name).strip()
         }
@@ -413,8 +416,12 @@ class ChatWorker(QThread):
                 max_actions=wf_max_effects, max_seconds=wf_max_seconds,
                 max_model_calls=runtime_model_budget,
                 observer=self.observer,
+                task_label=self.task_label,
             )
             self._workflow_runtime = self.agent_runtime.workflow
+            # v0.88.0：计划一批准就把事件日志绑定到「任务号 + 本次运行短号」，
+            # 之后每条 claim/verified/executed 都同步 flush 落盘——崩溃也不丢。
+            self._bind_journal()
             if plan["approval_scope"] == "all_once":
                 note = (
                     "整条流水线已一次批准。执行前每一步仍会重新核对目标，"
@@ -1320,6 +1327,38 @@ class ChatWorker(QThread):
             else:
                 self._emit_usage()
                 self.finished_err.emit(str(exc))
+        finally:
+            # v0.88.0：所有退出路径（正常收尾/取消/异常/预算到顶）都要关日志句柄。
+            # 正常关闭会先落一条 journal_closed，续跑据此区分「跑完了」与「崩了」；
+            # 崩掉时这一行不会出现，日志停在最后一条真实事件上。
+            self._close_journal()
+
+    def _close_journal(self):
+        runtime = getattr(self, "agent_runtime", None)
+        if runtime is None:
+            return
+        try:
+            runtime.close_journal()
+        except Exception:
+            pass  # 日志是旁路，关闭失败绝不能影响任务结果上报
+
+    def _bind_journal(self):
+        """把事件日志落到 ``<任务号>__<短号>.jsonl``（v0.88.0）。
+
+        日志是旁路：目录建不出来/磁盘满只记 write_errors，**绝不让它挡住计划执行**。
+        """
+        runtime = getattr(self, "agent_runtime", None)
+        if runtime is None:
+            return ""
+        # 任务号通常由 UI 在发请求前就建好了；续跑时也沿用原任务号。
+        label = str(getattr(self, "task_label", "") or "").strip()
+        if not label:
+            label = str(getattr(self, "_resume_task_label", "") or "").strip()
+        try:
+            path = runtime.bind_task(label)
+        except Exception:
+            return ""
+        return path
 
     def _wrap_up_interrupted(self, messages, step_no, model_override, reason):
         """预算到顶：追加一轮「只许文字、不许调工具」的收尾，任务记「已中断」。
