@@ -24,6 +24,8 @@
 """
 
 import json
+import os
+import sys
 import threading
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -235,7 +237,19 @@ class _AsyncSessionCtx:
                 env=self.spec.get("env", {}),
                 cwd=self.spec.get("cwd") or None,
             )
-            self._cm = stdio_client(params)
+            errlog = _server_errlog(self.server)
+            if errlog is not None:
+                try:
+                    import time as _time
+                    errlog.write("[%s] launch server=%s cmd=%r args=%r cwd=%r\n" % (
+                        _time.strftime("%H:%M:%S"), self.server,
+                        params.command, params.args, params.cwd))
+                    errlog.flush()
+                except Exception:
+                    pass
+                self._cm = stdio_client(params, errlog=errlog)
+            else:
+                self._cm = stdio_client(params)
             read, write = await self._cm.__aenter__()
         elif transport == "streamable-http":
             from mcp.client.streamable_http import streamablehttp_client
@@ -300,6 +314,62 @@ def _log_discover_failure(server: str, exc: BaseException) -> None:
         )
     except Exception:
         pass
+
+
+def _base_dir() -> str:
+    """EXE 打包后返回 exe 所在目录，源码树返回项目根——诊断文件落这里，便于回捞。"""
+    if getattr(sys, "frozen", False):
+        return os.path.dirname(os.path.abspath(sys.executable))
+    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # app/mcp_client.py → 项目根
+
+
+_ERRLOG_LOCK = threading.Lock()
+_ERRLOG_HANDLES: Dict[str, Any] = {}
+
+
+def _server_errlog(server: str):
+    """打开/复用 server stderr 落盘文件，让 EXE 里 npx/node 的真实报错可见。
+
+    mcp SDK 的 stdio_client 默认把 server stderr 写到 sys.stderr；PyInstaller windowed
+    EXE 的 sys.stderr 可能是 None，真机「McpError: Connection closed」就是因此看不到 server
+    为什么退出（v0.85.3 真机踩坑）。这里显式落盘到 exe 目录 mcp_server_stderr.log。
+    """
+    try:
+        with _ERRLOG_LOCK:
+            handle = _ERRLOG_HANDLES.get(server)
+            if handle is not None and not handle.closed:
+                return handle
+            handle = open(os.path.join(_base_dir(), "mcp_server_stderr.log"),
+                          "a", encoding="utf-8", errors="replace")
+            _ERRLOG_HANDLES[server] = handle
+            return handle
+    except Exception:
+        return None
+
+
+def _log_call_failure(server: str, tool: str, value: dict) -> None:
+    """MCP 调用失败写 app.log（call 路径，之前只记 discover 失败，call 失败无痕）。"""
+    try:
+        import logging
+        logging.getLogger("ai_desktop_pet.swallowed").warning(
+            "MCP 调用失败 server=%s tool=%s err=%s",
+            server, tool, str((value or {}).get("error") or "")[:500],
+        )
+    except Exception:
+        pass
+
+
+def _tail_server_stderr(limit: int = 900) -> str:
+    """读 server stderr 落盘文件尾部，附到错误信息里让真机自解释（无需回捞文件）。"""
+    try:
+        path = os.path.join(_base_dir(), "mcp_server_stderr.log")
+        if not os.path.exists(path):
+            return ""
+        with open(path, "r", encoding="utf-8", errors="replace") as handle:
+            data = handle.read()
+        return data[-limit:].strip()
+    except Exception:
+        return ""
 
 
 def _run_in_thread(coro_factory: Callable, timeout: int) -> Any:
@@ -386,9 +456,18 @@ def call_tool(config: dict, name: str, arguments: dict, transport_factory=None) 
                 spec["timeout"],
             )
     except Exception as exc:
+        _log_call_failure(server, tool, {"error": _describe_exception(exc)})
         return {"ok": False, "error": f"MCP 调用异常：{_describe_exception(exc)}"}
     if isinstance(value, dict):
+        if value.get("ok") is False:
+            _log_call_failure(server, tool, value)
+            tail = _tail_server_stderr()
+            if tail and "[server stderr" not in str(value.get("error")):
+                value = dict(value)
+                value["error"] = str(value.get("error") or "") + \
+                    "\n[server stderr 尾部，帮助定位 npx/node 真实报错]\n" + tail
         return _annotate_http_timeout(spec, value)
+    _log_call_failure(server, tool, {"error": "MCP 调用返回了非法结果"})
     return {"ok": False, "error": "MCP 调用返回了非法结果"}
 
 
