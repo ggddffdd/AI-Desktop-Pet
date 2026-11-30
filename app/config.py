@@ -122,6 +122,10 @@ DEFAULTS = {
     "mcp": {
         "enabled": False,
         "servers": {},
+        # v0.86.0：会话复用（同一 server 的多次调用共用一个已初始化会话）。
+        # 收益：stdio 不再每次起 npx（冷启动 ~2s 省掉）；HTTP 传输不再因每次新建会话而堆积。
+        # 若某个外部 server 与常驻会话不兼容，改成 false 即回退到 v0.85 的每次新建行为。
+        "reuse_sessions": True,
     },
     "permissions": {
         "apps": ["notepad", "calculator", "explorer", "paint"],

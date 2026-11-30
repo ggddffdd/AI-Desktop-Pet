@@ -23,6 +23,7 @@
     }
 """
 
+import atexit
 import json
 import os
 import sys
@@ -192,6 +193,27 @@ def _content_to_text(result: Any) -> Tuple[str, bool]:
 # SDK transport：async 工作流 + 同步桥
 # ---------------------------------------------------------------------------
 
+def _build_call_result(server: str, tool: str, result: Any) -> dict:
+    """把 CallToolResult 归一成调用结果 dict（复用/非复用两条路径共用）。
+
+    失败时 error 必须非空：部分 server 只把原因写在 content 里、甚至什么都不写，
+    此时若 error 留空，用户和日志都只能看到「调用失败」四个字，查不到原因
+    （v0.86.0 E2E 抓到：read_file 报错但 err 为空串）。
+    """
+    text, is_error = _content_to_text(result)
+    value: Dict[str, Any] = {
+        "ok": not is_error,
+        "tool": qualified_name(server, tool),
+        "text": text,
+        "isError": is_error,
+    }
+    if is_error:
+        reason = (text or "").strip()
+        value["error"] = f"MCP 工具返回错误：{reason}" if reason else \
+            "MCP 工具返回错误（server 未提供错误文本）"
+    return value
+
+
 async def _async_discover(server: str, spec: dict) -> List[dict]:
     """在一个 MCP server 上发现工具（只读）。返回 sanitize 后的 function schema 列表。"""
     async with _async_session(server, spec) as session:
@@ -209,13 +231,7 @@ async def _async_discover(server: str, spec: dict) -> List[dict]:
 async def _async_call(server: str, spec: dict, tool: str, arguments: dict) -> dict:
     async with _async_session(server, spec) as session:
         result = await session.call_tool(tool, arguments or {})
-        text, is_error = _content_to_text(result)
-        return {
-            "ok": not is_error,
-            "tool": qualified_name(server, tool),
-            "text": text,
-            "isError": is_error,
-        }
+        return _build_call_result(server, tool, result)
 
 
 class _AsyncSessionCtx:
@@ -375,6 +391,9 @@ def _tail_server_stderr(limit: int = 900) -> str:
 def _run_in_thread(coro_factory: Callable, timeout: int) -> Any:
     """独立线程里 anyio.run(coro_factory())，主线程 join 等待。绝不在 Qt 主线程跑 loop。
 
+    v0.85 及更早的路径（每次调用新建事件循环 + 新建会话）。v0.86.0 起默认走会话复用
+    （_session_pool），本函数保留为 reuse_sessions=false 的回退路径与对照实现。
+
     返回 coro 的结果；超时/异常返回结构化错误 dict，不抛异常。
     """
     import anyio
@@ -396,6 +415,270 @@ def _run_in_thread(coro_factory: Callable, timeout: int) -> Any:
     return box.get("value")
 
 
+# ---------------------------------------------------------------------------
+# 会话复用（v0.86.0）：同一 server 的多次调用共用一个已初始化会话
+# ---------------------------------------------------------------------------
+#
+# 为什么需要：
+#   1. stdio：旧实现每次调用都起一个新的 npx 进程并重新握手（实测冷启动 ~2.3s）。
+#      enable_mcp 每轮对话都会 discover，等于每轮都白付一次冷启动。
+#   2. streamable-http / sse：两类传输都是**有状态会话**，旧实现每次调用新建会话，
+#      server 端会话只增不减——实测 streamable-http 约第 3 次、sse 约第 6 次调用起
+#      全部超时且重试无效（v0.85.0 实测）。会话复用时同一会话反复用，不再堆积。
+#
+# 实现约束（anyio）：async context manager 必须在**创建它的同一个 task** 内 enter/exit。
+# 因此每个 server 的会话由一个常驻 task 持有：task 内 `async with 会话` 进入后挂起，
+# 主线程通过 portal.call 在同一事件循环里发起 list_tools / call_tool，关闭时唤醒 task
+# 让它自己走 __aexit__（不 cancel，避免清理被取消打断导致 npx 子进程残留）。
+#
+# 安全：本模块仍**绝不自动重试**。会话断掉（如 server 进程崩）只如实报错并丢弃该会话，
+# 下一次调用自然重建；有副作用的调用绝不会因为"重连"被静默执行两遍。
+
+_SESSION_LOST_MARKERS = (
+    "connection closed", "closedresourceerror", "brokenresourceerror",
+    "endofstream", "connection reset", "connection aborted",
+)
+
+
+def session_reuse_enabled(config: dict) -> bool:
+    """会话复用开关（默认开）。某个 server 不兼容常驻会话时可整体回退。"""
+    mcp_cfg = (config or {}).get("mcp") or {}
+    if not isinstance(mcp_cfg, dict):
+        return False
+    return bool(mcp_cfg.get("reuse_sessions", True))
+
+
+def _looks_like_session_lost(text: str) -> bool:
+    """粗判错误是否属于"会话已死"（连接断/管道关），用于丢弃坏会话。
+
+    只做**丢弃**决策，绝不据此自动重试——重试有副作用的外部调用可能造成重复执行。
+    """
+    low = str(text or "").lower()
+    return any(marker in low for marker in _SESSION_LOST_MARKERS)
+
+
+class _SessionHolder:
+    """持有一个 server 的常驻会话（其 async with 活在 portal 的一个专属 task 里）。"""
+
+    def __init__(self, portal, server: str, spec: dict):
+        self.portal = portal
+        self.server = server
+        self.spec = spec
+        self.session = None
+        self.error: Optional[str] = None
+        self._ready = threading.Event()   # 会话就绪（或建失败）
+        self._armed = threading.Event()   # _run 里 stop 事件已创建
+        self._stop = None
+        self._future = None
+
+    # -- 生命周期 ---------------------------------------------------------
+    def start(self, timeout: int) -> Optional[str]:
+        """在 portal 里起常驻 task 并等会话就绪。返回 None 表示成功，否则错误文本。"""
+        self._future = self.portal.start_task_soon(self._run)
+        if not self._ready.wait(max(1, timeout)):
+            self.close(timeout=2)
+            return f"MCP server 会话建立超时（{timeout}s）"
+        return self.error
+
+    async def _run(self):
+        import anyio
+        stop = anyio.Event()
+        self._stop = stop
+        self._armed.set()
+        try:
+            async with _AsyncSessionCtx(self.server, self.spec) as session:
+                self.session = session
+                self._ready.set()
+                await stop.wait()          # 挂起，直到主线程要求关闭
+        except BaseException as exc:  # noqa: BLE001 - 外部 server 什么都可能抛
+            detail = _describe_exception(exc)
+            if not self._ready.is_set():
+                self.error = detail          # 建会话阶段就失败：报给 acquire 的调用方
+            else:
+                _log_session_lost(self.server, exc)   # 用着用着断了：留证据
+            self._ready.set()
+        finally:
+            self.session = None
+
+    def alive(self) -> bool:
+        return (self.session is not None and not self.error
+                and self._future is not None and not self._future.done())
+
+    def close(self, timeout: int = 5) -> None:
+        """唤醒常驻 task 让它自己走 __aexit__（正常退出，不 cancel）。"""
+        if self._future is None:
+            return
+        try:
+            if self._armed.wait(max(1, timeout)) and self._stop is not None:
+                self.portal.call(self._stop.set)
+        except Exception:
+            pass
+        try:
+            self._future.result(timeout)
+        except BaseException:  # noqa: BLE001 - 关闭失败不影响主程序
+            pass
+        self.session = None
+
+
+class _SessionPool:
+    """按 server 缓存常驻会话；所有 server 共享一个后台事件循环线程。"""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._portal_cm = None
+        self._portal = None
+        self._holders: Dict[str, _SessionHolder] = {}
+
+    # -- portal -----------------------------------------------------------
+    def _ensure_portal(self):
+        with self._lock:
+            if self._portal is None:
+                from anyio.from_thread import start_blocking_portal
+                self._portal_cm = start_blocking_portal(backend="asyncio")
+                self._portal = self._portal_cm.__enter__()
+            return self._portal
+
+    # -- 取会话 -----------------------------------------------------------
+    def acquire(self, server: str, spec: dict, timeout: int):
+        """取一个可用会话。返回 (session, None) 或 (None, 错误文本)。
+
+        已有存活会话直接复用；坏会话先丢弃再重建。
+        """
+        portal = self._ensure_portal()
+        with self._lock:
+            holder = self._holders.get(server)
+        if holder is not None and holder.alive():
+            return holder.session, None
+        if holder is not None:
+            # 坏会话（断连/崩溃）：先正规关闭再重建，绝不直接复用。
+            holder.close(timeout=3)
+            with self._lock:
+                self._holders.pop(server, None)
+        fresh = _SessionHolder(portal, server, spec)
+        err = fresh.start(timeout)
+        if err:
+            fresh.close(timeout=2)
+            return None, err
+        with self._lock:
+            self._holders[server] = fresh
+        return fresh.session, None
+
+    def drop(self, server: str) -> None:
+        """丢弃某 server 的会话（下次调用重建）。用于检测到会话级错误时。"""
+        with self._lock:
+            holder = self._holders.pop(server, None)
+        if holder is not None:
+            holder.close(timeout=3)
+
+    def invalidate_specs(self, servers: Dict[str, dict]) -> None:
+        """配置里的 server 定义变了就丢掉对应会话，避免用旧参数继续跑。"""
+        with self._lock:
+            stale = [name for name, holder in self._holders.items()
+                     if servers.get(name) != holder.spec]
+        for name in stale:
+            self.drop(name)
+
+    # -- 关闭 -------------------------------------------------------------
+    def close_all(self, timeout: int = 5) -> None:
+        """关闭所有会话与事件循环。
+
+        注意：**不把池标记为永久关闭**。旧实现置 _closed=True 后整池不可再用，任何一次
+        关闭（例如设置页关掉再打开 MCP、或测试里清场）都会让后续调用永久报
+        「MCP 会话池已关闭」——这是 v0.86.0 自测抓到的真缺陷。关闭只是释放资源，
+        下次 acquire 会重新起线程/portal（惰性重建），语义上等价于「重置」。
+        """
+        with self._lock:
+            holders = list(self._holders.items())
+            self._holders.clear()
+            portal_cm = self._portal_cm
+            self._portal = None
+            self._portal_cm = None
+        for _name, holder in holders:
+            holder.close(timeout=timeout)
+        if portal_cm is not None:
+            try:
+                portal_cm.__exit__(None, None, None)
+            except BaseException:  # noqa: BLE001 - 退出阶段不抛
+                pass
+
+
+_POOL = _SessionPool()
+
+
+def shutdown_sessions() -> None:
+    """关闭所有常驻会话与后台事件循环（程序退出时调用，避免 npx 子进程残留）。"""
+    try:
+        _POOL.close_all()
+    except BaseException:  # noqa: BLE001
+        pass
+
+
+atexit.register(shutdown_sessions)
+
+
+def _log_session_lost(server: str, exc: BaseException) -> None:
+    """常驻会话中途断掉时留证据（复用模式下必须能查"为什么这个会话死了"）。"""
+    try:
+        import logging
+        logging.getLogger("ai_desktop_pet.swallowed").warning(
+            "MCP 会话中断 server=%s err=%s", server, _describe_exception(exc),
+        )
+    except Exception:
+        pass
+
+
+def _run_in_pool(coro_factory: Callable, timeout: int) -> Any:
+    """在常驻 portal 的事件循环里跑协程，带超时。返回 coro 结果或结构化错误 dict。"""
+    try:
+        portal = _POOL._ensure_portal()
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": "MCP 事件循环启动失败：" + _describe_exception(exc)}
+    future = portal.start_task_soon(coro_factory)
+    try:
+        return future.result(timeout)
+    except TimeoutError:
+        if future.done():
+            raise
+        return {"ok": False, "error": f"MCP server 调用超时（{timeout}s）", "timeout": True}
+    except BaseException as exc:  # noqa: BLE001 - 外部 server 什么都可能抛
+        return {"ok": False, "error": "MCP server 调用失败：" + _describe_exception(exc)}
+
+
+async def _pool_discover(session, server: str) -> List[dict]:
+    """在已建立的会话上发现工具（复用路径）。"""
+    result = await session.list_tools()
+    specs: List[dict] = []
+    for raw in (getattr(result, "tools", None) or []):
+        if len(specs) >= _MAX_TOOLS:
+            break
+        cleaned = sanitize_tool_schema(server, raw)
+        if cleaned is not None:
+            specs.append(cleaned)
+    return specs
+
+
+async def _pool_call(session, server: str, tool: str, arguments: dict) -> dict:
+    """在已建立的会话上调用工具（复用路径）。"""
+    result = await session.call_tool(tool, arguments or {})
+    return _build_call_result(server, tool, result)
+
+
+def _discover_via_pool(server: str, spec: dict) -> Any:
+    """复用会话发现工具：取会话 → 在常驻 loop 里 list_tools。"""
+    session, err = _POOL.acquire(server, spec, spec["timeout"])
+    if err:
+        return {"ok": False, "error": err}
+    return _run_in_pool(lambda: _pool_discover(session, server), spec["timeout"])
+
+
+def _call_via_pool(server: str, spec: dict, tool: str, arguments: dict) -> Any:
+    """复用会话调用工具：取会话 → 在常驻 loop 里 call_tool。"""
+    session, err = _POOL.acquire(server, spec, spec["timeout"])
+    if err:
+        return {"ok": False, "error": err}
+    return _run_in_pool(lambda: _pool_call(session, server, tool, arguments), spec["timeout"])
+
+
 def discover_tools(config: dict, transport_factory=None) -> List[dict]:
     """发现所有已启用 server 的工具，返回可直接并进模型 tools 列表的 function schema。
 
@@ -408,11 +691,16 @@ def discover_tools(config: dict, transport_factory=None) -> List[dict]:
         return []
     if not _SDK_AVAILABLE and transport_factory is None:
         return []
+    reuse = session_reuse_enabled(config) and transport_factory is None
+    if reuse:
+        _POOL.invalidate_specs(servers)
     all_specs: List[dict] = []
     for name, spec in servers.items():
         try:
             if transport_factory is not None:
                 value = transport_factory(name, spec, "discover", {})
+            elif reuse:
+                value = _discover_via_pool(name, spec)
             else:
                 value = _run_in_thread(
                     lambda s=name, sp=spec: _async_discover(s, sp), spec["timeout"]
@@ -423,11 +711,10 @@ def discover_tools(config: dict, transport_factory=None) -> List[dict]:
         if isinstance(value, list):
             all_specs.extend(value)
         elif value is not None:
-            # _run_in_thread 超时/失败返回 dict（不抛异常），也要留证据
+            # 超时/失败返回 dict（不抛异常），也要留证据
             _log_discover_failure(
                 name, RuntimeError(str((value or {}).get("error") or "discover 返回非列表"))
             )
-        # 失败不中断：一个 server 挂了不影响其它工具面和主程序，但写 app.log 留证据。
     return all_specs[:_MAX_TOOLS]
 
 
@@ -451,16 +738,23 @@ def call_tool(config: dict, name: str, arguments: dict, transport_factory=None) 
         else:
             if not _SDK_AVAILABLE:
                 return {"ok": False, "error": "MCP SDK 不可用：" + sdk_status()}
-            value = _run_in_thread(
-                lambda s=server, sp=spec, t=tool, a=arguments: _async_call(s, sp, t, a),
-                spec["timeout"],
-            )
+            if session_reuse_enabled(config):
+                value = _call_via_pool(server, spec, tool, arguments)
+            else:
+                value = _run_in_thread(
+                    lambda s=server, sp=spec, t=tool, a=arguments: _async_call(s, sp, t, a),
+                    spec["timeout"],
+                )
     except Exception as exc:
         _log_call_failure(server, tool, {"error": _describe_exception(exc)})
         return {"ok": False, "error": f"MCP 调用异常：{_describe_exception(exc)}"}
     if isinstance(value, dict):
         if value.get("ok") is False:
             _log_call_failure(server, tool, value)
+            # 会话级错误（连接断/管道关）：丢弃坏会话，下次调用自然重建。
+            # 绝不在此重试——有副作用的外部调用重试可能被执行两遍。
+            if _looks_like_session_lost(str(value.get("error") or "")):
+                _POOL.drop(server)
             tail = _tail_server_stderr()
             if tail and "[server stderr" not in str(value.get("error")):
                 value = dict(value)
@@ -472,12 +766,14 @@ def call_tool(config: dict, name: str, arguments: dict, transport_factory=None) 
 
 
 def _annotate_http_timeout(spec: dict, value: dict) -> dict:
-    """HTTP 传输（streamable-http / sse）的超时要写清根因，不谎报成瞬时网络故障。
+    """HTTP 传输（streamable-http / sse）的超时要写清它是什么性质，不谎报成瞬时网络故障。
 
-    本仓库 call_tool 每次都新建会话，而 HTTP 两类传输都是有状态会话，server 端会话会
-    堆积：实测 streamable-http 约第 3 次调用起、sse 约第 6 次调用起全部超时，重试无效。
-    用户看到这种超时，需要知道它「重试没用」，而不是傻等或反复点确认。
-    stdio 每次都新建 server 进程、生命周期与调用绑定，不堆积，故不加此提示。
+    v0.86.0 起默认复用会话，v0.85.0 实测的「每次新建会话导致 server 端会话堆积、
+    第 3/6 次调用起必然超时」这条链路已经不存在。现在 HTTP 超时只可能是：
+      - server 端响应慢或网络真的不通；
+      - 常驻会话已被 server 断开，本次调用没能在超时内重建。
+    因此文案要点明「重试前先确认 server 是否还活着」，而不是含糊地让人反复点确认。
+    stdio 每次调用起独立进程/复用本地会话，语义不同，故不加此提示。
     """
     if not (isinstance(value, dict) and value.get("timeout")):
         return value
@@ -486,8 +782,8 @@ def _annotate_http_timeout(spec: dict, value: dict) -> dict:
     value = dict(value)
     base = str(value.get("error") or "")
     value["error"] = (
-        base + "（该 server 走 HTTP 有状态会话，会话堆积不是瞬时网络故障、重试无效；"
-        "建议改用 stdio 传输，或重启小伴后再试）"
+        base + "（该 server 走 HTTP 传输：可能是 server 端响应慢/网络不通，"
+        "也可能是常驻会话已被服务端断开；重试前建议先确认该 server 是否仍可访问）"
     )
-    value["hint"] = "http_session_backlog"
+    value["hint"] = "http_timeout"
     return value

@@ -156,6 +156,39 @@ class McpDegradeTests(unittest.TestCase):
         self.assertTrue(is_err)
         self.assertEqual(text, "oops")
 
+    def test_error_with_text_keeps_reason(self):
+        """isError=True 且 content 有文本：error 必须带出该原因，不能只留「调用失败」。"""
+        class Res:
+            isError = True
+            class C:
+                type = "text"
+                text = "Access denied: path outside allowed roots"
+            content = [C()]
+        value = mcp_client._build_call_result("docs", "read_file", Res())
+        self.assertFalse(value["ok"])
+        self.assertIn("Access denied", value["error"])
+
+    def test_error_without_text_still_has_error(self):
+        """isError=True 且 content 为空：error 也必须非空（v0.86.0 E2E 抓到 err 为空串）。"""
+        class Res:
+            isError = True
+            content = []
+        value = mcp_client._build_call_result("docs", "read_file", Res())
+        self.assertFalse(value["ok"])
+        self.assertTrue(value["error"].strip())
+        self.assertIn("未提供错误文本", value["error"])
+
+    def test_success_has_no_error_key(self):
+        class Res:
+            isError = False
+            class C:
+                type = "text"
+                text = "[FILE] a.md"
+            content = [C()]
+        value = mcp_client._build_call_result("docs", "list_directory", Res())
+        self.assertTrue(value["ok"])
+        self.assertNotIn("error", value)
+
 
 def _http(name="srv", transport="streamable-http"):
     return {name: {"transport": transport, "url": f"http://127.0.0.1:1/{transport}",
@@ -166,7 +199,7 @@ _TIMEOUT_RESULT = {"ok": False, "error": "MCP server 调用超时（10s）", "ti
 
 
 class McpHttpTimeoutHintTests(unittest.TestCase):
-    """HTTP 两类传输的超时要点明「会话堆积、重试无效」，不谎报成瞬时网络故障。"""
+    """HTTP 两类传输的超时要如实说明性质（不谎报成瞬时网络故障，也不谎称能靠重试解决）。"""
 
     def _call(self, transport, result):
         servers = _http(transport=transport)
@@ -178,14 +211,14 @@ class McpHttpTimeoutHintTests(unittest.TestCase):
     def test_streamable_http_timeout_annotated(self):
         r = self._call("streamable-http", dict(_TIMEOUT_RESULT))
         self.assertFalse(r["ok"])
-        self.assertIn("会话堆积", r["error"])
-        self.assertEqual(r["hint"], "http_session_backlog")
+        self.assertIn("HTTP 传输", r["error"])
+        self.assertEqual(r["hint"], "http_timeout")
         self.assertIn("MCP server 调用超时（10s）", r["error"])
 
     def test_sse_timeout_annotated(self):
         r = self._call("sse", dict(_TIMEOUT_RESULT))
-        self.assertIn("会话堆积", r["error"])
-        self.assertEqual(r["hint"], "http_session_backlog")
+        self.assertIn("HTTP 传输", r["error"])
+        self.assertEqual(r["hint"], "http_timeout")
 
     def test_stdio_timeout_stays_plain(self):
         def factory(name, spec, op, payload):
@@ -193,19 +226,19 @@ class McpHttpTimeoutHintTests(unittest.TestCase):
         r = mcp_client.call_tool(_cfg(servers=_stdio()), "mcp__srv__ping", {},
                                 transport_factory=factory)
         self.assertFalse(r["ok"])
-        self.assertNotIn("会话堆积", r["error"])
+        self.assertNotIn("HTTP 传输", r["error"])
         self.assertNotIn("hint", r)
 
     def test_successful_call_not_annotated(self):
         ok = {"ok": True, "tool": "mcp__srv__x", "text": "pong", "isError": False}
         r = self._call("streamable-http", dict(ok))
         self.assertTrue(r["ok"])
-        self.assertNotIn("会话堆积", r.get("error", ""))
+        self.assertNotIn("HTTP 传输", r.get("error", ""))
         self.assertNotIn("hint", r)
 
     def test_non_timeout_error_not_annotated(self):
         r = self._call("streamable-http", {"ok": False, "error": "MCP 调用返回了非法结果"})
-        self.assertNotIn("会话堆积", r["error"])
+        self.assertNotIn("HTTP 传输", r["error"])
         self.assertNotIn("hint", r)
 
 
@@ -403,6 +436,66 @@ class McpExceptionDescriptionTests(unittest.TestCase):
         exc.__cause__ = cause
         text = mcp_client._describe_exception(exc)
         self.assertIn("missing key", text)
+
+
+class McpSessionReuseTests(unittest.TestCase):
+    """v0.86.0 会话复用：开关、坏会话判定、池生命周期。全部纯逻辑，不拉真 server。"""
+
+    def test_reuse_enabled_by_default(self):
+        self.assertTrue(mcp_client.session_reuse_enabled({"mcp": {"enabled": True}}))
+
+    def test_reuse_can_be_disabled(self):
+        cfg = {"mcp": {"enabled": True, "reuse_sessions": False}}
+        self.assertFalse(mcp_client.session_reuse_enabled(cfg))
+
+    def test_reuse_default_true_without_mcp_section(self):
+        """mcp 段缺失时开关仍是默认 True；但 mcp_enabled 为 False，这条路实际不会被走到。"""
+        self.assertTrue(mcp_client.session_reuse_enabled({}))
+        self.assertTrue(mcp_client.session_reuse_enabled(None))
+        self.assertFalse(mcp_client.mcp_enabled({}))
+
+    def test_session_lost_markers_detected(self):
+        for text in ("McpError: Connection closed",
+                     "ClosedResourceError: closed",
+                     "BrokenResourceError",
+                     "EndOfStream",
+                     "connection reset by peer"):
+            self.assertTrue(mcp_client._looks_like_session_lost(text), text)
+
+    def test_non_session_error_not_detected(self):
+        for text in ("MCP server 调用超时（20s）", "工具参数必须是 JSON 对象", ""):
+            self.assertFalse(mcp_client._looks_like_session_lost(text), text)
+
+    def test_invalidate_specs_drops_only_changed(self):
+        """配置里 server 定义变了才丢会话；未变的必须保留（否则每轮都重连）。"""
+        pool = mcp_client._SessionPool()
+        unchanged = {"transport": "stdio", "command": "x", "timeout": 20}
+        changed_old = {"transport": "stdio", "command": "old", "timeout": 20}
+        changed_new = {"transport": "stdio", "command": "new", "timeout": 20}
+        pool._holders["keep"] = mcp_client._SessionHolder(None, "keep", unchanged)
+        pool._holders["swap"] = mcp_client._SessionHolder(None, "swap", changed_old)
+        pool.invalidate_specs({"keep": unchanged, "swap": changed_new})
+        self.assertIn("keep", pool._holders)
+        self.assertNotIn("swap", pool._holders)
+
+    def test_close_all_is_idempotent(self):
+        pool = mcp_client._SessionPool()
+        pool.close_all(timeout=1)
+        pool.close_all(timeout=1)  # 二次关闭不得抛
+        self.assertIsNone(pool._portal)
+
+    def test_pool_revives_after_close(self):
+        """关闭只是释放资源，不是把池废掉——下次 acquire 必须能重建（自测抓到的真缺陷）。
+
+        旧实现置 _closed=True 后所有调用永久报「MCP 会话池已关闭」，
+        设置页关掉再开 MCP 就再也连不上。
+        """
+        pool = mcp_client._SessionPool()
+        pool.close_all(timeout=1)
+        self.assertIsNone(pool._portal)
+        portal = pool._ensure_portal()
+        self.assertIsNotNone(portal)
+        pool.close_all(timeout=1)
 
 
 if __name__ == "__main__":

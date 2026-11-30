@@ -78,6 +78,7 @@ from PySide6.QtGui import QGuiApplication
 
 from app import config as cfg
 from app import agent_register, agent_registry, delegate_cli, delegate_gui
+from app import mcp_client
 from app.pet_window import PetWindow
 from app.chat_panel import ChatPanel
 from app.card_panel import CardPanel
@@ -1707,6 +1708,8 @@ def main():
     app.aboutToQuit.connect(voice_bar.shutdown)
     app.aboutToQuit.connect(selection_bar.close)
     app.aboutToQuit.connect(instance.close)
+    # v0.86.0：关闭 MCP 常驻会话，避免 npx 子进程在退出后残留。
+    app.aboutToQuit.connect(mcp_client.shutdown_sessions)
 
     sys.exit(app.exec())
 

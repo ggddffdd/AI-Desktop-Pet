@@ -1,16 +1,12 @@
 # -*- coding: utf-8 -*-
-"""v0.85.1 变异测试：改坏必红，验证 MCP 降级路径与 HTTP 超时注解的判据有效。
+"""v0.85.1 起的 MCP 变异测试（v0.86.0 扩充至 8 点）：改坏必红，验证判据有效。
 
-本次修复（EXE 启动崩溃）核心是两处：
-  1. app/mcp_client.py 的 _SDK_IMPORT_ERROR f-string 用了未定义名 `exc`（应为 `_exc`），
-     一旦 SDK 导入失败，这个 NameError 会掩盖真正的 ModuleNotFoundError。
-  2. packaging/AI-Desktop-Pet.spec 的 excludes 里残留 jsonschema（与 hiddenimports 冲突，
-     excludes 优先，把 mcp SDK 的运行时依赖从 EXE 里剥掉了）。
+本脚本覆盖 MCP 客户端四条真机踩坑链上可单测的判据：
+  v0.85.1：_exc 降级文案、HTTP 超时注解、_describe_exception 展开 ExceptionGroup
+  v0.85.3：enable_mcp 先清空再发现（工具凭空消失）
+  v0.86.0：会话复用开关、坏会话判定、关闭后池可重建
 
-变异点只针对可在单元测试里验证的判据（spec 是打包配置，靠打包后实测验证）：
-  点1：`_exc` 改回未定义名 `exc` → 降级测试必须红（这正是修复前的 bug）。
-  点2：HTTP 传输判断改坏（不再认 streamable-http/sse）→ 超时注解测试必须红。
-  点3：去掉 timeout 前置检查 → 非 timeout 错误被误注解 → 对应测试必须红。
+每次变异只针对「可在单元测试里验证」的判据；打包配置（spec excludes 等）靠打包后实测验证。
 """
 import io
 import os
@@ -49,6 +45,26 @@ MUTATIONS = [
      '    specs = mcp_client.discover_tools(config, transport_factory=transport_factory)\n    if not mcp_client.sdk_available() and transport_factory is None:',
      '    unregister_mcp_tools()  # MUTATION 先清空\n    specs = mcp_client.discover_tools(config, transport_factory=transport_factory)\n    if not mcp_client.sdk_available() and transport_factory is None:',
      "tests/test_mcp_client.py::McpBridgeTests::test_discover_failure_keeps_existing_tools"),
+    # 点6：会话复用开关失效（永远 True）——reuse_sessions=false 回退路径失效
+    ("app/mcp_client.py",
+     '    return bool(mcp_cfg.get("reuse_sessions", True))',
+     '    return True  # MUTATION 忽略配置开关',
+     "tests/test_mcp_client.py::McpSessionReuseTests::test_reuse_can_be_disabled"),
+    # 点7：坏会话判定失效——断连的错误不再丢会话，永久复用死会话
+    ("app/mcp_client.py",
+     '    low = str(text or "").lower()\n    return any(marker in low for marker in _SESSION_LOST_MARKERS)',
+     '    low = str(text or "").lower()\n    return False  # MUTATION 永不认为会话丢失',
+     "tests/test_mcp_client.py::McpSessionReuseTests::test_session_lost_markers_detected"),
+    # 点8：portal 关闭后不再重建（v0.86.0 自测抓到的「池永久关闭」真缺陷形态）
+    ("app/mcp_client.py",
+     '            if self._portal is None:\n                from anyio.from_thread import start_blocking_portal',
+     '            if False and self._portal is None:  # MUTATION 关闭后不重建\n                from anyio.from_thread import start_blocking_portal',
+     "tests/test_mcp_client.py::McpSessionReuseTests::test_pool_revives_after_close"),
+    # 点9：调用失败时不再保证 error 非空（v0.86.0 E2E 抓到 err 为空串，用户看不到原因）
+    ("app/mcp_client.py",
+     '    if is_error:\n        reason = (text or "").strip()',
+     '    if False:  # MUTATION 失败不给 error\n        reason = (text or "").strip()',
+     "tests/test_mcp_client.py::McpDegradeTests::test_error_without_text_still_has_error"),
 ]
 
 
