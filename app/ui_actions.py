@@ -1304,6 +1304,22 @@ def _execute_ui_fill(value):
     else:
         summary_text = f"已填写控件 {summary['name'] or summary['auto_id'] or '#' + str(summary['index'])}（读回失败，无法自动验证）"
         fill_verified = None
+    # v0.94.0：诚实告知一个已知的 UIA 自动化局限（真机踩坑，v0.44.0 记录，
+    # 未在那版修，这里补）——ValuePattern.SetValue 是直接赋值，不走真实键盘
+    # 消息/EN_CHANGE 这条路径，不少应用（典型如 Win11 新版记事本）判断"文档
+    # 已修改"完全挂在自己感知到的用户输入事件上，SetValue 写入后不会触发这个
+    # 标记，关闭窗口不会提示保存。这不是本项目能从根源修的 bug（取决于目标
+    # 应用自己怎么实现"脏标记"），只对 Document 类型控件（通常对应整篇文档/
+    # 富文本编辑区，才涉及"保存这篇内容"的语境）提示；Edit 类型多是单行输入框
+    # （搜索框/表单字段），不加这句提示，避免大多数填写场景被不相关的提醒打扰。
+    unsaved_flag_caveat = None
+    if uia_guidance.normalize_type(summary.get("type")) == "Document":
+        unsaved_flag_caveat = (
+            "该控件是整篇文档类型，直接写入通常不会触发目标应用的"
+            "「未保存」标记（已知的 UIA 自动化局限，不是本次写入失败）——"
+            "如果这篇内容需要保留，请明确执行保存操作（如按 Ctrl+S），"
+            "不要假设关闭窗口会提示保存。"
+        )
     return {
         "summary": summary_text,
         "window": fp,
@@ -1311,6 +1327,7 @@ def _execute_ui_fill(value):
         "value_written": text,
         "fill_verified": fill_verified,
         "evidence": _capture_evidence(fp["hwnd"]),
+        "unsaved_flag_caveat": unsaved_flag_caveat,
     }
 
 

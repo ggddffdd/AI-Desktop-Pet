@@ -254,6 +254,52 @@ class VerifyContractTests(unittest.TestCase):
                 "ui_fill", {**_fake_fp_value(), "locator": {"name": "x"}})
         self.assertIs(verified, True)  # 窗口级复核（读回已在 execute 完成）
 
+    def test_ui_fill_document_control_gets_unsaved_flag_caveat(self):
+        """v0.94.0：Document 类型控件（典型如 Win11 记事本主编辑区）直写后，
+        必须带上「未保存标记可能不会被触发」的诚实提示——这是已知的 UIA
+        自动化局限（SetValue 不走键盘/EN_CHANGE 路径），不是本次写入失败。
+        """
+        gui, proc = _fake_win32()
+        control = _fake_control(name="hello")
+        control.element_info.control_type = "Document"
+        with patch.object(ui_actions, "win32gui", gui), \
+             patch.object(ui_actions, "win32process", proc), \
+             patch.object(ui_actions, "psutil", _fake_psutil()), \
+             patch.object(ui_actions, "_capture_evidence",
+                          return_value={"ok": True, "image": _PNG_DATA_URL}):
+            with patch.dict(sys.modules, {
+                "pywinauto": _fake_pywinauto([control]),
+            }):
+                result = ui_actions.execute(
+                    "ui_fill",
+                    {**_fake_fp_value(), "locator": {"name": "hello"},
+                     "value": "hello"},
+                )
+        self.assertIsNotNone(result.get("unsaved_flag_caveat"))
+        self.assertIn("未保存", result["unsaved_flag_caveat"])
+        self.assertIn("Ctrl+S", result["unsaved_flag_caveat"])
+
+    def test_ui_fill_edit_control_has_no_unsaved_flag_caveat(self):
+        """Edit 类型（单行输入框，搜索框/表单字段）不该被这句提示打扰——
+        它们大多不涉及"保存文档"这个语境，加了反而是噪音。
+        """
+        gui, proc = _fake_win32()
+        control = _fake_control(name="hello")  # 默认就是 Edit 类型
+        with patch.object(ui_actions, "win32gui", gui), \
+             patch.object(ui_actions, "win32process", proc), \
+             patch.object(ui_actions, "psutil", _fake_psutil()), \
+             patch.object(ui_actions, "_capture_evidence",
+                          return_value={"ok": True, "image": _PNG_DATA_URL}):
+            with patch.dict(sys.modules, {
+                "pywinauto": _fake_pywinauto([control]),
+            }):
+                result = ui_actions.execute(
+                    "ui_fill",
+                    {**_fake_fp_value(), "locator": {"name": "hello"},
+                     "value": "hello"},
+                )
+        self.assertIsNone(result.get("unsaved_flag_caveat"))
+
 
 if __name__ == "__main__":
     unittest.main()
