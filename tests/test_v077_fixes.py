@@ -255,6 +255,24 @@ class ContextRouteTests(unittest.TestCase):
         for domain, domain_names in _DOMAINS.items():
             self.assertEqual(domain_names - names, set(), f"{domain} 有编造工具名")
 
+    def test_every_tool_is_routed_somewhere(self):
+        # v0.95.0 修复：反方向的检查——TOOLS 里的每个工具都必须出现在 _CORE
+        # 或某个 _DOMAINS 分类里，否则命中单领域裁剪条件时只能走全量兜底，
+        # 完全享受不到裁剪的好处（不是安全问题，是优化空间被浪费）。之前
+        # 15 个工具从一开始就没被归类，这条判据之前没人写，这次补上防止
+        # 未来新增工具时再次漏归类。
+        from app.brain.tool_routes import _CORE, _DOMAINS
+        from app.brain.prompts import TOOLS
+        all_names = {(t.get("function") or {}).get("name", "") for t in TOOLS}
+        routed_names = set(_CORE)
+        for domain_names in _DOMAINS.values():
+            routed_names |= domain_names
+        uncovered = all_names - routed_names
+        self.assertEqual(
+            uncovered, set(),
+            f"以下工具未归入任何领域，命中单领域裁剪时只能全量兜底：{sorted(uncovered)}"
+        )
+
     def test_config_default_off(self):
         from app.config import DEFAULTS
         self.assertFalse(DEFAULTS["system"]["enable_tool_routing"])

@@ -21,6 +21,8 @@ _CORE = frozenset({
     "open_file", "open_website", "site_lookup", "web_search", "fetch_page",
     "delegate_cli", "delegate_gui", "delegate_stop", "list_agents",
     "agent_register", "agent_scan", "remember_fact", "recall_fact",
+    # v0.95.0：项目记忆是通用能力（和事实记忆同类），不属于某个具体领域。
+    "list_projects", "remember_project",
 })
 
 _DOMAINS = {
@@ -34,6 +36,8 @@ _DOMAINS = {
     "browser": frozenset({
         "browser_navigate", "browser_read", "browser_click", "browser_fill",
         "bsk_navigate", "bsk_read", "bsk_click", "bsk_fill",
+        # v0.95.0：会话生命周期管理也属于浏览器领域，之前漏归类。
+        "bsk_session_start", "bsk_session_stop",
     }),
     "uia": frozenset({
         "read_ui_tree", "ui_read_control", "diagnose_uia", "ui_click",
@@ -56,6 +60,12 @@ _DOMAINS = {
         "firewall_rule_lookup", "set_power_plan", "restart_service",
         "edit_hosts", "empty_recycle_bin", "adjust_volume", "media_control",
         "open_settings",
+        # v0.95.0：故障排查/系统诊断只读工具之前完全未归类，命中"系统/故障"
+        # 类关键词时始终只能全量兜底，享受不到裁剪——补齐姊妹工具同类归类。
+        "analyze_blue_screen", "get_boot_time_report", "get_device_driver_status",
+        "get_power_plan_report", "get_recent_fault_events", "get_service_status",
+        "get_startup_entries", "get_top_processes", "scan_temp_cleanup",
+        "set_volume", "view_hosts",
     }),
 }
 
