@@ -101,6 +101,70 @@ class DocumentReaderTests(unittest.TestCase):
         self.assertIn("第二段", result["text"])
         self.assertIn("末尾", result["text"])
 
+    def test_reads_docx_table_preserves_rows_and_columns(self):
+        # v0.97.0 核心判据：表格结构必须还原成行列关系，不能被拍扁成一串
+        # 毫无关系的独立段落行（旧实现的真实缺陷，实测验证过）。
+        docx_with_table = os.path.join(self.root, "表格.docx")
+        self._zip(docx_with_table, {
+            "word/document.xml": (
+                '<w:document xmlns:w="%s"><w:body>'
+                '<w:p><w:r><w:t>标题段落</w:t></w:r></w:p>'
+                '<w:tbl>'
+                '<w:tr>'
+                '<w:tc><w:p><w:r><w:t>姓名</w:t></w:r></w:p></w:tc>'
+                '<w:tc><w:p><w:r><w:t>部门</w:t></w:r></w:p></w:tc>'
+                '</w:tr>'
+                '<w:tr>'
+                '<w:tc><w:p><w:r><w:t>张三</w:t></w:r></w:p></w:tc>'
+                '<w:tc><w:p><w:r><w:t>销售部</w:t></w:r></w:p></w:tc>'
+                '</w:tr>'
+                '</w:tbl>'
+                '<w:p><w:r><w:t>结尾段落</w:t></w:r></w:p>'
+                '</w:body></w:document>' % W
+            ),
+        })
+        result = document_reader.read(docx_with_table)
+        text = result["text"]
+        # 核心判据：姓名和张三在同一行（用 	 分隔），不是分散的独立行。
+        self.assertIn("姓名	部门", text)
+        self.assertIn("张三	销售部", text)
+        # 文档顺序必须保留：标题在表格前，结尾在表格后。
+        self.assertLess(text.index("标题段落"), text.index("姓名"))
+        self.assertLess(text.index("张三"), text.index("结尾段落"))
+        # 核心判据：表格单元格内容不能被重复提取（旧实现用 root.iter(w:p)
+        # 递归整棵树，单元格内的 <w:p> 会被当成普通段落再抓一次）。
+        self.assertEqual(text.count("张三"), 1)
+        self.assertEqual(text.count("销售部"), 1)
+        self.assertEqual(result.get("table_count"), 1)
+
+    def test_reads_docx_table_cell_with_multiple_paragraphs(self):
+        # 单元格内多段落（单元格内换行）要连接保留，不丢内容。
+        docx_multi = os.path.join(self.root, "多段单元格.docx")
+        self._zip(docx_multi, {
+            "word/document.xml": (
+                '<w:document xmlns:w="%s"><w:body>'
+                '<w:tbl>'
+                '<w:tr>'
+                '<w:tc>'
+                '<w:p><w:r><w:t>第一行</w:t></w:r></w:p>'
+                '<w:p><w:r><w:t>第二行</w:t></w:r></w:p>'
+                '</w:tc>'
+                '<w:tc><w:p><w:r><w:t>备注</w:t></w:r></w:p></w:tc>'
+                '</w:tr>'
+                '</w:tbl>'
+                '</w:body></w:document>' % W
+            ),
+        })
+        result = document_reader.read(docx_multi)
+        self.assertIn("第一行 / 第二行", result["text"])
+        self.assertIn("备注", result["text"])
+
+    def test_docx_without_table_has_no_table_count(self):
+        # 没有表格的文档不该带 table_count 字段（之前旧格式就没有这个字段，
+        # 保持兼容，不是每份 docx 结果都多一个没用的 0 值字段）。
+        result = document_reader.read(self.docx)
+        self.assertNotIn("table_count", result)
+
     def test_reads_pptx_selected_slide(self):
         result = document_reader.read(self.pptx, page_start=3, page_end=3)
         self.assertIn("[幻灯片 3]", result["text"])

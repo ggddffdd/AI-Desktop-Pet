@@ -149,23 +149,70 @@ def _extract_text(path):
     return _decode_text(raw), {}
 
 
+def _paragraph_text(paragraph):
+    """提取一个 <w:p> 段落的纯文字（含 tab/换行符号）。"""
+    parts = []
+    for element in paragraph.iter():
+        if element.tag == _qn(W_NS, "t") and element.text:
+            parts.append(element.text)
+        elif element.tag == _qn(W_NS, "tab"):
+            parts.append("\t")
+        elif element.tag == _qn(W_NS, "br"):
+            parts.append("\n")
+    return "".join(parts).strip()
+
+
+def _table_to_lines(table):
+    """把一个 <w:tbl> 表格还原成 \t 分隔的行，和 xlsx 读取风格保持一致（v0.97.0）。
+
+    单元格内有多个段落（单元格内换行）时用 " / " 连接，不丢内容；空单元格
+    原样留空（不是跳过整行——只要这一行里有任意一个非空单元格就保留）。
+    不处理合并单元格（gridSpan/vMerge）的特殊语义：合并单元格在 XML 里
+    仍各自是独立 <w:tc>，这里按原样输出，不尝试猜测"这几个格子是合并的"，
+    避免猜错比不处理更误导；基本行列结构已经比完全没有结构是巨大改善。
+    """
+    lines = []
+    for row in table.findall(_qn(W_NS, "tr")):
+        cells = []
+        for cell in row.findall(_qn(W_NS, "tc")):
+            cell_paragraphs = [_paragraph_text(p) for p in cell.findall(_qn(W_NS, "p"))]
+            cell_text = " / ".join(p for p in cell_paragraphs if p)
+            cells.append(cell_text)
+        if any(c.strip() for c in cells):
+            lines.append("\t".join(cells))
+    return lines
+
+
 def _extract_docx(path):
+    """v0.97.0 修复表格结构丢失：旧实现用 root.iter(w:p) 递归整棵树抓取所有
+    段落文字，完全不识别 <w:tbl> 表格——表格单元格内部还是用 <w:p> 包着文字，
+    于是表格会被拍扁成一串毫无行列关系的独立段落行（实测验证：一张"姓名/
+    部门/工资"三列表格读出来变成 9 行不相关文字，容易被误读）。
+
+    改为只遍历 <w:body> 的直接子元素（不用 .iter() 递归），按文档原有顺序
+    处理：遇到 <w:p> 按原逻辑提取段落；遇到 <w:tbl> 按行列结构还原——这样
+    表格内容只被表格分支处理一次，不会被段落分支重复抓取，顺序也不会乱。
+    """
     with _open_zip(path) as zf:
         root = _check_xml(_read_member(zf, "word/document.xml"), "word/document.xml")
+    body = root.find(_qn(W_NS, "body"))
     lines = []
-    for paragraph in root.iter(_qn(W_NS, "p")):
-        parts = []
-        for element in paragraph.iter():
-            if element.tag == _qn(W_NS, "t") and element.text:
-                parts.append(element.text)
-            elif element.tag == _qn(W_NS, "tab"):
-                parts.append("\t")
-            elif element.tag == _qn(W_NS, "br"):
-                parts.append("\n")
-        line = "".join(parts).strip()
-        if line:
-            lines.append(line)
-    return "\n".join(lines), {"format": "docx"}
+    table_count = 0
+    for child in (body if body is not None else []):
+        if child.tag == _qn(W_NS, "p"):
+            text = _paragraph_text(child)
+            if text:
+                lines.append(text)
+        elif child.tag == _qn(W_NS, "tbl"):
+            table_count += 1
+            table_lines = _table_to_lines(child)
+            if table_lines:
+                lines.append(f"[表格 {table_count}]")
+                lines.extend(table_lines)
+    extra = {"format": "docx"}
+    if table_count:
+        extra["table_count"] = table_count
+    return "\n".join(lines), extra
 
 
 def _page_range(page_start, page_end, numbers):

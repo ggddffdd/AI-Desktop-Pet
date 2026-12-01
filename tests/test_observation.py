@@ -193,6 +193,7 @@ class RealLibraryTests(unittest.TestCase):
 
     def test_default_probe_on_real_window(self):
         import win32gui
+        from collections import Counter
 
         found = []
 
@@ -206,15 +207,33 @@ class RealLibraryTests(unittest.TestCase):
         win32gui.EnumWindows(collect, None)
         if not found:
             self.skipTest("系统没有可见窗口")
-        hwnd, title = found[0]
-        fp = observation.default_window_probe({"hwnd": hwnd})
-        self.assertEqual(fp["hwnd"], hwnd)
-        self.assertTrue(fp["title"])
-        self.assertTrue(fp["process"])
-        self.assertIsInstance(fp.get("rect"), dict)
-        # 按标题定位也应找到同一个窗口（移动/缩放后重定位的真库基础）
-        by_title = observation.default_window_probe({"title": title})
-        self.assertTrue(by_title["hwnd"])
+
+        # v0.92.0 起 _find_window_by_title 对重名窗口返回 None（防误点的正确
+        # 行为）。原测试取枚举到的第一个窗口，桌面一有重名（重启后常出现两个
+        # "WorkBuddy"/"设置"）就按标题反查失败——是测试假设与现实冲突，非 bug。
+        # 只挑标题唯一的窗口验证，判据不削弱：按标题定位真坏了，所有唯一窗口
+        # 都会反查失败，测试照样红。
+        counts = Counter(t for _, t in found)
+        unique = [(h, t) for h, t in found if counts[t] == 1]
+        if not unique:
+            self.skipTest("系统没有标题唯一的可见窗口，无法验证按标题定位")
+
+        last_err = None
+        for hwnd, title in unique:
+            try:
+                fp = observation.default_window_probe({"hwnd": hwnd})
+                if not (fp["hwnd"] == hwnd and fp["title"] and fp["process"]
+                        and isinstance(fp.get("rect"), dict)):
+                    continue
+                # 按标题定位要找回同一个窗口（移动/缩放后重定位的真库基础）
+                by_title = observation.default_window_probe({"title": title})
+                if by_title["hwnd"] == hwnd:
+                    return
+            except (ValueError, LookupError) as exc:
+                last_err = exc
+        self.fail(
+            "唯一标题窗口无法被按句柄+按标题一致定位（最后错误：%r）" % (last_err,)
+        )
 
 
 if __name__ == "__main__":
