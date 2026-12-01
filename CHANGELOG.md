@@ -1,5 +1,29 @@
 # 更新日志
 
+## 真机验证记录（无代码改动）— 2026-12-02 — MCP 握手卡死 cancel 生效性
+
+v0.92.0 在两处补了 `future.cancel()`（`_SessionHolder.close()` 握手卡死时、
+`_run_in_pool()` 调用超时时），但如实记录过 anyio#1011 的已知局限：
+`BlockingPortal.start_task_soon()` 返回的 Future 调 cancel 有时不真取消底层协程，
+"是否 100% 生效"只能在真机验。本次用真库 + 真 stdio 子进程 + 真 BlockingPortal
+（非 mock）补上这次验证，新增 `tools/e2e_v097_mcp_cancel_live.py`，**无产品代码改动**：
+
+- **方法**：造两个假 MCP server——A 握手卡死（启动后永不回 initialize，验
+  `_SessionHolder.close()`）、B 调用卡死（握手正常、call 永久挂起，验
+  `_run_in_pool()`）。用真 `mcp_client` 走完整 discover/call 路径，超时后用 server
+  自报 PID 精确追踪子进程是否被回收。两场景各跑独立子进程（_POOL 是模块单例，
+  同进程连跑会互相污染）。
+- **功能层结论（PASS）**：两个场景卡死时都在超时后返回错误、不挂死主线程
+  （A 5.0s / B 4.8s，超时 3s + 优雅 2s 内）。
+- **资源层结论（如实，anyio#1011 命中）**：A 握手卡死——子进程被回收，但清理过程
+  抛出 `RuntimeError: Attempted to exit cancel scope in a different task than it was
+  entered in`（正是 anyio#1011 的典型表现）；B 调用卡死——cancel 之后子进程仍残留，
+  到程序主动 `close_all()` 才被回收。说明 cancel 确实调用了、多数时候能促成回收，
+  但**不保证 100% 及时生效**，与 CHANGELOG v0.92.0 的诚实记录一致，无需改代码。
+  脚本结尾强制 kill 残留子进程，不留孤儿。连续 3 次运行结论一致。
+- **意义**：这条挂账从"仅 mock 验证了 cancel 被调用"升级为"真机证实功能层不挂死、
+  资源层受 anyio 上游局限约束"，账目如实在案。
+
 ## v0.97.0 — 2026-12-02 — 文档读取增强第一项：DOCX 表格结构还原
 
 ROADMAP 长期标注的"文档读取增强（表格结构还原/批量摘要）"待办，这次做
