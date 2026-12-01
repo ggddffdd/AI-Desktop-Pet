@@ -23,3 +23,10 @@ mcp>=1.26.0  # v0.83.0 MCP 客户端（官方 SDK，支持 stdio/streamable-http
 requests>=2.31  # v0.80.0 联网检索依赖，此前通过间接依赖链隐式拉入，未显式声明
 # v0.92.1：SSRF 证书校验改用 urllib3 原生 assert_hostname（HTTPAdapter 子类），
 # 不再依赖 requests-toolbelt——其 HostHeaderSSLAdapter 在 requests 2.32/urllib3 2.x 下失效。
+beautifulsoup4>=4.12  # v0.80.0 web_tools.py 直接 import bs4 解析网页正文，
+# 此前模块文档误判"已在包内、无新依赖"——它不是任何已声明包的依赖，这次补上
+# （lxml 解析器确实如文档所说由 python-docx/python-pptx 间接带入，不需要单独声明）。
+anyio>=4.0  # v0.83.0 mcp_client.py 直接 import anyio 使用 Event/BlockingPortal 等
+# API（不止通过 mcp 包间接用）；anyio 本身是 mcp SDK 的运行时依赖会被自动装上，
+# 但既然代码直接调用它的接口，显式声明更稳妥——防止上游 mcp 包未来换掉这层桥接
+# 导致 anyio 不再被自动拉入时无声失效（与 requests 当时同样的教训）。

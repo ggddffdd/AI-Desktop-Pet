@@ -11,7 +11,9 @@
 - 只做只读 GET，绝不 POST、绝不跟随非 http(s) 协议。
 - 不加 web_domains 白名单（大哥 2026-11-29 拍板"两者都不受白名单"），
   但 SSRF 拦截是底线，不受该决定影响。
-- 依赖：requests + bs4 + lxml（三者均已在包内，无新依赖）。
+- 依赖：requests（已声明）+ beautifulsoup4/bs4（v0.95.1 修复：此前误判为
+  "已在包内"，它不是任何已声明包的依赖，这次补充显式声明到 requirements.txt）
+  + lxml（由 python-docx/python-pptx 间接带入，确实不需要单独声明）。
 
 所有网络失败降级为 structured ``{"ok": False, "error": ...}``，绝不谎报正常；
 参数非法抛 ValueError（由 run_readonly_tool 统一转成可读提示）。
