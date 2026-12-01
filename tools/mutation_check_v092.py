@@ -3,6 +3,10 @@
 铁律：真实改源码 → 跑对应测试 → 原文精确定位还原（不用 git restore、不用备份
 文件覆盖）。每个变异对应一个真实会犯的错；判据必须翻红。
 
+「还原干净」的判据是**源码逐字节比对**，不依赖测试能否跑绿：测试环境缺 Windows
+组件（win32gui/pywinauto 等）时测试本身会红，但那与「源码有没有还原」无关。
+早先用「还原后测试全绿」判还原，会在缺组件机器上假报「还原不干净」——已修正。
+
 覆盖：
 - v0.92.1 修复的回归：assert_hostname 不注入 / 换回失效的 requests-toolbelt /
   _get 不挂 adapter（三条都对应 web_tools 判据）
@@ -86,13 +90,26 @@ MUTATIONS = [
 ]
 
 
+def verify_restored(originals):
+    """逐字节比对所有变异目标文件与初始快照，返回不一致的路径列表。
+
+    与测试环境无关：缺 Windows 组件只会让测试跑不起来，不影响源码是否还原。
+    """
+    return [path for path, text in originals.items() if read(path) != text]
+
+
 def main():
     print("=" * 68)
     print("v0.92.x 变异校验（全红才是好测试）")
     print("=" * 68)
     ok_all = True
+    # 变异前对全部目标文件拍原文快照，供结尾逐字节核验还原（不依赖测试环境）
+    originals = {}
+    for _name, path, _old, _new, _spec in MUTATIONS:
+        if path not in originals:
+            originals[path] = read(path)
     for name, path, old, new, spec in MUTATIONS:
-        original = read(path)
+        original = originals[path]
         if original.count(old) != 1:
             print(f"[SKIP] {name}：原文定位失败/不唯一（{original.count(old)} 次）")
             ok_all = False
@@ -107,12 +124,16 @@ def main():
         if passed:
             ok_all = False
     print("=" * 68)
-    passed, tail = run_tests(TEST_WEB + " " + TEST_UI + " " + TEST_CAP + " " + TEST_IDX)
-    print(f"[还原后] {'绿' if passed else '红!'} :: {tail}")
+    dirty = verify_restored(originals)
+    if dirty:
+        print("[还原后] 不干净！以下文件与初始原文不一致：" + ", ".join(dirty))
+        ok_all = False
+    else:
+        print(f"[还原后] 干净（{len(originals)} 个目标文件逐字节一致，与测试环境无关）")
     print("=" * 68)
-    print("结论：" + ("全部变异都能被抓住，测试有效" if ok_all and passed
-                     else "有变异没被抓住或还原不干净，需修判据"))
-    return 0 if (ok_all and passed) else 1
+    print("结论：" + ("全部变异都能被抓住，源码已完整还原" if ok_all
+                     else "有变异没被抓住或源码还原不干净，需修判据"))
+    return 0 if ok_all else 1
 
 
 if __name__ == "__main__":

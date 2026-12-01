@@ -1,14 +1,14 @@
-# AI Desktop Pet（小伴桌宠）v0.85.0
+# AI Desktop Pet（小伴桌宠）v0.97.0
 
 深度融合 Windows 的桌宠 AI 助手，把普通笔记本变成 AI 电脑。默认形象可切换（雪糕柯基 / shuaige 帅哥狗 / trump-video 等），支持 SVG + 透明 GIF 五状态；单击弹出「电脑管家」卡片面板，点卡片直接提需求。
 
-> **当前定位（v0.33 起 · v0.80 现状）**：小伴**亲自干活**——打开软件/网页、读写剪贴板、调音量/媒体/窗口、输入文字、创建编辑文件与 Excel/Word、点击/填写控件、按快捷键、坐标点击，全部由小伴直接调用工具完成（v0.27–v0.32 的「纯大脑定位、收回 27 项手脚」已在 v0.33 全部恢复，下方历史章节仅作沿革记录）。派单（`delegate_cli`/`delegate_gui`）退为**可选手段**：需要专门 Agent 时才点名派活，不再强制转派。**安全闸门一条都没放宽**：所有高风险动作走 `统一能力注册表 → validate → policy 检查 → 弹窗确认 → 执行前 revalidate + value_key 目标比对 → execute → verify → undo`，文件操作带符号链接拦截与 `size+mtime_ns+file_id` 防 TOCTOU 指纹，密钥与 QQ 邮箱授权码走 Windows DPAPI 加密、绝不落盘明文。
+> **当前定位（v0.33 起 · v0.97 现状）**：小伴**亲自干活**——打开软件/网页、读写剪贴板、调音量/媒体/窗口、输入文字、创建编辑文件与 Excel/Word、点击/填写控件、按快捷键、坐标点击，全部由小伴直接调用工具完成（v0.27–v0.32 的「纯大脑定位、收回 27 项手脚」已在 v0.33 全部恢复，下方历史章节仅作沿革记录）。派单（`delegate_cli`/`delegate_gui`）退为**可选手段**：需要专门 Agent 时才点名派活，不再强制转派。**安全闸门一条都没放宽**：所有高风险动作走 `统一能力注册表 → validate → policy 检查 → 弹窗确认 → 执行前 revalidate + value_key 目标比对 → execute → verify → undo`，文件操作带符号链接拦截与 `size+mtime_ns+file_id` 防 TOCTOU 指纹，密钥与 QQ 邮箱授权码走 Windows DPAPI 加密、绝不落盘明文。
 >
-> **当前能力面（v0.85.0）**：工具 107 个内置（只读 38 + 动作 69）+ 动态挂载的外部 MCP 工具，覆盖系统维护、文件/办公、UI 操作、浏览器 CDP、QQ 邮箱与日历、语音对话、长期记忆、跨软件工作流、联网检索与网页正文抓取、本地文档内容全文检索、全局窗口列表与键鼠原语（滚轮/拖拽/双击/右键）、**从零新建 docx/xlsx/pptx/pdf 四类办公文档**、**外部 MCP 工具（stdio / streamable-http / sse 三种传输均已实机联调）**。全套 **2397 个单元测试**（3 skip）。
+> **当前能力面（v0.97.0）**：工具 107 个内置（只读 38 + 动作 69）+ 动态挂载的外部 MCP 工具，覆盖系统维护、文件/办公、UI 操作、浏览器 CDP、QQ 邮箱与日历、语音对话、长期记忆、跨软件工作流、联网检索与网页正文抓取、本地文档内容全文检索、全局窗口列表与键鼠原语（滚轮/拖拽/双击/右键）、**从零新建 docx/xlsx/pptx/pdf 四类办公文档**、**外部 MCP 工具（stdio / streamable-http / sse 三种传输均已实机联调）**。全套 **2514 个单元测试**（4 skip / 670 subtests）。
 >
 > **v0.83.0 新增：MCP 客户端 + 工具动态挂载**：官方 MCP SDK（1.26.0，stdio / streamable-http / sse 全传输），在 `config.json` 的 `mcp.servers` 配好外部 server 并把 `mcp.enabled` 打开，其工具会以 `mcp__服务器__工具` 形式动态挂进对话工具面，飞书/GitHub/笔记/文件系统等即插即用。**默认全关**（没配 server 行为和 v0.82 完全一致）；所有外部工具按高风险逐项确认、auto 档不豁免、不可撤销（不谎报）；超时/崩溃一律结构化降级、绝不拖垮主对话。每轮发现一次、失败静默跳过，一个 server 挂了不影响其它工具。配置示例见 `config.example.json` 的 `mcp` 段。
 >
-> **v0.85.0 补实机联调（三种传输全通）**：stdio 用官方 `server-filesystem`，streamable-http / sse 用本机 FastMCP 起**真 HTTP server 进程**（`tools/e2e_v085_transports_live.py`，65 项判据），发现/挂载/确认闸门/真调用/可见工具面/领域裁剪/注销清理全链路绿，server 侧路径护栏也验过（root 逃逸被拒）。**已实测的已知限制（如实告知，不粉饰）**：HTTP 两类传输都是有状态会话，而小伴当前每次调用都新建会话，server 端会话会堆积——实测 streamable-http 约 2 次、sse 约 4 次真调用后开始全部超时，**重试无效**；这类超时的文案会点明「会话堆积、建议改用 stdio」，不谎报成瞬时网络故障。需要连续多次调用外部工具的 server 请用 stdio；根治方向是会话复用（常驻事件循环），列入待办。
+> **v0.85.0 补实机联调（三种传输全通）**：stdio 用官方 `server-filesystem`，streamable-http / sse 用本机 FastMCP 起**真 HTTP server 进程**（`tools/e2e_v085_transports_live.py`，65 项判据），发现/挂载/确认闸门/真调用/可见工具面/领域裁剪/注销清理全链路绿，server 侧路径护栏也验过（root 逃逸被拒）。当时实测 HTTP 两类传输每次调用新建会话、server 端会话堆积（streamable-http 约 2 次、sse 约 4 次后超时重试无效）——**该限制已在 v0.86.0 根治**：同一 server 复用常驻会话（stdio 不再反复冷启动、HTTP 不再堆积），`mcp.reuse_sessions` 默认 true（设 false 可回退旧行为）。v0.86.1 补了真 HTTP server 复用的 10/10 PASS 证据（`tools/e2e_v0861_http_reuse.py`）。同一 server 连续 4 次调用从 10.40s/4 次启动降到 2.29s/1 次启动。
 >
 > **v0.73–v0.78 新增**：QQ 邮箱查看/发送 + 日历查看/新建/删除（CalDAV，幂等去重）；历史对话 FTS5 召回与索引自愈；长期记忆一字之差近似 key 提示；`history_char_budget` 按 provider 档位；按 provider 档位/单领域按需裁剪工具（`system.enable_tool_routing`，默认关）；声纹常驻复用避免每句加载 38MB ONNX；**本地离线语音识别（SenseVoice ONNX，`system.asr_engine` 默认 `local`：唤醒/声纹/录音/转写全链路不依赖 API Key、断网可用、零 API 费用，可在设置→系统切回云端档）**；权限审计覆盖全部开关。**精确音量 `set_volume`（Windows Core Audio，0–100 整数百分比，真机读写+回读验证、旧值可一键撤销；`adjust_volume` 保留单档/静音）**。审查报告 7 个正确性/安全 Bug 已全部收口。
 
@@ -16,7 +16,7 @@
 
 ## 快速开始
 
-已打包的 Windows x64 版本：解压 `AI-Desktop-Pet-0.78.0-win64.zip`，双击 `AI-Desktop-Pet.exe`。首次启动会生成 `config.json` 并显示可跳过的首启向导；Key 可留空，本地窗口、文件搜索、OCR、语音识别（v0.78 起）、提醒和任务记录仍可用。打包详情和已知限制见 `docs/PACKAGING.md`。
+已打包的 Windows x64 版本：解压 `AI-Desktop-Pet-0.97.0-win64.zip`，双击 `AI-Desktop-Pet.exe`。首次启动会生成 `config.json` 并显示可跳过的首启向导；Key 可留空，本地窗口、文件搜索、OCR、语音识别（v0.78 起）、提醒和任务记录仍可用。打包详情和已知限制见 `docs/PACKAGING.md`。
 
 从源码运行：用系统 Python 3.12（安装 `requirements.txt`：PySide6 / pywin32 / psutil / numpy / sherpa-onnx / pywinauto / PyMuPDF / pypdf / reportlab 等）：
 
