@@ -187,6 +187,10 @@ def format_journal_advice(advice, plan=None):
             if isinstance(candidate, dict) and int(candidate.get("source_index", 0) or 0) == source:
                 label = str(candidate.get("label", "") or candidate.get("tool", "") or "")
                 break
+        # v0.91.0：逐个直调的任务没有计划体，label 为空——用事件里的工具名
+        # 兜底，让续跑提示能看出「哪一步做完了」而不是「（未命名）」。
+        if not label:
+            label = str(step.get("tool", "") or "")
         action = str(step.get("action", "") or "")
         state = _JOURNAL_STATE_LABELS.get(action, action or "未知")
         labels.append(f"第 {source} 步 {_short(label, 80) or '（未命名）'}：{state}")

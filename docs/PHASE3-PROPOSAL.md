@@ -351,7 +351,12 @@ Electron/Chromium 类软件（微信新版、VS Code）UIA 树可能不完整 �
 
 ### 如实说明
 - 方案里「全局热键一键中断」：现有 `Ctrl+Alt+Q` 是唤起对话键、非专用制动键，本轮未新增；
-  abort 失败策略 + 每步确认 + revalidate 已覆盖主要中断场景，全局一键中断留作后续增强。
+  abort 失败策略 + 每步确认 + revalidate 已覆盖主要中断场景。
+- **2026-12-01 澄清（v0.91.0）**：上面这句「留作后续增强」已过时——专用制动键
+  **`Ctrl+Alt+End` 早已落地**：`app/hotkey.py`（INTERRUPT_HOTKEY_ID=3，注册+解析）、
+  `app/pet_window.py:388`（nativeEvent 分发 `interrupt_hotkey_pressed`）、
+  `main.py:1202` 的 `_interrupt_all()`（取消后台动作 + 叫停派单 + 逆序回滚本批）、
+  设置页与测试齐全。任何人看到本段不必再「补」这个能力。
 
 ---
 

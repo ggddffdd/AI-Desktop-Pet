@@ -120,6 +120,13 @@ class ChatWorker(QThread):
         # 与 _workflow_runtime 并存但共享同一个底层 WorkflowRuntime：现有调度
         # 语义不变，Runtime 负责记录任务级事实、预算、精确续跑提示。
         self.agent_runtime = None
+        # v0.91.0：任务级事件日志——**跟任务走，不跟计划走**。
+        # v0.88 的日志只在 propose_plan 批准、创建 AgentRuntime 时才绑定；
+        # 真机上模型稳定逐个直调工具（不走计划），日志恒空、崩溃无法续跑。
+        # 这里在 run() 入口就按任务号建好日志，直调动作也逐条记，
+        # 与计划路径共享同一份 journal（同一 seq 流），崩溃后凭任务号可续跑。
+        self.task_journal = None
+        self._journal_run_id = ""
         # 本轮结束时仍未被执行的已批准计划步骤数（0 表示计划走完）。
         self.last_remaining_plan_steps = 0
         # v0.12.0：收尾时工作流是否有失败/被中止步骤（供任务完成判定）。
@@ -411,16 +418,21 @@ class ChatWorker(QThread):
                 runtime_model_budget = self.max_steps + 2
             except (TypeError, ValueError):
                 runtime_model_budget = agent_loop_guard.DEFAULT_MAX_ROUNDS + 2
+            # v0.91.0：把 run() 入口建好的任务日志直接注入 AgentRuntime，
+            # 这样构造时写的 plan 事件与后续直调事件落进同一份文件、同一条 seq 流；
+            # 若没有任务日志（无任务号）则传 None，退回 v0.88 的内存日志。
             self.agent_runtime = AgentRuntime(
                 uuid.uuid4().hex, wf_plan,
                 max_actions=wf_max_effects, max_seconds=wf_max_seconds,
                 max_model_calls=runtime_model_budget,
                 observer=self.observer,
                 task_label=self.task_label,
+                journal=self.task_journal,
             )
             self._workflow_runtime = self.agent_runtime.workflow
             # v0.88.0：计划一批准就把事件日志绑定到「任务号 + 本次运行短号」，
             # 之后每条 claim/verified/executed 都同步 flush 落盘——崩溃也不丢。
+            # v0.91.0：已有任务日志时 _bind_journal 只做幂等复用，不另建文件。
             self._bind_journal()
             if plan["approval_scope"] == "all_once":
                 note = (
@@ -647,6 +659,10 @@ class ChatWorker(QThread):
     def run(self):
         try:
             messages = list(self.messages)
+            # v0.91.0：任务一启动就绑定事件日志（有任务号才落盘）。此前只有
+            # propose_plan 批准那一刻才建 AgentRuntime→绑日志，逐个直调的任务
+            # 根本没有日志。这里提前建好，直调与计划共用同一份文件。
+            self._ensure_task_journal()
             model_override = self.model_override
             action_count = 0
             max_actions = self.budget.max_actions
@@ -1049,6 +1065,15 @@ class ChatWorker(QThread):
                             return self._wrap_up_interrupted(messages, step_no, model_override, str(exc))
                         request_id = uuid.uuid4().hex
                         plan_match = self._match_planned_action(name, arguments)
+                        # v0.91.0：纯直调动作（不在已批准计划里）也要落事件日志。
+                        # source_index 用 1000+本次动作序号，与计划步骤号(1..N)错开，
+                        # 混用时也对账不冲突；计划内步骤由 AgentRuntime.claim 记。
+                        direct_source = 0
+                        if plan_match is None:
+                            direct_source = 1000 + action_count
+                            self._task_journal_action(
+                                "claim", direct_source, name, arguments
+                            )
                         matched_step = None
                         if plan_match is not None:
                             index, step = plan_match
@@ -1128,6 +1153,28 @@ class ChatWorker(QThread):
                             bool(approved) and action_status == "unknown"
                             and verification == "unverifiable"
                         )
+                        # v0.91.0：纯直调动作的结果也落日志——按统一契约的字段写，
+                        # 让 recover_advice 能按「verification 字段」判 skip/reobserve/
+                        # pending，与计划步骤同一套语义，绝不盲目重放。
+                        if direct_source:
+                            if ok:
+                                self._task_journal_action(
+                                    "verified", direct_source, name, arguments,
+                                    verification="verified", execution_status="executed",
+                                )
+                            elif executed_unverified:
+                                self._task_journal_action(
+                                    "result", direct_source, name, arguments,
+                                    verification="unverifiable", execution_status="executed",
+                                )
+                            else:
+                                # 用户拒绝（没执行）→ failed → pending；执行/验证失败
+                                # → executed → reobserve，两者都不能当成功跳过。
+                                self._task_journal_action(
+                                    "result", direct_source, name, arguments,
+                                    verification="failed",
+                                    execution_status="failed" if not approved else "executed",
+                                )
                         if matched_step is not None and self._workflow_runtime is not None:
                             source = matched_step.get("source_index", 0)
                             if source:
@@ -1333,32 +1380,98 @@ class ChatWorker(QThread):
             # 崩掉时这一行不会出现，日志停在最后一条真实事件上。
             self._close_journal()
 
-    def _close_journal(self):
-        runtime = getattr(self, "agent_runtime", None)
-        if runtime is None:
+    def _task_journal_label(self):
+        """本次运行的对外任务号（memory.db 的 tasks.id）；没有就返回空串。"""
+        label = str(getattr(self, "task_label", "") or "").strip()
+        if not label:
+            label = str(getattr(self, "_resume_task_label", "") or "").strip()
+        return label
+
+    def _ensure_task_journal(self):
+        """任务一启动就建好事件日志并落盘（v0.91.0）。
+
+        v0.88 只在 propose_plan 批准时建 AgentRuntime→绑日志，逐个直调的任务
+        没有日志。这里按任务号提前建好一份独立的 EventJournal，直调动作也记
+        进去；如果后来走了计划，让 AgentRuntime 复用同一对象（同一 seq 流）。
+
+        日志是旁路：无任务号不落盘（避免 unknown__*.jsonl 垃圾）、目录建不出来
+        只记 write_errors，**绝不让它挡住任务本身**。
+        """
+        if self.task_journal is not None:
+            return self.task_journal
+        label = self._task_journal_label()
+        if not label:
+            return None
+        from .agent_runtime import EventJournal, journal_path_for
+        self._journal_run_id = uuid.uuid4().hex[:8]
+        try:
+            journal = EventJournal(label)
+            path = journal_path_for(label, self._journal_run_id)
+            journal.attach(path)
+            journal.append("task_start", task_label=label, run_id=self._journal_run_id)
+            self.task_journal = journal
+        except Exception:
+            self.task_journal = None
+        return self.task_journal
+
+    def _task_journal_action(self, kind, source_index, name, arguments, **payload):
+        """往任务级日志记一条直调动作事件（claim / verified / result）。
+
+        与 AgentRuntime.claim/complete 写同名字段（source_index/tool/
+        idempotency_key/execution_status/verification），保证 recover_advice
+        一份逻辑就能对账计划步骤与直调动作，不必分叉。
+        """
+        journal = getattr(self, "task_journal", None)
+        if journal is None:
             return
         try:
-            runtime.close_journal()
+            data = {
+                "source_index": int(source_index),
+                "tool": str(name or ""),
+                "idempotency_key": task_resume.action_key(name, arguments),
+                "origin": "direct",
+            }
+            data.update(payload)
+            journal.append(kind, **data)
+        except Exception:
+            pass  # 日志是旁路，记录失败绝不影响动作执行/结果上报
+
+    def _close_journal(self):
+        """所有退出路径统一收口：正常收尾写 journal_closed 再关句柄。
+
+        崩溃（SIGKILL/断电）走不到这里 → 没有 closed 标记，续跑据此判 crashed。
+        AgentRuntime 与任务级日志是同一个对象时只关一次，避免重复标记。
+        """
+        runtime = getattr(self, "agent_runtime", None)
+        try:
+            if self.task_journal is not None and self.task_journal.path:
+                self.task_journal.append(
+                    "journal_closed", write_errors=self.task_journal.write_errors
+                )
+                self.task_journal.close()
+            elif runtime is not None:
+                runtime.close_journal()
         except Exception:
             pass  # 日志是旁路，关闭失败绝不能影响任务结果上报
 
     def _bind_journal(self):
-        """把事件日志落到 ``<任务号>__<短号>.jsonl``（v0.88.0）。
+        """把计划执行并入任务级日志（v0.88.0 绑定点，v0.91.0 复用同对象）。
 
-        日志是旁路：目录建不出来/磁盘满只记 write_errors，**绝不让它挡住计划执行**。
+        若 run() 入口已建好任务日志，就把 AgentRuntime.journal 指向它，
+        后续 claim/verified 事件与直调动作写进同一份文件、同一条 seq 流；
+        没有任务日志时退回 v0.88 的 bind_task 行为。
         """
         runtime = getattr(self, "agent_runtime", None)
         if runtime is None:
             return ""
-        # 任务号通常由 UI 在发请求前就建好了；续跑时也沿用原任务号。
-        label = str(getattr(self, "task_label", "") or "").strip()
-        if not label:
-            label = str(getattr(self, "_resume_task_label", "") or "").strip()
         try:
-            path = runtime.bind_task(label)
+            if self.task_journal is not None:
+                runtime.journal = self.task_journal
+                return self.task_journal.path
+            label = self._task_journal_label()
+            return runtime.bind_task(label)
         except Exception:
             return ""
-        return path
 
     def _wrap_up_interrupted(self, messages, step_no, model_override, reason):
         """预算到顶：追加一轮「只许文字、不许调工具」的收尾，任务记「已中断」。

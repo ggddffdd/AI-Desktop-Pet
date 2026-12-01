@@ -1,5 +1,39 @@
 # 更新日志
 
+## v0.91.0 — 2026-12-01 — 事件日志跟任务走：逐个直调也能崩溃续跑
+
+真机验收（v0.89.0）结论：模型稳定逐个直调工具、不走 `propose_plan`，而 v0.88
+的事件日志只在计划批准、创建 AgentRuntime 那一刻才绑定 → 真机上 journal 恒空，
+「崩溃精确续跑」这套能力等于没启用。本版把日志从「跟计划走」改成「跟任务走」。
+
+### 做法（只加旁路日志，安全闸门一条不放宽）
+
+- `ChatWorker.run()` 入口就按任务号建任务级 `EventJournal`（`_ensure_task_journal`），
+  落 `<任务号>__<运行短号>.jsonl`，不再等计划批准。无任务号不落盘（避免
+  `unknown__*.jsonl` 垃圾）。
+- 逐个直调的副作用动作：确认前记 `claim`、执行后记 `verified`/`result`，字段与
+  AgentRuntime.claim/complete 完全对齐（source_index/tool/idempotency_key/
+  verification/execution_status）+ `origin=direct`。直调 source_index 用 1000+动作
+  序号，与计划步骤号(1..N)错开，混用时同一 seq 流也不冲突。
+- 计划路径的 `AgentRuntime` 直接复用这份 journal（`journal=self.task_journal`），
+  构造时写的 plan 事件与直调事件进同一文件、同一条 seq 流，不再分裂成两份。
+- 正常收尾写 `journal_closed`；崩溃/强杀走不到收口 → 续跑据此判 crashed。
+- 续跑提示对无计划体（直调任务）用事件里的工具名兜底显示，不再显示「（未命名）」。
+- 动作仍逐个走确认闸门：`claim` 记在确认前、`verified` 记在执行后，拒绝动作记
+  `execution_status=failed` → recover_advice 判 pending，绝不重放。B 项（全局紧急
+  制动键 Ctrl+Alt+End）经核实早已落地（hotkey/pet_window/main 全链路+测试），
+  文档陈旧说明已澄清，本版不重复造。
+
+### 验证
+
+- 新增 `tests/test_v091_direct_journal.py` 8 条：直调落盘 / 事件字段 / 崩溃对账 /
+  拒绝判 pending / 无任务号不落盘 / 计划与直调共享一份日志 / 收尾标记 / 确认闸门不绕过。
+- 变异 `tools/mutation_check_v091.py` 5/5 全红（删入口绑定 / 删 claim / 删 verified /
+  拒绝记成已执行 / 计划日志不共享），原文精确定位还原后回绿。
+- 真机 E2E `tools/e2e_v091_direct_journal.py` 10/10：真跑 ChatWorker 直调、真 fsync
+  落盘、真读回对账判 skip，续跑提示如实标注。
+- 全量回归 2482 passed / 3 skipped / 655 subtests（比 v0.90 多 8 条新判据）。
+
 ## v0.90.0 — 2026-12-01 — 记忆层解耦 Qt：拼音工具挪到无图形依赖的小模块
 
 大哥指出：`similar_fact_keys` 复用 `voice._pinyin_of`，而 `voice.py` 顶层 import PySide6，
