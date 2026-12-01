@@ -2,6 +2,7 @@
 import os
 import tempfile
 import unittest
+import unittest.mock
 
 import numpy as np
 
@@ -20,7 +21,9 @@ class SpeakerLogicTests(unittest.TestCase):
         self.assertEqual(speaker.cosine([], [1, 2]), 0.0)
         self.assertEqual(speaker.cosine(None, [1, 2]), 0.0)
 
-    def test_voiceprint_save_load_roundtrip(self):
+    def test_voiceprint_save_load_roundtrip_single_vector(self):
+        # v0.93.0：save_voiceprint 仍接受「单个扁平向量」的历史调用方式
+        # （自动识别包一层），load_voiceprint 的返回值统一是「向量的列表」。
         tmp = tempfile.TemporaryDirectory()
         try:
             path = os.path.join(tmp.name, "voiceprint.json")
@@ -29,8 +32,38 @@ class SpeakerLogicTests(unittest.TestCase):
             speaker.save_voiceprint(emb, path)
             self.assertTrue(speaker.voiceprint_exists(path))
             loaded = speaker.load_voiceprint(path)
-            self.assertEqual(len(loaded), 512)
-            self.assertAlmostEqual(loaded[0], 0.01, places=6)
+            self.assertEqual(len(loaded), 1)
+            self.assertEqual(len(loaded[0]), 512)
+            self.assertAlmostEqual(loaded[0][0], 0.01, places=6)
+        finally:
+            tmp.cleanup()
+
+    def test_voiceprint_save_load_roundtrip_multi_vector(self):
+        # v0.93.0 核心新增：多段录音分别提取的向量，原样存取，不取平均。
+        tmp = tempfile.TemporaryDirectory()
+        try:
+            path = os.path.join(tmp.name, "voiceprint.json")
+            embeddings = [[0.01] * 512, [0.02] * 512, [0.03] * 512]
+            speaker.save_voiceprint(embeddings, path)
+            loaded = speaker.load_voiceprint(path)
+            self.assertEqual(len(loaded), 3)
+            self.assertAlmostEqual(loaded[0][0], 0.01, places=6)
+            self.assertAlmostEqual(loaded[1][0], 0.02, places=6)
+            self.assertAlmostEqual(loaded[2][0], 0.03, places=6)
+        finally:
+            tmp.cleanup()
+
+    def test_voiceprint_old_format_file_still_loads(self):
+        # 老用户已经录过的单向量旧格式文件（{"embedding": [...]}）要能继续
+        # 加载，不强制用户重新录入——按「只有一段」的多向量声纹对待。
+        tmp = tempfile.TemporaryDirectory()
+        try:
+            path = os.path.join(tmp.name, "voiceprint.json")
+            with open(path, "w", encoding="utf-8") as f:
+                import json
+                json.dump({"sample_rate": 16000, "dim": 3, "embedding": [0.1, 0.2, 0.3]}, f)
+            loaded = speaker.load_voiceprint(path)
+            self.assertEqual(loaded, [[0.1, 0.2, 0.3]])
         finally:
             tmp.cleanup()
 
@@ -45,9 +78,24 @@ class SpeakerLogicTests(unittest.TestCase):
         finally:
             tmp.cleanup()
 
+    def test_save_voiceprint_rejects_empty(self):
+        tmp = tempfile.TemporaryDirectory()
+        try:
+            path = os.path.join(tmp.name, "voiceprint.json")
+            with self.assertRaises(ValueError):
+                speaker.save_voiceprint([], path)
+        finally:
+            tmp.cleanup()
+
     def test_verify_without_enrollment_fails(self):
         v = speaker.SpeakerVerifier()
         passed, score = v.verify([0.0] * 16000, None)
+        self.assertFalse(passed)
+        self.assertEqual(score, 0.0)
+
+    def test_verify_empty_enrollment_list_fails(self):
+        v = speaker.SpeakerVerifier()
+        passed, score = v.verify([0.0] * 16000, [])
         self.assertFalse(passed)
         self.assertEqual(score, 0.0)
 
@@ -56,6 +104,27 @@ class SpeakerLogicTests(unittest.TestCase):
         self.assertEqual(v.threshold, 0.9)
         v2 = speaker.SpeakerVerifier()
         self.assertEqual(v2.threshold, speaker.DEFAULT_THRESHOLD)
+
+    def test_verify_multi_vector_takes_best_score_not_average(self):
+        # v0.93.0 核心判据：多向量比对要取「最高分」，不是「平均分」——
+        # 一个向量完美匹配、另外两个完全不像时，仍应判定通过。
+        v = speaker.SpeakerVerifier(threshold=0.5)
+        probe = [1.0, 0.0, 0.0]
+        enrolled = [[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]
+        emb_patch = unittest.mock.patch.object(v, "embedding", return_value=probe)
+        with emb_patch:
+            passed, score = v.verify([0.0], enrolled)
+        self.assertTrue(passed)
+        self.assertAlmostEqual(score, 1.0, places=6)
+
+    def test_verify_accepts_legacy_flat_vector(self):
+        # verify() 也要兼容调用方直接传入单个扁平向量（历史调用方式）。
+        v = speaker.SpeakerVerifier(threshold=0.5)
+        probe = [1.0, 0.0, 0.0]
+        with unittest.mock.patch.object(v, "embedding", return_value=probe):
+            passed, score = v.verify([0.0], [1.0, 0.0, 0.0])
+        self.assertTrue(passed)
+        self.assertAlmostEqual(score, 1.0, places=6)
 
 
 class SpeakerModelIntegrationTests(unittest.TestCase):

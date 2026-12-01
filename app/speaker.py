@@ -92,12 +92,23 @@ class SpeakerVerifier:
         return [v / norm for v in vec]
 
     def verify(self, samples, enrolled):
-        """Return (passed: bool, score: float) against an enrolled embedding."""
-        if not enrolled:
+        """Return (passed: bool, score: float) against enrolled embedding(s).
+
+        v0.93.0：enrolled 现在是「向量的列表」（load_voiceprint 的返回值，
+        一段录音对应一个向量，至少一个）——与每个向量分别算 cosine 相似度，
+        取其中最高分作为判定依据，只要像其中任意一段就算通过。不对多个分数
+        取平均：平均会被「某一段录得比较差」拖累整体分数，而「像任意一段」
+        正是多段录音想要的泛化效果——各段录音覆盖的音量/语速/情绪差异，
+        只要新的一句话落在任意一段的「相似范围」内就应该通过。
+
+        兼容调用方可能仍传入单个向量（扁平数字列表）的情况，自动识别。
+        """
+        vectors = _normalize_embeddings_input(enrolled)
+        if not vectors:
             return False, 0.0
         emb = self.embedding(samples)
-        score = cosine(emb, enrolled)
-        return score >= self.threshold, score
+        best_score = max(cosine(emb, vec) for vec in vectors)
+        return best_score >= self.threshold, best_score
 
 
 class SpeakerVerifierService:
@@ -163,29 +174,83 @@ class SpeakerVerifierService:
 
 
 def load_voiceprint(path=None):
-    """Return the enrolled embedding as a list of floats, or None if absent."""
+    """Return the enrolled embeddings as a list of vectors, or None if absent.
+
+    v0.93.0：注册从「录一次存一个向量」改成「录多段存多个向量」（根因：
+    单次约 3 秒生成的单一声纹向量样本量小、泛化差，v0.68.0 记为待排期的
+    根本修复，这里补上）。磁盘格式同时兼容两种历史写法：
+      旧格式（v0.93.0 之前）：{"embedding": [float, ...]}      —— 单向量
+      新格式（v0.93.0 起）：  {"embeddings": [[float, ...], ...]} —— 多向量
+    旧文件不强制用户重新录入——按「只有一段」的多向量声纹对待，自动兼容；
+    下次重新录入时会按新格式覆盖保存。返回值统一是「向量列表」（至少一个
+    向量），调用方（verify）不需要关心磁盘上到底是哪种历史格式。
+    """
     target = path or VOICEPRINT_FILE
     try:
         with open(target, "r", encoding="utf-8") as f:
             data = json.load(f)
-        vec = data.get("embedding") if isinstance(data, dict) else None
-        if isinstance(vec, list) and vec:
-            return [float(x) for x in vec]
     except (OSError, ValueError, TypeError):
-        pass
+        return None
+    if not isinstance(data, dict):
+        return None
+    multi = data.get("embeddings")
+    if isinstance(multi, list) and multi:
+        vectors = []
+        for vec in multi:
+            if isinstance(vec, list) and vec:
+                try:
+                    vectors.append([float(x) for x in vec])
+                except (TypeError, ValueError):
+                    continue
+        if vectors:
+            return vectors
+    single = data.get("embedding")
+    if isinstance(single, list) and single:
+        try:
+            return [[float(x) for x in single]]
+        except (TypeError, ValueError):
+            return None
     return None
 
 
-def save_voiceprint(embedding, path=None):
-    """Persist an enrolled embedding. Returns the file path."""
+def save_voiceprint(embeddings, path=None):
+    """Persist one or more enrolled embeddings. Returns the file path.
+
+    v0.93.0：接受一个向量的列表（多段录音分别提取的结果），不取平均存
+    单个向量——平均会抹平各段录音之间本来就有价值的声学差异，削弱而不是
+    提升泛化能力。为了兼容调用方历史上可能传入「单个向量」（而不是
+    「向量的列表」）的写法，这里按元素类型自动识别：传入的是扁平的数字
+    列表就当成单向量包一层；传入的是「列表的列表」就按多向量原样存。
+    """
     target = path or VOICEPRINT_FILE
+    vectors = _normalize_embeddings_input(embeddings)
+    if not vectors:
+        raise ValueError("没有可保存的声纹向量。")
     os.makedirs(os.path.dirname(target), exist_ok=True)
-    payload = {"sample_rate": SAMPLE_RATE, "dim": len(embedding), "embedding": list(embedding)}
+    payload = {
+        "sample_rate": SAMPLE_RATE,
+        "dim": len(vectors[0]),
+        "embeddings": [list(vec) for vec in vectors],
+    }
     tmp = target + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(payload, f)
     os.replace(tmp, target)
     return target
+
+
+def _normalize_embeddings_input(embeddings):
+    """把 save_voiceprint 的输入统一成「向量的列表」。
+
+    单向量输入（扁平数字列表，如 [0.1, 0.2, ...]）识别依据：第一个元素是
+    数字而不是列表。多向量输入（[[...], [...], ...]）原样接受。
+    """
+    items = list(embeddings or [])
+    if not items:
+        return []
+    if isinstance(items[0], (list, tuple)):
+        return [list(vec) for vec in items if vec]
+    return [list(items)]
 
 
 def voiceprint_exists(path=None):

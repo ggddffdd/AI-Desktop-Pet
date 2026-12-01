@@ -537,23 +537,32 @@ class SpeakerCheckWorker(QThread):
 
 
 class SpeakerEnrollWorker(QThread):
-    """Extract an embedding from a sample utterance and save the voiceprint."""
+    """Extract embeddings from multiple sample utterances and save the voiceprint.
+
+    v0.93.0：接收多段 (pcm, source_rate, channels) 而不是单段——每段单独提取
+    一个 embedding，全部存下来（不取平均，见 speaker.save_voiceprint 的
+    docstring）。segments 必须非空，每段仍要求能提取出有效 embedding，任一
+    段提取失败就整体失败，不悄悄用「录成了几段算几段」这种降级，避免用户
+    以为注册完整但实际只存了部分样本。
+    """
 
     done = Signal(str)   # saved path
     failed = Signal(str)
 
-    def __init__(self, pcm, source_rate, channels, parent=None):
+    def __init__(self, segments, parent=None):
         super().__init__(parent)
-        self.pcm = pcm
-        self.source_rate = source_rate
-        self.channels = channels
+        self.segments = list(segments)
 
     def run(self):
         try:
+            if not self.segments:
+                raise RuntimeError("没有录到任何有效的声纹片段。")
             verifier = speaker.SpeakerVerifier()
-            samples = _pcm_to_float(self.pcm, self.source_rate, self.channels)
-            emb = verifier.embedding(samples)
-            path = speaker.save_voiceprint(emb)
+            embeddings = []
+            for pcm, source_rate, channels in self.segments:
+                samples = _pcm_to_float(pcm, source_rate, channels)
+                embeddings.append(verifier.embedding(samples))
+            path = speaker.save_voiceprint(embeddings)
             self.done.emit(path)
         except Exception as exc:
             self.failed.emit(str(exc))
@@ -751,6 +760,8 @@ class VoiceBar(QWidget):
         self._tts_fallback_config = {}
         self._enrolling = False
         self._enroll_frames = bytearray()
+        self._enroll_segment_index = 0   # v0.93.0：多段录音注册，当前第几段
+        self._enroll_segments_pcm = []   # 已完成段的 (pcm, rate, channels) 列表
         self.kws_worker = None
         self._orphan_workers = []   # 网络超时仍在跑的 worker：保持引用，避免销毁运行中的 QThread
         self._speech_callback = None
@@ -1191,9 +1202,13 @@ class VoiceBar(QWidget):
             seconds = len(self._enroll_frames) / (
                 self.audio_format.sampleRate() * self.audio_format.channelCount() * 2
             ) if self.audio_format else 0
-            self.note.setText(f"正在录入声纹… {min(3, int(seconds))}/3 秒")
+            current_segment = self._enroll_segment_index + 1
+            self.note.setText(
+                f"正在录入声纹… 第 {current_segment}/{self.ENROLL_SEGMENTS} 段 "
+                f"{min(3, int(seconds))}/3 秒"
+            )
             if seconds >= 3.0:
-                self._finish_enrollment()
+                self._advance_enroll_segment()
             return
         if self._progress_mode and self._announce_audio_active:
             if self.barge_detector.feed(self._rms(frame), True):
@@ -1249,8 +1264,16 @@ class VoiceBar(QWidget):
                 or len(self._speech_frames) >= self._max_utterance_bytes):
             self._finish_utterance()
 
+    # v0.93.0：多段录音注册取代单次 3 秒——根因是单次约 3 秒生成的单一声纹
+    # 向量样本量小、泛化差，之前只做了阈值滑块这种即时缓解（v0.68.0 记为
+    # 后续待排期）。这里改成录 ENROLL_SEGMENTS 段、每段仍是 3 秒（不拉长
+    # 单段时长，减少用户体感变化），分别提取各段的 embedding 存成一个列表，
+    # 验证时与每个向量比对取最高分（见 speaker.py 的 verify 改动）——不取
+    # 平均，平均会抹平各段之间本来就有价值的声学差异。
+    ENROLL_SEGMENTS = 3
+
     def start_enrollment(self):
-        """开始录入主人声纹：复用现有麦克风采集，说 3 秒话即可。
+        """开始录入主人声纹：分 ENROLL_SEGMENTS 段采集，每段 3 秒。
 
         返回 True 表示已进入录入模式；调用方应已经开启了语音监听。
         """
@@ -1263,24 +1286,44 @@ class VoiceBar(QWidget):
         # 录入模式不依赖唤醒词，直接开采集；不碰 button，避免触发 KWS 加载。
         self.listening_mode = True
         self._enrolling = True
+        self._enroll_segment_index = 0
+        self._enroll_segments_pcm = []
         self._enroll_frames = bytearray()
         self._awaiting_wake_command = False
         self._reset_vad()
         if not self.recording:
             self._start_capture()
-        self.note.setText("请说一句话，录入 3 秒…")
+        self.note.setText(f"请说一句话，录入第 1/{self.ENROLL_SEGMENTS} 段，3 秒…")
         return True
 
-    def _finish_enrollment(self):
-        pcm = bytes(self._enroll_frames)
+    def _advance_enroll_segment(self):
+        """一段 3 秒采够后：存下这段 PCM，还有下一段就继续录，否则真正收尾。
+
+        不停止/重启麦克风采集——段与段之间保持同一条连续录音流，只是在内部
+        切换「当前段缓冲区」，用户不需要每段之间重新按按钮，体验上更接近
+        「连续说几句话」而不是「反复操作三次」。
+        """
         rate = self.audio_format.sampleRate() if self.audio_format else 16000
         channels = self.audio_format.channelCount() if self.audio_format else 1
+        self._enroll_segments_pcm.append((bytes(self._enroll_frames), rate, channels))
+        self._enroll_frames = bytearray()
+        self._enroll_segment_index += 1
+        if self._enroll_segment_index >= self.ENROLL_SEGMENTS:
+            self._finish_enrollment()
+            return
+        next_segment = self._enroll_segment_index + 1
+        self.note.setText(f"这段录完了，接着说第 {next_segment}/{self.ENROLL_SEGMENTS} 段…")
+
+    def _finish_enrollment(self):
+        segments = list(self._enroll_segments_pcm)
         self._enrolling = False
         self._enroll_frames = bytearray()
+        self._enroll_segments_pcm = []
+        self._enroll_segment_index = 0
         self._stop_capture()
         self.note.setText("正在生成声纹…")
         self._retire_worker("speaker_worker")
-        self.speaker_worker = SpeakerEnrollWorker(pcm, rate, channels, parent=self)
+        self.speaker_worker = SpeakerEnrollWorker(segments, parent=self)
         self.speaker_worker.done.connect(self._on_enroll_done)
         self.speaker_worker.failed.connect(self._on_enroll_failed)
         self.speaker_worker.start()

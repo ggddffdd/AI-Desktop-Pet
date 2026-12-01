@@ -734,7 +734,10 @@ class SettingsPanel(QDialog):
         form.addRow("", self.voiceprint_check)
         enroll_row = QHBoxLayout()
         self.enroll_voiceprint_btn = QPushButton("录入我的声纹…")
-        self.enroll_voiceprint_btn.setToolTip("对着麦克风说 3 秒话，以后只认你的声音")
+        self.enroll_voiceprint_btn.setToolTip(
+            "分 3 段录入，每段说 3 秒话（内容可以不同，自然说话就好），"
+            "多段样本能让识别更准、更不容易误拒绝你自己的声音"
+        )
         enroll_row.addWidget(self.enroll_voiceprint_btn)
         self.voiceprint_status = QLabel("")
         enroll_row.addWidget(self.voiceprint_status)
@@ -1626,7 +1629,9 @@ class SettingsPanel(QDialog):
             return
         reply = QMessageBox.question(
             self, "录入声纹",
-            "点确定后，对着麦克风连续说 3 秒话（内容随意，比如“我是小伴的主人”）。\n"
+            "点确定后，分 3 段录入，每段连续说 3 秒话（内容随意，可以每段都不一样，"
+            "比如“我是小伴的主人”“今天天气不错”“开始工作吧”）。\n"
+            "多段样本能提升识别准确度，减少误拒绝你自己声音的情况。\n"
             "录入只保存在本机，不上传。要重新录入再点一次即可。",
         )
         if reply != QMessageBox.StandardButton.Yes:

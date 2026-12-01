@@ -45,6 +45,8 @@ class _EnrollWorker(_Base):
 
     def __init__(self, *args, **kwargs):
         super().__init__()
+        self.args = args
+        self.kwargs = kwargs
         voice.test_last_enroll = self
 
     def start(self):
@@ -90,10 +92,14 @@ class VoiceSpeakerGuardTests(unittest.TestCase):
         voice.test_last_check = None
         voice.test_last_enroll = None
 
-        self.enrolled = ["0.1"] * 512
+        # v0.93.0：load_voiceprint 现在返回「向量的列表」（多段录音分别提取），
+        # 不是单个扁平向量——这里的具体数值在这组测试里不重要（SpeakerCheckWorker
+        # 本身被替身跳过，不会真的拿它去比对），只用 self.enrolled 的真假来控制
+        # "是否已录入声纹"这个分支，但占位结构要符合新的真实返回格式。
+        self.enrolled = [[0.1] * 512]
 
         def fake_load(path=None):
-            return list(self.enrolled) if self.enrolled else None
+            return [list(vec) for vec in self.enrolled] if self.enrolled else None
 
         voice.speaker.load_voiceprint = fake_load
 
@@ -164,6 +170,48 @@ class VoiceSpeakerGuardTests(unittest.TestCase):
         self.bar._enroll_frames = bytearray(b"\x00\x00" * 1000)
         self.bar._finish_enrollment()
         self.assertIsNotNone(voice.test_last_enroll)
+
+    def _begin_enrollment_without_model_check(self):
+        """不走 start_enrollment()（它要求真实模型文件存在），直接手动把
+        VoiceBar 置成"录入模式刚开始"的内部状态——和原有
+        test_enrollment_invokes_worker 的做法一致，不依赖模型文件是否安装。
+        """
+        self.bar._enrolling = True
+        self.bar._enroll_segment_index = 0
+        self.bar._enroll_segments_pcm = []
+        self.bar._enroll_frames = bytearray()
+
+    def test_multi_segment_enrollment_only_finishes_after_all_segments(self):
+        """v0.93.0 核心判据：录够 ENROLL_SEGMENTS 段才真正触发 worker，
+        中途每一段结束都不应该提前收尾——否则多段录音就形同虚设。
+        """
+        self._begin_enrollment_without_model_check()
+        total_segments = self.bar.ENROLL_SEGMENTS
+        for expected_index in range(total_segments - 1):
+            # 模拟一段录够 3 秒：直接调用内部的"进入下一段"逻辑。
+            self.bar._enroll_frames = bytearray(b"\x00\x00" * 48000)  # 3 秒 @16k mono
+            self.bar._advance_enroll_segment()
+            self.assertIsNone(voice.test_last_enroll, f"第 {expected_index + 1} 段结束时不该提前收尾")
+            self.assertEqual(self.bar._enroll_segment_index, expected_index + 1)
+        # 最后一段结束才真正触发 worker。
+        self.bar._enroll_frames = bytearray(b"\x00\x00" * 48000)
+        self.bar._advance_enroll_segment()
+        self.assertIsNotNone(voice.test_last_enroll, "最后一段结束后必须触发 worker")
+
+    def test_enrollment_segments_are_collected_not_dropped(self):
+        """每段的 PCM 必须被收集进 segments 列表传给 worker，不是只传最后一段。"""
+        self._begin_enrollment_without_model_check()
+        total_segments = self.bar.ENROLL_SEGMENTS
+        for _ in range(total_segments):
+            self.bar._enroll_frames = bytearray(b"\x01\x00" * 48000)
+            self.bar._advance_enroll_segment()
+        worker = voice.test_last_enroll
+        self.assertIsNotNone(worker)
+        # _EnrollWorker 测试替身用 *args 接受任意参数；真实构造只传 segments 一个
+        # 位置参数（parent 走 kwargs），取出来确认真的收到了 N 段。
+        self.assertEqual(len(worker.args), 1)
+        segments_arg = worker.args[0]
+        self.assertEqual(len(segments_arg), total_segments)
 
 
 if __name__ == "__main__":
