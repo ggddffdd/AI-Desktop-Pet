@@ -101,6 +101,47 @@ class WindowExactTitleTests(unittest.TestCase):
                 system_actions.revalidate("window_control", value)
 
 
+class UiActionsFindWindowByTitleTests(unittest.TestCase):
+    """v0.92.0 修复：ui_actions._find_window_by_title 补唯一性校验。
+
+    被 mouse_click/mouse_scroll/mouse_drag/mouse_double_click/mouse_right_click
+    共用，桌面存在多个同标题窗口时绝不能悄悄选第一个——这里直接模拟
+    ui_actions 模块级的 win32gui，核对 EnumWindows 多次命中时返回 None。
+    """
+
+    def _fake_win32gui(self, titles_by_hwnd):
+        def enum_windows(callback, _):
+            for hwnd in list(titles_by_hwnd.keys()):
+                if not callback(hwnd, None):
+                    break
+
+        return type("FakeWin32Gui", (), {
+            "EnumWindows": staticmethod(enum_windows),
+            "IsWindowVisible": staticmethod(lambda h: True),
+            "GetWindowText": staticmethod(lambda h: titles_by_hwnd.get(h, "")),
+        })()
+
+    def test_single_match_returns_hwnd(self):
+        fake = self._fake_win32gui({1: "记事本 - 报价.txt", 2: "微信"})
+        with patch.object(ui_actions, "_WIN", True), \
+             patch.object(ui_actions, "win32gui", fake):
+            self.assertEqual(ui_actions._find_window_by_title("记事本 - 报价.txt"), 1)
+
+    def test_no_match_returns_none(self):
+        fake = self._fake_win32gui({1: "微信"})
+        with patch.object(ui_actions, "_WIN", True), \
+             patch.object(ui_actions, "win32gui", fake):
+            self.assertIsNone(ui_actions._find_window_by_title("记事本 - 报价.txt"))
+
+    def test_multiple_same_title_returns_none_not_first(self):
+        # 核心判据：两个同标题窗口时绝不悄悄选第一个，必须返回 None（和找不到同样
+        # 对待，调用方原有的 "if not hwnd: raise ValueError(...)" 判断统一兜底）。
+        fake = self._fake_win32gui({1: "无标题 - 记事本", 2: "无标题 - 记事本"})
+        with patch.object(ui_actions, "_WIN", True), \
+             patch.object(ui_actions, "win32gui", fake):
+            self.assertIsNone(ui_actions._find_window_by_title("无标题 - 记事本"))
+
+
 class _CoordMixin:
     """给键鼠原语测试注入真机几何 + 固定指纹。"""
     def setUp(self):

@@ -5,7 +5,9 @@
 """
 import json
 import sys
+import threading
 import unittest
+from unittest.mock import patch
 
 from app import capabilities, mcp_bridge, mcp_client
 from app.brain import prompts
@@ -496,6 +498,110 @@ class McpSessionReuseTests(unittest.TestCase):
         portal = pool._ensure_portal()
         self.assertIsNotNone(portal)
         pool.close_all(timeout=1)
+
+    def test_acquire_concurrent_same_server_builds_only_one_session(self):
+        """v0.92.0 修复并发竞态：原来两个线程几乎同时对同一个 server 调用
+        acquire，都会看到 holder 为空，都各自建一个新会话——只有一个被写进
+        _holders，另一个新建的会话直接丢弃、从未 close()，造成子进程/后台
+        任务泄漏。这里让 start() 故意耗时，制造真实的竞争窗口。
+        """
+        pool = mcp_client._SessionPool()
+        created = []
+        closed = []
+        build_delay = threading.Event()
+
+        class SlowHolder:
+            def __init__(self, portal, server, spec):
+                self.server = server
+                self.session = object()
+                self._alive = True
+                created.append(self)
+
+            def alive(self):
+                return self._alive
+
+            def start(self, timeout):
+                build_delay.wait(2)  # 等所有线程都进了竞争窗口再继续
+                return None
+
+            def close(self, timeout=5):
+                self._alive = False
+                closed.append(self)
+
+        spec = {"transport": "stdio", "command": "x", "timeout": 5}
+        results = []
+        with patch.object(mcp_client, "_SessionHolder", SlowHolder), \
+             patch.object(pool, "_ensure_portal", return_value=None):
+            def worker():
+                session, err = pool.acquire("same-server", spec, 5)
+                results.append((session, err))
+
+            threads = [threading.Thread(target=worker) for _ in range(8)]
+            for t in threads:
+                t.start()
+            build_delay.set()  # 放行所有线程的 start()
+            for t in threads:
+                t.join(timeout=5)
+
+        self.assertEqual(len(created), 1, "并发 acquire 只应该建一个会话，不是每个线程各建一个")
+        self.assertEqual(len(closed), 0, "唯一建出来的会话不该被关闭")
+        sessions = {s for s, _err in results if s is not None}
+        self.assertEqual(len(sessions), 1, "所有线程应该拿到同一个 session 对象")
+
+    def test_acquire_different_servers_not_serialized_by_same_lock(self):
+        """按 server 分锁：不同 server 的建连锁是不同对象，不会互相阻塞。"""
+        pool = mcp_client._SessionPool()
+        lock_a = pool._build_lock_for("server-a")
+        lock_b = pool._build_lock_for("server-b")
+        self.assertIsNot(lock_a, lock_b)
+        # 同一个 server 第二次取锁必须拿到同一个对象（否则并发保护失效）。
+        self.assertIs(lock_a, pool._build_lock_for("server-a"))
+
+    def test_run_in_pool_timeout_cancels_future(self):
+        """v0.92.0 修复：_run_in_pool 调用超时后必须尝试 cancel() 底层任务，
+        不能只把超时结果返回给调用方就不管了——否则握手卡死的 server 会让
+        任务和子进程永久留在后台事件循环里。"""
+        import concurrent.futures
+
+        class FakeFuture:
+            def __init__(self):
+                self.cancel_called = False
+
+            def result(self, timeout):
+                raise TimeoutError()
+
+            def done(self):
+                return False
+
+            def cancel(self):
+                self.cancel_called = True
+
+        fake_future = FakeFuture()
+        fake_portal = type("P", (), {"start_task_soon": staticmethod(lambda f: fake_future)})()
+        with patch.object(mcp_client._POOL, "_ensure_portal", return_value=fake_portal):
+            result = mcp_client._run_in_pool(lambda: None, timeout=1)
+        self.assertTrue(fake_future.cancel_called, "超时后必须调用 future.cancel()")
+        self.assertFalse(result["ok"])
+        self.assertTrue(result.get("timeout"))
+
+    def test_session_holder_close_cancels_future_when_graceful_close_times_out(self):
+        """v0.92.0 修复：_SessionHolder.close() 的优雅关闭（armed.wait + stop.set）
+        超时后必须尝试 cancel() ——覆盖"握手阶段就卡死，_armed 永远等不到"
+        这个之前完全没有兜底的场景。"""
+        holder = mcp_client._SessionHolder(None, "test-server", {})
+        cancel_called = []
+
+        class FakeFuture:
+            def result(self, timeout):
+                raise TimeoutError()
+
+            def cancel(self):
+                cancel_called.append(True)
+
+        holder._future = FakeFuture()
+        # _armed 从未被 set（模拟握手阶段就卡死，_run 根本没走到 _armed.set()）。
+        holder.close(timeout=0.1)
+        self.assertTrue(cancel_called, "优雅关闭超时后必须调用 future.cancel()")
 
 
 class McpStderrIsolationTests(unittest.TestCase):

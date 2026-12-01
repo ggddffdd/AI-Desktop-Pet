@@ -24,6 +24,8 @@ import socket
 import time
 from urllib.parse import urlencode, urljoin, urlsplit
 
+from requests.adapters import HTTPAdapter
+
 BING_ENDPOINT = "https://www.bing.com/search"
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -89,8 +91,15 @@ def _is_public_ip(ip):
     return not any(addr in net for net in _BLOCKED_NETWORKS)
 
 
-def validate_url(url):
-    """校验 URL：只允许 http(s) 公网地址；非法抛 ValueError。返回原串。"""
+def _parsed_and_resolved(url):
+    """校验基础格式后，返回 (parsed, literal_ip_or_None, resolved_addresses)。
+
+    resolved_addresses 只有域名场景才非空（IP 字面量场景不需要解析，就是
+    它自己）；这是 validate_url() 和 _pin_first_ip() 共享的唯一一次 DNS
+    解析入口——v0.92.0 之前的实现是两个函数各自独立调用 socket.getaddrinfo，
+    两次解析之间仍有一个（更小但没有彻底消除的）rebinding 窗口，这里改成
+    只解析一次，两个函数基于同一份结果做判断，没有残留窗口。
+    """
     if not isinstance(url, str) or not url.strip():
         raise ValueError("请提供网址")
     text = url.strip()
@@ -105,16 +114,25 @@ def validate_url(url):
     except ValueError:
         literal = None
     if literal is not None:
-        if not _is_public_ip(literal):
-            raise ValueError("拒绝访问内网或本机地址")
-        return text
-    # 域名：解析出的每个 IP 都必须公网（挡 DNS 指向内网的投毒）。
+        return parsed, literal, []
     try:
         infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80))
     except (OSError, UnicodeError):
         raise ValueError("无法解析该网址的域名")
     addresses = [info[4][0] for info in infos if info and info[4]]
-    if not addresses or not all(_is_public_ip(ip) for ip in addresses):
+    if not addresses:
+        raise ValueError("无法解析该网址的域名")
+    return parsed, None, addresses
+
+
+def validate_url(url):
+    """校验 URL：只允许 http(s) 公网地址；非法抛 ValueError。返回原串。"""
+    text = url.strip() if isinstance(url, str) else url
+    _parsed, literal, addresses = _parsed_and_resolved(url)
+    if literal is not None:
+        if not _is_public_ip(literal):
+            raise ValueError("拒绝访问内网或本机地址")
+    elif not all(_is_public_ip(ip) for ip in addresses):
         raise ValueError("拒绝访问内网或本机地址")
     return text
 
@@ -128,14 +146,101 @@ def _session():
     return requests.Session()
 
 
+def _pin_first_ip(url):
+    """v0.92.0 修复 DNS Rebinding（TOCTOU）绕过：校验的 IP 和实际连接的 IP 是同一个。
+
+    之前的做法是 validate_url() 校验域名解析出的 IP 全部是公网地址后，直接把
+    原始域名交给 requests 发真实请求——但 requests 建连时会自己重新解析一次
+    域名，和校验时隔着一个独立的 DNS 查询。攻击者控制一个短 TTL 域名，可以让
+    两次解析返回不同结果：校验时给公网 IP 通过拦截，真正连接时切换成内网/
+    回环/云元数据地址，SSRF 拦截形同虚设。
+
+    这里和 validate_url() 共用同一次 _parsed_and_resolved() 解析结果（不是
+    各自独立解析后再比对——那样两次解析之间仍有一个更小但没有彻底消除的
+    竞态窗口），用这一次解析里的第一个已校验 IP 去真正建连。
+
+    返回 (request_url, host_header)：
+        request_url  —— 域名换成 IP 后的 URL，requests 应该连接这个地址
+        host_header  —— 原始域名（+ 端口），要塞进 Host 头——既是对方服务器
+                         虚拟主机路由的依据（裸 IP 的 Host 大概率 404），也是
+                         _PinnedCertAdapter 做 TLS 证书域名校验的依据
+    """
+    parsed, literal, addresses = _parsed_and_resolved(url)
+    if literal is not None:
+        if not _is_public_ip(literal):
+            raise ValueError("拒绝访问内网或本机地址")
+        # IP 字面量场景没有 DNS 解析这一步，没有 rebinding 问题，原样返回。
+        return url, parsed.hostname
+    if not all(_is_public_ip(ip) for ip in addresses):
+        raise ValueError("拒绝访问内网或本机地址")
+    pinned_ip = addresses[0]
+    netloc = f"[{pinned_ip}]" if ":" in pinned_ip else pinned_ip
+    if parsed.port:
+        netloc += f":{parsed.port}"
+    pinned_url = parsed._replace(netloc=netloc).geturl()
+    host_header = parsed.hostname if not parsed.port else f"{parsed.hostname}:{parsed.port}"
+    return pinned_url, host_header
+
+
+class _PinnedCertAdapter(HTTPAdapter):
+    """连已固定的 IP，但按原始域名做 TLS 证书域名校验（urllib3 原生 assert_hostname）。
+
+    v0.92.1 修复：v0.92.0 用的 requests-toolbelt ``HostHeaderSSLAdapter`` 在
+    requests 2.32 / urllib3 2.x 组合下**实际不生效**——它只在 ``send()`` 里改
+    ``poolmanager.connection_pool_kw``，而新 requests 的连接池早已按默认参数建好，
+    于是 TLS 握手仍按连接地址（IP）校验证书，任何 https 抓取都报
+    ``certificate is not valid for '<IP>'``。真网测试又把 SSLError 当"网络不可用"
+    skip 掉，把这个回归掩盖成假绿。
+
+    这里改用 urllib3 原生支持的 ``assert_hostname``：在 ``init_poolmanager`` /
+    ``proxy_manager_for`` 建池时就把校验域名注入连接池（实测有效），而不是事后
+    改 kwargs。它只影响"证书按哪个域名校验"，不改变 SNI 之外的任何连接行为，
+    也不放宽校验——verify 仍走 requests 默认 CA 证书链。
+    """
+
+    def __init__(self, verify_hostname, **kwargs):
+        self._verify_hostname = verify_hostname
+        super().__init__(**kwargs)
+
+    def init_poolmanager(self, connections, maxsize, block=False, **pool_kwargs):
+        pool_kwargs["assert_hostname"] = self._verify_hostname
+        return super().init_poolmanager(connections, maxsize, block=block, **pool_kwargs)
+
+    def proxy_manager_for(self, proxy, **proxy_kwargs):
+        proxy_kwargs["assert_hostname"] = self._verify_hostname
+        return super().proxy_manager_for(proxy, **proxy_kwargs)
+
+
+def _mount_pinned_https_adapter(session, verify_hostname):
+    """https 场景下挂上按原始域名校验证书的 adapter（见 _PinnedCertAdapter）。
+
+    requests.Session.mount 按 URL 前缀匹配，而请求 URL 的域名已被换成 IP
+    （见 _pin_first_ip），无法按域名前缀匹配；所以挂到通用前缀 "https://"
+    覆盖默认 adapter。同一 session 的一次 _get 循环每跳只处理一个域名，
+    每跳前重新挂载，安全。
+    """
+    session.mount("https://", _PinnedCertAdapter(verify_hostname))
+
+
 def _get(session, url, timeout=DEFAULT_TIMEOUT):
-    """只读 GET；手动跟随重定向，每一跳都做 SSRF 校验。"""
+    """只读 GET；手动跟随重定向，每一跳都做 SSRF 校验 + IP 固定（防 DNS rebinding）。"""
     current = url
     for _ in range(4):  # 初始 + 最多 3 次重定向
-        validate_url(current)
+        # pinned_url 里的域名已经换成了与 SSRF 校验同一次解析得到的 IP；
+        # host_header 是原始域名（+ 端口），既用于服务器端虚拟主机路由，也是
+        # _PinnedCertAdapter 做 TLS 证书域名校验的依据（见下方 mount 调用）。
+        pinned_url, host_header = _pin_first_ip(current)
+        headers = {
+            "User-Agent": USER_AGENT, "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+            "Host": host_header,
+        }
+        if urlsplit(pinned_url).scheme == "https":
+            # 证书校验域名取原始 URL 的 hostname（纯域名、无端口、IPv6 无括号），
+            # 与 TLS 证书里的 CN/SAN 对齐；不能用 pinned_url（那已是 IP）。
+            verify_hostname = urlsplit(current).hostname
+            _mount_pinned_https_adapter(session, verify_hostname)
         response = session.get(
-            current, timeout=timeout, allow_redirects=False,
-            headers={"User-Agent": USER_AGENT, "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8"},
+            pinned_url, timeout=timeout, allow_redirects=False, headers=headers,
         )
         location = response.headers.get("Location")
         if response.status_code in (301, 302, 303, 307, 308) and location:

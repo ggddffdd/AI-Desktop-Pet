@@ -1296,7 +1296,10 @@ class PermissionPolicy:
         if name == "create_text_file" and not self.allow_file_write:
             raise PermissionDenied("当前权限不允许创建文件")
         # v0.9.0 文件操作 + 办公写入族：统一挂 allow_file_write 总闸。
-        if name in _FILE_OPS_ACTIONS and not self.allow_file_write:
+        # v0.92.0 修复：_CREATE_DOC_ACTIONS（v0.84.0 新增的从零新建 docx/xlsx/
+        # pptx/pdf）当时只接了引擎路由和撤销路由，漏了这两处权限闸——用户关掉
+        # "文件写入"权限后，这四个动作之前完全不受影响，仍能正常创建文件。
+        if name in (_FILE_OPS_ACTIONS | _CREATE_DOC_ACTIONS) and not self.allow_file_write:
             raise PermissionDenied("当前权限不允许管理文件（写入/移动/删除/办公文档编辑）")
         if name == "clean_temp_files" and not self.allow_temp_cleanup:
             raise PermissionDenied("当前权限不允许清理临时文件")
@@ -1401,7 +1404,7 @@ class PermissionPolicy:
             raise PermissionDenied("当前权限不允许打开本地文件")
         elif name == "create_text_file" and not self.allow_file_write:
             raise PermissionDenied("当前权限不允许创建文件")
-        elif name in _FILE_OPS_ACTIONS and not self.allow_file_write:
+        elif name in (_FILE_OPS_ACTIONS | _CREATE_DOC_ACTIONS) and not self.allow_file_write:
             raise PermissionDenied("当前权限不允许管理文件（写入/移动/删除/办公文档编辑）")
         elif name == "clean_temp_files" and not self.allow_temp_cleanup:
             raise PermissionDenied("当前权限不允许清理临时文件")

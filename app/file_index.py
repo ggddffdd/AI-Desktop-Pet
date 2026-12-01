@@ -558,30 +558,40 @@ class FileIndex:
                 ).fetchall()
             }
         candidates = []
+        # v0.92.0 修复：skipped 计数器之前声明后从未递增，一直返回 0，是死代码——
+        # 这里统计被下面任一 continue 过滤掉的文件数（扩展名不支持/不在指定根目录/
+        # 超过大小上限/指纹未变化已索引过），与返回报告里 "skipped" 字段的文档含义
+        # 对齐。注意：这个计数只覆盖「候选列表构建阶段」的跳过，提取失败走的是
+        # 独立的 failed 计数器，不混进这里。
+        skipped_count = 0
         for row in rows:
             path = str(row["path"])
             ext = str(row["ext"] or "")
             if ext not in (document_reader.TEXT_EXTENSIONS
                            | document_reader.OFFICE_EXTENSIONS
                            | document_reader.PDF_EXTENSIONS):
+                skipped_count += 1
                 continue
             if wanted is not None:
                 try:
                     root_key = os.path.normcase(os.path.realpath(str(row["root"])))
                 except OSError:
+                    skipped_count += 1
                     continue
                 if root_key not in wanted:
+                    skipped_count += 1
                     continue
             if int(row["size"] or 0) > CONTENT_MAX_FILE_BYTES:
+                skipped_count += 1
                 continue
             fingerprint = _content_fingerprint(row["size"], row["mtime"])
             state = states.get(path)
             if state is not None and str(state["fingerprint"]) == fingerprint:
+                skipped_count += 1
                 continue
             candidates.append((path, fingerprint, ext))
 
         indexed = 0
-        skipped = 0
         failed = 0
         chunks_written = 0
         for path, fingerprint, _ext in candidates[:max_files]:
@@ -636,7 +646,7 @@ class FileIndex:
             "candidates": len(candidates),
             "indexed": indexed,
             "failed": failed,
-            "skipped": skipped,
+            "skipped": skipped_count,
             "chunks_written": chunks_written,
             "pruned": pruned,
             "limited": len(candidates) > max_files,
@@ -728,11 +738,19 @@ class FileIndex:
                 break
         if missing:
             with self._lock:
+                # v0.92.0 修复：这两行原来误用 execute() 但传了"元组列表"作参数——
+                # sqlite3.Cursor.execute() 的第二个参数必须是单组标量值，不能是一组
+                # 元组，只要 missing 非空就必然抛 sqlite3.ProgrammingError，导致本次
+                # 检索调用直接失败。改成 executemany()，和上面一行保持一致。
                 self._conn.executemany(
                     "DELETE FROM files WHERE path=?", [(p,) for p in missing]
                 )
-                self._conn.execute("DELETE FROM doc_chunks WHERE path=?", [(p,) for p in missing])
-                self._conn.execute("DELETE FROM doc_state WHERE path=?", [(p,) for p in missing])
+                self._conn.executemany(
+                    "DELETE FROM doc_chunks WHERE path=?", [(p,) for p in missing]
+                )
+                self._conn.executemany(
+                    "DELETE FROM doc_state WHERE path=?", [(p,) for p in missing]
+                )
                 self._conn.commit()
         return results
 

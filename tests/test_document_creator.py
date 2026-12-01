@@ -104,6 +104,37 @@ class CreateRoundTripTests(_RootPatched):
                 dc.undo(kind, value)
                 trash.assert_called_once_with(path)
 
+    def test_undo_rejects_when_content_tampered(self):
+        # v0.92.0 修复：撤销前必须复核内容未被篡改，用户在创建之后、撤销之前
+        # 编辑过文件就要拒绝撤销——不能无条件送回收站丢失用户的新内容。
+        value, _ = self._roundtrip("create_docx", "tampered.docx")
+        path = value["path"]
+        document = Document(path)
+        document.add_paragraph("用户后来自己加的内容")
+        document.save(path)
+        with patch("send2trash.send2trash") as trash:
+            with self.assertRaisesRegex(ValueError, "内容已变化"):
+                dc.undo("create_docx", value)
+            trash.assert_not_called()
+
+    def test_undo_rejects_symlink(self):
+        # v0.92.0 修复：撤销前必须拒绝链接/重解析点，和 create_text_file 的
+        # 撤销对等，不能被替换成指向别处的符号链接后仍无条件送回收站。
+        value, _ = self._roundtrip("create_xlsx", "link_target.xlsx")
+        path = value["path"]
+        link_path = path + ".link.xlsx"
+        try:
+            os.symlink(path, link_path)
+        except (OSError, NotImplementedError):
+            self.skipTest("当前环境不支持创建符号链接（需要管理员权限或平台不支持）")
+        value_for_link = dict(value)
+        value_for_link["path"] = link_path
+        value_for_link["result"] = {"path": link_path}
+        with patch("send2trash.send2trash") as trash:
+            with self.assertRaisesRegex(ValueError, "链接"):
+                dc.undo("create_xlsx", value_for_link)
+            trash.assert_not_called()
+
 
 class ValidationTests(_RootPatched):
     def test_reject_existing_file(self):
@@ -221,6 +252,22 @@ class WiringTests(unittest.TestCase):
         names = {(t.get("function") or {}).get("name") for t in selected}
         for name in self.DIRTY:
             self.assertIn(name, names)
+
+    def test_denied_when_file_write_permission_off(self):
+        # v0.92.0 修复：这四个动作当时只接了引擎路由和撤销路由，漏了
+        # check_toggle()/check() 两处 allow_file_write 权限闸——用户关掉
+        # "文件写入"权限后，之前这四个动作完全不受影响仍能正常创建文件。
+        policy = capabilities.policy_from_config({"permissions": {"allow_file_write": False}})
+        for name in self.DIRTY:
+            with self.subTest(name=name):
+                with self.assertRaises(capabilities.PermissionDenied):
+                    policy.check_toggle(name, {})
+
+    def test_allowed_when_file_write_permission_on(self):
+        policy = capabilities.policy_from_config({"permissions": {"allow_file_write": True}})
+        for name in self.DIRTY:
+            with self.subTest(name=name):
+                policy.check_toggle(name, {})  # 不应抛异常
 
 
 if __name__ == "__main__":

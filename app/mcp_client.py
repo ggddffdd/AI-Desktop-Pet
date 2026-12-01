@@ -551,7 +551,22 @@ class _SessionHolder:
                 and self._future is not None and not self._future.done())
 
     def close(self, timeout: int = 5) -> None:
-        """唤醒常驻 task 让它自己走 __aexit__（正常退出，不 cancel）。"""
+        """唤醒常驻 task 让它自己走 __aexit__（优先正常退出）。
+
+        v0.92.0 修复：原来完全不 cancel，只覆盖了"会话已就绪、靠 stop 事件
+        优雅关闭"这一种场景——如果握手阶段就卡死（_armed 等不到、或者等到了
+        但 stop.set() 之后 _run 仍不返回，比如 server 的 initialize 握手迟迟
+        不应答），这个 task 和它持有的子进程会永远留在后台事件循环里，既不
+        会被清理也不会被回收。这里补一道最后手段：优雅关闭的等待都超时后，
+        对 _future 调用 cancel()。
+
+        如实说明局限（不夸大这个修复的效果）：anyio 自己有一个已知 issue
+        （agronholm/anyio#1011）承认 BlockingPortal.start_task_soon() 返回的
+        Future 调用 cancel() 有时不会真正取消底层协程——这不是本项目能在
+        应用层完全解决的问题。调用 cancel() 仍然比完全不调用好（多数正常
+        场景下能生效），但不能保证"握手卡死"这类场景下 100% 回收资源，这里
+        如实记录而不是假装已经彻底修复。
+        """
         if self._future is None:
             return
         try:
@@ -562,7 +577,12 @@ class _SessionHolder:
         try:
             self._future.result(timeout)
         except BaseException:  # noqa: BLE001 - 关闭失败不影响主程序
-            pass
+            # 优雅关闭没在超时内完成——尽力 cancel 一次，即使 anyio 不保证
+            # 一定生效（见上方 docstring），也好过完全不做任何清理尝试。
+            try:
+                self._future.cancel()
+            except Exception:
+                pass
         self.session = None
 
 
@@ -574,6 +594,8 @@ class _SessionPool:
         self._portal_cm = None
         self._portal = None
         self._holders: Dict[str, _SessionHolder] = {}
+        # v0.92.0 修复：按 server 的建连锁，见 acquire() 的详细说明。
+        self._build_locks: Dict[str, threading.Lock] = {}
 
     # -- portal -----------------------------------------------------------
     def _ensure_portal(self):
@@ -584,30 +606,58 @@ class _SessionPool:
                 self._portal = self._portal_cm.__enter__()
             return self._portal
 
+    def _build_lock_for(self, server: str) -> threading.Lock:
+        with self._lock:
+            lock = self._build_locks.get(server)
+            if lock is None:
+                lock = threading.Lock()
+                self._build_locks[server] = lock
+            return lock
+
     # -- 取会话 -----------------------------------------------------------
     def acquire(self, server: str, spec: dict, timeout: int):
         """取一个可用会话。返回 (session, None) 或 (None, 错误文本)。
 
         已有存活会话直接复用；坏会话先丢弃再重建。
+
+        v0.92.0 修复并发竞态：原来"查 holder → 判断是否存活 → 建新 holder →
+        写回 _holders"这几步之间没有互斥，两个线程几乎同时对同一个 server
+        调用 acquire 时都会看到 holder 为空（或都判坏），都各自起一个新的
+        _SessionHolder（及其子进程/常驻任务），最后只有一个被写进
+        _holders，另一个新建的会话直接被丢弃、从未 close()，造成泄漏。
+
+        这里用「按 server 的建连锁」而不是用 self._lock 整段加锁——后者会让
+        不同 server 的 acquire 互相阻塞（self._lock 只保护 _holders 字典的
+        读写，不该用来串行化"建连"这个可能耗时的操作）；按 server 分锁后，
+        同一个 server 的并发 acquire 会被正确串行化（第二个线程等第一个
+        线程建好后直接复用，不会重新建一次），不同 server 互不影响。
         """
         portal = self._ensure_portal()
         with self._lock:
             holder = self._holders.get(server)
         if holder is not None and holder.alive():
             return holder.session, None
-        if holder is not None:
-            # 坏会话（断连/崩溃）：先正规关闭再重建，绝不直接复用。
-            holder.close(timeout=3)
+        build_lock = self._build_lock_for(server)
+        with build_lock:
+            # 拿到建连锁后重新检查一次——可能在等锁期间，另一个线程已经
+            # 把这个 server 的会话建好了，这时直接复用，不重复建。
             with self._lock:
-                self._holders.pop(server, None)
-        fresh = _SessionHolder(portal, server, spec)
-        err = fresh.start(timeout)
-        if err:
-            fresh.close(timeout=2)
-            return None, err
-        with self._lock:
-            self._holders[server] = fresh
-        return fresh.session, None
+                holder = self._holders.get(server)
+            if holder is not None and holder.alive():
+                return holder.session, None
+            if holder is not None:
+                # 坏会话（断连/崩溃）：先正规关闭再重建，绝不直接复用。
+                holder.close(timeout=3)
+                with self._lock:
+                    self._holders.pop(server, None)
+            fresh = _SessionHolder(portal, server, spec)
+            err = fresh.start(timeout)
+            if err:
+                fresh.close(timeout=2)
+                return None, err
+            with self._lock:
+                self._holders[server] = fresh
+            return fresh.session, None
 
     def drop(self, server: str) -> None:
         """丢弃某 server 的会话（下次调用重建）。用于检测到会话级错误时。"""
@@ -674,7 +724,14 @@ def _log_session_lost(server: str, exc: BaseException) -> None:
 
 
 def _run_in_pool(coro_factory: Callable, timeout: int) -> Any:
-    """在常驻 portal 的事件循环里跑协程，带超时。返回 coro 结果或结构化错误 dict。"""
+    """在常驻 portal 的事件循环里跑协程，带超时。返回 coro 结果或结构化错误 dict。
+
+    v0.92.0 修复：超时分支原来只把超时结果返回给调用方，从未对 future 调用
+    cancel()——一个握手卡死或单次调用异常慢的外部 server，会让这个任务和它
+    持有的子进程永远留在后台事件循环里。这里补一次 cancel() 作为尽力清理；
+    和 _SessionHolder.close() 同样的局限（anyio#1011 已知 issue，不保证
+    100% 生效），如实记录，不是本项目能在应用层完全解决的问题。
+    """
     try:
         portal = _POOL._ensure_portal()
     except Exception as exc:  # noqa: BLE001
@@ -685,6 +742,10 @@ def _run_in_pool(coro_factory: Callable, timeout: int) -> Any:
     except TimeoutError:
         if future.done():
             raise
+        try:
+            future.cancel()
+        except Exception:
+            pass
         return {"ok": False, "error": f"MCP server 调用超时（{timeout}s）", "timeout": True}
     except BaseException as exc:  # noqa: BLE001 - 外部 server 什么都可能抛
         return {"ok": False, "error": "MCP server 调用失败：" + _describe_exception(exc)}

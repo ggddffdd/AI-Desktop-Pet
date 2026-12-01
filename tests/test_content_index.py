@@ -108,6 +108,20 @@ class ContentIndexTests(unittest.TestCase):
         self.assertEqual(self.index.search_content("负责人张三"), [])
         self.assertEqual(self.index.status()["content_files"], 1)
 
+    def test_search_prunes_stale_rows_without_reindex(self):
+        # v0.92.0 bug1 判据（改坏必红）：索引建好后删除源文件，但**不重新索引**，
+        # 此时 doc_chunks 里还留着已删文件的行，search_content 命中该词会走到
+        # missing 清理分支的三条批量 DELETE。v0.92.0 之前这里误用
+        # execute(sql, [(p,)...]) → sqlite3.ProgrammingError，整次检索崩溃；
+        # 改成 executemany 后应正常返回（且把失效行清掉）。
+        self._index()
+        os.remove(self.other)  # "负责人张三" 只在 self.other 里
+        hits = self.index.search_content("负责人张三")  # 不重新索引，直接检索
+        self.assertEqual(hits, [])  # 失效已被就地清理，不再返回已删文件
+        self.assertEqual(self.index.status()["content_files"], 1)
+        # 再检索一次不应抛异常（验证清理路径稳定）。
+        self.assertEqual(self.index.search_content("隔壁老王")[0]["path"], self.doc)
+
     def test_failed_extraction_recorded_not_fatal(self):
         # A .docx that is not a real zip: extraction fails, index continues.
         bad = os.path.join(self.root, "损坏.docx")

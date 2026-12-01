@@ -375,7 +375,16 @@ def verify(name, value):
 
 
 def undo(name, value):
-    """撤销新建：把新建文件移入回收站（可捡回，不谎报）。"""
+    """撤销新建：把新建文件移入回收站（可捡回，不谎报）。
+
+    v0.92.0 修复：这里原来只检查路径在白名单且文件存在，没有像
+    actions.create_text_file 的撤销那样做重解析点/符号链接拦截和"内容未被
+    篡改"校验——"撤销上次操作"在托盘/右键菜单里是持续可用的，不是创建后
+    立即弹出的一次性选项，用户可能在创建文档之后、点撤销之前的任意时间
+    打开过这个文件并编辑保存了有价值的新内容，或者该路径被替换成了指向
+    别处的符号链接/联接点；此时如果仍无条件送进回收站，就会丢失用户的
+    新内容或误删别处文件。这里补齐两道闸门，和 create_text_file 对等。
+    """
     if not isinstance(value, dict) or name not in _SUPPORTED:
         raise ValueError("撤销参数无效")
     result = value.get("result")
@@ -385,6 +394,21 @@ def undo(name, value):
     path = check_in_whitelist(path)
     if not os.path.lexists(path):
         raise ValueError("文件已不存在，无需撤销")
+    # 闸门一：拒绝链接/重解析点——复用 file_ops 里已验证过的同一个检查函数，
+    # 和 validate/revalidate/execute 三处对父目录做的检查是同一条逻辑，这里
+    # 检查的是文件本身。
+    _check_not_reparse(path)
+    # 闸门二：内容未被篡改——复用 verify() 的"按格式读回比对"逻辑；用户在
+    # 创建之后、撤销之前编辑过这个文件，就拒绝撤销以保护后续修改，不无条件
+    # 送回收站。verify() 需要完整的确认数据（title/paragraphs/rows/... 等），
+    # 但 path 字段必须用上面白名单校验后的这个 path——不能让 verify 读到
+    # value 顶层可能不一致的旧 path，确保"校验的文件"和"真正撤销的文件"
+    # 绝对是同一个，不留校验目标和操作目标不一致的空子。
+    verify_value = dict(value)
+    verify_value["path"] = path
+    ok, message = verify(name, verify_value)
+    if not ok:
+        raise ValueError(f"文件内容已变化，拒绝撤销以保护后续修改（{message}）")
     import send2trash  # 延迟导入：打包已显式收录
 
     send2trash.send2trash(path)

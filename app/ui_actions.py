@@ -311,7 +311,18 @@ def _window_fingerprint(hwnd):
 
 
 def _find_window_by_title(title):
-    """按标题精确匹配找一个可见顶层窗口，返回 hwnd 或 None。"""
+    """按标题精确匹配找一个可见顶层窗口，返回 hwnd 或 None。
+
+    v0.92.0 修复：原来只取 EnumWindows 枚举到的第一个同标题窗口，没有做
+    唯一性校验——与 v0.82.0 CHANGELOG 承诺的「精确匹配 + 唯一命中」矛盾，
+    也和同版本姊妹实现 system_actions._find_window_by_exact_title（真的做了
+    len(found)==1 校验）不一致。桌面存在多个同标题窗口时（多个资源管理器
+    窗口、多个"无标题 - 记事本"等现实中常见的情况），这里被
+    mouse_click/mouse_scroll/mouse_drag/mouse_double_click/mouse_right_click
+    等坐标类高风险动作共用，选错窗口就是真实的误操作风险。找不到或有多个
+    同名窗口统一返回 None，绝不猜——和姊妹实现保持一致的语义，调用方原有
+    的 `if not hwnd: raise ValueError(...)` 判断不用改。
+    """
     if not _WIN:
         return None
     wanted = str(title or "").strip()
@@ -329,7 +340,7 @@ def _find_window_by_title(title):
         return True
 
     win32gui.EnumWindows(collect, None)
-    return found[0] if found else None
+    return found[0] if len(found) == 1 else None
 
 
 def _check_fingerprint(value):

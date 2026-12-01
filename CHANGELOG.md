@@ -1,5 +1,100 @@
 # 更新日志
 
+## v0.92.1 — 2026-12-01 — 修复 v0.92.0 SSRF 改动引入的 HTTPS 全挂回归
+
+承接 v0.92.0（尚未提交）的第 4 项 SSRF 修复。交付前真机验证发现该修复
+**引入回归**：所有 https 抓取都失败，报 `certificate is not valid for '<IP>'`。
+根因+修复：
+
+- **根因**：v0.92.0 用 `requests-toolbelt` 的 `HostHeaderSSLAdapter` 做"连已
+  校验 IP、按原始域名校验证书"。该 adapter 只在 `send()` 里改
+  `poolmanager.connection_pool_kw`，而当前 requests 2.32 / urllib3 2.x 组合下
+  连接池早已按默认参数建好，事后改 kwargs 不生效——TLS 握手仍按连接地址
+  （IP）校验证书，任何 https 站点都被拒。实测证据：普通 `requests.get` 对
+  python.org 返回 200、直接调 urllib3 `HTTPSConnectionPool(ip,
+  assert_hostname=domain)` 握手成功，只有走该 adapter 的请求失败。
+- **假绿成因**：专门验证证书校验的真网测试把 `max_chars` 写成 500（小于
+  `MIN_MAX_CHARS=1000`），`fetch` 抛 `ValueError` 被 `except` 当成"网络不可用"
+  skip 掉，这条判据从未真正跑到 HTTPS；另一个真网测试又把 SSLError 也归为
+  "服务不可用"skip。于是全量 2495 passed 的漂亮数字下，藏着 https 全挂。
+- **修复**：自实现 `_PinnedCertAdapter`（`requests.adapters.HTTPAdapter` 子类），
+  在 `init_poolmanager` / `proxy_manager_for` **建池时**注入 urllib3 原生
+  `assert_hostname`（实测有效），不改验证强度、verify 仍走默认 CA 链。
+  不再依赖 `requests-toolbelt`，已从 requirements 移除。
+- **判据加固**：真网测试参数改为合法值、SSL/证书错误一律 fail 不再 skip；
+  新增两条离线判据锁住 assert_hostname 注入与"不用 toolbelt"，无网络也能
+  抓住回归。`tools/mutation_check_v092.py` 6 个变异全红确认判据有效。
+
+## v0.92.0 — 2026-12-01 — 全面代码审查收口：6 个 Bug 修复（1 个安全漏洞）
+
+> 注：本条第 4 项的 https 证书校验方案（requests-toolbelt）已被 v0.92.1 推翻，
+> 以 v0.92.1 为准；其余 5 项修复有效。
+
+大哥要求"看看项目还有什么 BUG 和需要改进的地方"。三路并行审查覆盖
+v0.78.0~v0.91.0 新增的功能代码（上一轮系统性审查是 v0.77.0，之后新长出来的
+语音/MCP/事件日志/桌面操控/办公文档/全文检索/联网检索均未审查过）。逐条
+实地核查、复现验证后全部收口。
+
+**一、4 个高优先级 Bug**
+
+1. **search_content 清理失效索引时必崩**（`app/file_index.py:731-735`）：
+   两行把 `executemany()` 误写成 `execute()`，参数却仍传"元组列表"——
+   `sqlite3.Cursor.execute()` 第二个参数必须是单组标量值，只要检索结果里
+   有任一文件被删除/改名过，`missing` 非空就必抛 `ProgrammingError`，整次
+   检索直接失败。已用 sqlite3 实测复现后修复为 `executemany()`。
+2. **坐标类高风险动作可能点错窗口**（`app/ui_actions.py:313-332`）：
+   `_find_window_by_title`（被 mouse_click/scroll/drag/double_click/
+   right_click 共用）只取同名窗口里枚举到的第一个，没做唯一性校验——与
+   v0.82.0 承诺的"精确匹配+唯一命中"矛盾，也和同版本姊妹实现
+   `system_actions._find_window_by_exact_title`（真的做了 `len==1`
+   校验）不一致。桌面存在多个同标题窗口（很常见）时会悄悄选错。已补
+   `len(found) == 1` 校验，找不到或多个同名统一返回 None，不猜。
+3. **文件写入权限开关对四个新动作无效**（`app/capabilities.py`）：
+   `create_docx/xlsx/pptx/pdf`（v0.84.0）风险等级标记正确，但
+   `check_toggle()`/`check()` 两处 `allow_file_write` 权限闸的穷举链里
+   漏了 `_CREATE_DOC_ACTIONS`——用户关掉"文件写入"权限后，这四个动作完全
+   不受影响仍能正常创建文件。已并入 `_FILE_OPS_ACTIONS | _CREATE_DOC_ACTIONS`
+   统一判断。
+4. **SSRF 防护存在 DNS Rebinding（TOCTOU）绕过**（`app/web_tools.py`，安全）：
+   `validate_url()` 校验域名解析出的 IP 是公网地址后，直接把原始域名交给
+   `requests` 发真实请求——`requests` 建连时会自己重新解析一次域名，和
+   校验时隔着一次独立的 DNS 查询。攻击者用短 TTL 域名可以让两次解析返回
+   不同结果，绕过拦截直连内网/云元数据地址。修复为"只解析一次、校验用的
+   IP 和连接用的 IP 是同一个值"（新增 `_parsed_and_resolved` 共享解析结果，
+   `_pin_first_ip` 把域名换成已校验 IP 再连接）；https 场景引入
+   requests 核心团队维护的 `requests-toolbelt` 的 `HostHeaderSSLAdapter`
+   做"连 IP、按 Host 头校验证书域名"，不自己拼 SSLContext 底层参数（那类
+   细节很容易看起来对但实际没生效）。新增依赖 `requests`（此前隐式拉入，
+   未显式声明）、`requests-toolbelt`。**该 adapter 后经真机证实失效，已在
+   v0.92.1 换成 urllib3 原生方案并移除 requests-toolbelt 依赖。**
+
+**二、2 个中高优先级 Bug**
+
+5. **新建文档撤销缺少链接拦截和内容篡改校验**（`app/document_creator.py`
+   `undo()`）：弱于同项目 `create_text_file` 撤销实现（那边有三重链接检查
+   +内容逐字比对）。"撤销上次操作"在托盘/右键菜单里持续可用，用户可能在
+   创建之后、撤销之前编辑过文件或该路径被换成符号链接，此时仍无条件送进
+   回收站会丢失新内容或误删别处文件。已补 `_check_not_reparse` + 复用
+   `verify()` 的"按格式读回比对"逻辑，内容已变化就拒绝撤销。
+6. **MCP 会话管理两处资源泄漏**（`app/mcp_client.py`）：
+   - 会话复用模式下，握手卡死（server 迟迟不响应 initialize）时不会
+     `cancel()` 底层任务，npx 子进程和任务可能永久留在后台事件循环里——
+     已在 `_SessionHolder.close()` 优雅关闭超时后、`_run_in_pool()` 调用
+     超时后补 `future.cancel()`。**如实记录局限**：anyio 自己有已知 issue
+     （agronholm/anyio#1011）承认这个 cancel 有时不保证真正生效，这不是
+     本项目能在应用层完全解决的问题，调用它仍然比完全不调用好。
+   - `_SessionPool.acquire()` 并发竞态：两个线程几乎同时对同一个 server
+     调用时都会看到会话为空，都各自新建，只有一个被写回、另一个泄漏。
+     已加"按 server 的建连锁"（不用全局锁，避免不同 server 互相阻塞）。
+
+**三、测试**：`tests/test_v092_*` 未新建独立文件，按模块归入既有专项测试
+（`test_desktop_control.py`/`test_document_creator.py`/`test_web_tools.py`/
+`test_mcp_client.py`），新增判据覆盖：唯一性校验拒绝多窗口、权限闸拒绝
+四个新动作、SSRF 单次解析一致性+真机 https 证书校验未被破坏、撤销内容
+篡改/符号链接拒绝、并发 acquire 只建一个会话、超时路径调用 cancel()。
+云端沙箱无法安装 caldav/requests-toolbelt 之外的网络库、无法真实触发
+MCP 子进程握手卡死场景，这部分判据的真机行为需要用户本机验证。
+
 ## v0.91.0 — 2026-12-01 — 事件日志跟任务走：逐个直调也能崩溃续跑
 
 真机验收（v0.89.0）结论：模型稳定逐个直调工具、不走 `propose_plan`，而 v0.88
