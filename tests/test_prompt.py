@@ -122,6 +122,30 @@ class DelegationOptionalTests(unittest.TestCase):
         self.assertIn("只读诊断", p)
         self.assertIn("由你直接做", p)
 
+    def test_external_tools_join_plan_instead_of_scattered_calls(self):
+        """v0.89.0：外部工具曾抢占「可直接调用」那条路，导致多步 MCP 任务
+        一轮一个散着弹确认框，而且完全绕过 propose_plan → 没有 AgentRuntime、
+        没有事件日志、崩溃后无法续跑（真机任务 361-364 实测 4 轮都没生成
+        journal）。判据：提示词必须明确「外部工具能进计划」+「两个以上先做计划」
+        +「计划批准不免除逐项确认」三条，缺一条都可能被人改回老路。
+        """
+        p = ai_client.SYSTEM_PROMPT
+        self.assertIn("外部工具进计划铁律", p)
+        self.assertIn("mcp__ 工具也是电脑操作", p)
+        self.assertIn("是否进计划只看有无副作用", p)
+        self.assertIn("必须先 propose_plan", p)
+        self.assertIn("计划批准不免除高风险逐项确认", p)
+        self.assertIn("外部工具不是计划盲区", p)
+
+    def test_single_readonly_external_tool_stays_direct(self):
+        """不能矫枉过正：纯只读调用（含只读 mcp__ 工具）仍可直接调用。
+        否则「列一下 docs」这种一步活也要先弹一次计划批准，体验变差。
+        """
+        p = ai_client.SYSTEM_PROMPT
+        self.assertIn("纯只读调用", p)
+        self.assertIn("按既有规则直接调用，不需要放进计划", p)
+        self.assertIn("只读工具不需要放进计划", p)
+
     def test_named_delegation_and_stop_intact(self):
         # 既有 named 派单/叫停/回执如实铁律不被 G1 削弱。
         p = ai_client.SYSTEM_PROMPT
