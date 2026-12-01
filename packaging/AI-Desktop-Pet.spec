@@ -103,8 +103,10 @@ hiddenimports = [
     "app.brain.route_fallback",  # v0.57.0 失败换路线提示
     "app.undo_prompt",
     "app.app_profiles",  # v0.58.0 软件档案（run_readonly_tool 内延迟导入）
-    # v0.71.0 voice._pinyin_of 内延迟导入（from pypinyin import lazy_pinyin），
+    "app.text_utils",  # v0.90.0 无 Qt 拼音工具（voice/memory 都从它导入）
+    # v0.71.0 _pinyin_of 内延迟导入（from pypinyin import lazy_pinyin），
     # 静态扫描扫不到，显式收录确保进包；否则打包后 L2 拼音兜底静默失效。
+    # v0.90.0 该实现从 voice.py 挪到无 Qt 的 app/text_utils.py，延迟导入方式不变。
     "pypinyin",
     # v0.74.0 qq_calendar._connect_caldav 内延迟导入（import caldav），
     # 静态扫描扫不到，显式收录确保进包；否则打包后 QQ 日历功能静默失效。

@@ -1,5 +1,30 @@
 # 更新日志
 
+## v0.90.0 — 2026-12-01 — 记忆层解耦 Qt：拼音工具挪到无图形依赖的小模块
+
+大哥指出：`similar_fact_keys` 复用 `voice._pinyin_of`，而 `voice.py` 顶层 import PySide6，
+记忆层被拖着依赖整个图形库。本机有 GUI 无感，但要在无显示环境（脚本/服务器）单独跑
+记忆层，就得连 Qt 一起装。方子很小：把纯函数挪到无 Qt 模块，依赖方向倒过来。
+
+### 做法（不改行为，只挪位置）
+
+- 新建 `app/text_utils.py`（只依赖标准库；pypinyin 仍延迟导入），`_pinyin_of` 原样迁入。
+- `voice.py` 删掉原实现，改为 `from .text_utils import _pinyin_of`——保留 voice 模块里
+  `_pinyin_of` 这个名字，内部调用与现有测试 patch 都不用改。
+- `memory.similar_fact_keys` 改为从 `text_utils` 导入，彻底断开对 `voice`/PySide6 的依赖。
+- 测试 patch 跟着挪：`test_v076_memory.py` 原来 patch `app.voice._pinyin_of`，不改就会
+  打空（拦不住记忆层的调用），已改成 `app.text_utils._pinyin_of`。
+- spec 补 `app.text_utils` 显式收录并更新注释（pypinyin 延迟导入的宿主变了）。
+
+### 验证
+
+- 新增 `tests/test_v090_text_utils.py` 4 条：核心判据在**独立子进程**里拦掉所有 PySide6
+  导入，仍能 `import app.memory` 并真用 pypinyin 跑通同音近似 key 匹配（改之前必红）；
+  另验证 text_utils 源码无 Qt import、voice 与 text_utils 是同一函数对象、拼音值未变。
+- 变异验证：把 memory 的导入改回 `from .voice import _pinyin_of`，核心判据立刻变红；
+  用备份原文还原后回绿（63 条相关测试通过），遵守"脚本原文定位还原、不用 git restore"。
+- 相关测试 63 条、全量回归见下。
+
 ## v0.89.0 — 2026-12-01 — 外部工具进计划（多步 MCP 任务不再散着弹确认框）
 
 v0.88.2 的真机验证暴露了一个覆盖缺口：任务 361–364 全程走 MCP 外部工具，

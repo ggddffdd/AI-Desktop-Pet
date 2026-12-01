@@ -548,17 +548,20 @@ class MemoryStore:
     def similar_fact_keys(self, key, max_hits=3):
         """get_fact 查不到时，找「一字之差（同音）」的近似 key 候选（v0.76.0）。
 
-        复用 v0.71 基建 voice._pinyin_of（lazy_pinyin 无声调）：候选与查询
-        长度相同、恰好一个字符不同、且该字符拼音相同（中文同音错别字，如
-        「称呼」vs「称户」）才算命中，避免拼音相同但多字差异的误配。非中文
-        pypinyin 原样返回，因此「大小写记错」（Name/name）也会被捕捉。
+        复用 v0.71 基建 _pinyin_of（lazy_pinyin 无声调，v0.90.0 挪到无 Qt 的
+        text_utils）：候选与查询长度相同、恰好一个字符不同、且该字符拼音相同
+        （中文同音错别字，如「称呼」vs「称户」）才算命中，避免拼音相同但多字
+        差异的误配。非中文 pypinyin 原样返回，因此「大小写记错」（Name/name）
+        也会被捕捉。
 
         FTS 不可用/拼音库缺失/任何异常都返回空列表（锦上添花，绝不阻塞主流程）。
         """
         key = str(key or "").strip()[:120]
         if len(key) < 2:
             return []
-        from .voice import _pinyin_of
+        # v0.90.0：从无 Qt 的 text_utils 导入。原来从 .voice 导入，而 voice 顶层
+        # import PySide6——记忆层在无显示环境（脚本/服务器）单独跑会连带拖进图形库。
+        from .text_utils import _pinyin_of
         try:
             target_py = _pinyin_of(key)
             if not target_py:

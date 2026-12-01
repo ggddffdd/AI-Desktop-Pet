@@ -22,6 +22,9 @@ from PySide6.QtMultimedia import (
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QWidget
 
 from . import config as cfg, full_duplex, local_asr, net, speaker, voice_control
+# v0.90.0：拼音工具挪到无 Qt 的 text_utils，记忆层不必再为它拖进整个 PySide6。
+# 保留本模块里的 _pinyin_of 名字——voice 内部与测试都 patch/调用这个名字。
+from .text_utils import _pinyin_of
 
 ASR_URL = "https://api.deepseek.com/v1/tools/asr"
 TTS_URL = "https://api.deepseek.com/v1/tools/tts"
@@ -116,21 +119,6 @@ def _edit_distance_le(a, b, limit=1):
         if min(prev) > limit:
             return False
     return prev[-1] <= limit
-
-
-def _pinyin_of(text):
-    """中文转无声调拼音拼接串（纯离线，不依赖网络/模型）；非中文原样返回小写。
-
-    失败（缺库或非字符串）时返回 None，调用方据此跳过拼音层、不中断主流程——
-    拼音匹配是锦上添花的兜底，不是必须依赖项。
-    """
-    if not isinstance(text, str) or not text:
-        return None
-    try:
-        from pypinyin import lazy_pinyin
-        return "".join(lazy_pinyin(text)).lower()
-    except Exception:
-        return None
 
 
 def _pinyin_fuzzy_spans(text, names, exclude_spans=None, min_len=2):

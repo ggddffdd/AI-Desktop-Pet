@@ -159,7 +159,9 @@ class SimilarFactTests(unittest.TestCase):
     def _pinyin_map(self, mapping):
         def _fake(text):
             return mapping.get(text)
-        return patch("app.voice._pinyin_of", side_effect=_fake)
+        # v0.90.0：_pinyin_of 挪到无 Qt 的 text_utils，记忆层从那里导入；
+        # patch 必须跟着挪，否则打在 voice 上根本拦不住记忆层的调用。
+        return patch("app.text_utils._pinyin_of", side_effect=_fake)
 
     def test_similar_hit_one_char_same_sound(self):
         self.store.set_fact("称呼", "叫我老张")
