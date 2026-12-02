@@ -4,7 +4,8 @@
 - 无边框 + 透明背景 + 置顶，**不抢焦点**（`WA_ShowWithoutActivating` + `WindowDoesNotAcceptFocus`），
   弹出时不打断用户正在打的字。
 - 圆角矩形 + 小尾巴指向桌宠；桌面顶部放不下时自动翻到桌宠下方，尾巴朝上。
-- 宽度按文字自适应，超过 `MAX_TEXT_WIDTH` 自动换行，最多 `MAX_LINES` 行（超出截断）。
+- 宽度按文字自适应，超过 `MAX_TEXT_WIDTH` 自动换行；气泡窗口最多显示 `MAX_LINES` 行，
+  超出的行不截断，用鼠标滚轮在气泡内翻页看（v1.0.5）。
 - 3~8 秒按字数淡出；鼠标悬停时暂停计时，鼠标移开再给 2.5 秒。
 - 点击气泡 → emit `clicked(action)`，主程序据此打开对话（action 非空时预填提示词）。
 
@@ -33,7 +34,18 @@ TAIL_W = 16           # 尾巴宽
 TAIL_H = 10           # 尾巴高
 RADIUS = 12           # 圆角
 EDGE_MARGIN = 8       # 距屏幕边缘最小留白
-MAX_LINES = 3         # 最多三行，再多就截断
+MAX_LINES = 3         # 屏幕窗口最多显示几行（超出的行用滚轮翻页看，不截断）
+
+# v1.0.5：绘制区相对文字量出宽度的富余量。
+# 存在的唯一理由是防「1px 舍入导致多折一行」——Qt 的 boundingRect 与 drawText
+# 对像素对齐的处理不完全一致，宽度卡得太死时同一个字符串会量出一行、画出两行，
+# 而高度是按量出来的行数算的，多出的那行就溢出到气泡外看不到。
+TEXT_SLACK = 6
+
+# v1.0.5 滚轮翻页：文字超过 MAX_LINES 行时不截断，改成气泡内翻页。
+# 右侧留一条窄栏画 ▲/▼ 指示，让"还有更多内容"这件事可见。
+SCROLL_HINT_PAD = 11   # 右侧指示栏宽度（从气泡右边缘算）
+HINT_COLOR = QColor(150, 143, 200, 210)   # 指示三角，比正文暗，不抢注意力
 
 # 停留时长：按字数给 3.2~8 秒
 MIN_SHOW_MS = 3200
@@ -83,6 +95,9 @@ class SpeechBubble(QWidget):
 
         self.text = ""
         self.action = ""
+        self._wrapped = ""
+        self._lines = []
+        self._scroll = 0          # 当前顶部行号（滚轮翻页用）
         self._tail_down = True
         self._anchor = None       # 锚定的桌宠矩形（全局坐标），用于跟随
         self._press_pos = None
@@ -114,40 +129,80 @@ class SpeechBubble(QWidget):
         self.hide()
 
     # ---------------- 尺寸计算 ----------------
-    def _metrics_text_rect(self, text):
-        """按最大宽度算换行后的正文矩形；超行数就截断。"""
+    def _wrap_lines(self, text, width):
+        """把文字按像素宽度折成行列表。
+
+        v1.0.5 的关键改动：**折行自己算，不再交给 Qt**。
+
+        旧实现量尺寸用 `QFontMetrics.boundingRect(..., TextWordWrap)`，绘制用
+        `QPainter.drawText(..., TextWordWrap)`。这两个 API 的折行判定并不完全一致
+        （boundingRect 对边界更保守，同样宽度下会多折一行），于是出现
+        「量出来 1 行、画成 2 行」——而气泡高度是按 1 行算的，第 2 行直接溢出到底边外，
+        看起来就是「框小字大、上下被遮」。
+
+        现在两边共用这一份折行结果：量尺寸数行数、绘制逐行画，物理上不可能不一致。
+        """
         fm = QFontMetrics(self.font())
-        wrapped = str(text or "")
-        max_h = fm.lineSpacing() * MAX_LINES
-        rect = fm.boundingRect(
-            QRect(0, 0, MAX_TEXT_WIDTH, 10000),
-            int(Qt.TextWordWrap | Qt.AlignLeft | Qt.AlignVCenter),
-            wrapped,
-        )
-        if rect.height() <= max_h:
-            return wrapped, rect
-        # 逐字回退，找到"塞进 MAX_LINES 行"的最长前缀，再补省略号。
-        keep = wrapped
-        while keep and fm.boundingRect(
-            QRect(0, 0, MAX_TEXT_WIDTH, 10000),
-            int(Qt.TextWordWrap | Qt.AlignLeft | Qt.AlignVCenter),
-            keep + "…",
-        ).height() > max_h:
-            keep = keep[:-1]
-        keep = keep.rstrip() + "…"
-        rect = fm.boundingRect(
-            QRect(0, 0, MAX_TEXT_WIDTH, 10000),
-            int(Qt.TextWordWrap | Qt.AlignLeft | Qt.AlignVCenter),
-            keep,
-        )
-        return keep, rect
+        raw = str(text or "")
+        if not raw:
+            return []
+        lines = []
+        cur = ""
+        cur_w = 0.0
+        for ch in raw:
+            w = fm.horizontalAdvance(ch)
+            if cur and cur_w + w > width:
+                lines.append(cur)
+                cur = ch
+                cur_w = w
+            else:
+                cur += ch
+                cur_w += w
+        if cur:
+            lines.append(cur)
+        return lines
+
+    def _metrics_text_rect(self, text):
+        """返回 (全部折行结果, 文字块宽, 行数)。
+
+        v1.0.5：**不再在这里截断**。原来的 `_truncate_lines` 把超过 MAX_LINES 的行
+        直接砍掉补省略号，用户永远看不到后半句——而 AI 建议、热榜标题经常超过
+        54 字（3 行上限）。现在全量保留，气泡只显示 MAX_LINES 行窗口，
+        超出的部分用鼠标滚轮翻页看（见 `wheelEvent`）。
+
+        宽度上限取 `MAX_TEXT_WIDTH`；实际文字宽取各行最宽的那行。
+        """
+        fm = QFontMetrics(self.font())
+        lines = self._wrap_lines(text, MAX_TEXT_WIDTH)
+        if not lines:
+            return [], 0, 0
+        text_w = max(fm.horizontalAdvance(ln) for ln in lines)
+        return lines, text_w, len(lines)
 
     def _body_size(self, text):
+        """算气泡主体尺寸。
+
+        v1.0.5 修「字被上下裁掉」：旧实现用 `boundingRect` 量、`drawText` 画，
+        两者折行判定不一致会多折一行，而高度按量出的行数算死 → 多出的行溢出被裁。
+        现在量、画共用 `_wrap_lines` 的结果，行数天然一致。
+
+        高度用 `lineSpacing * 可见行数 + 2*PADDING`：lineSpacing 已含 ascent+descent，
+        比 boundingRect 的高度更可靠（后者对部分字号会少 1~2px，多行会累积）。
+
+        v1.0.5 滚轮翻页：高度只按 **MAX_LINES 封顶**，不管文字折成多少行。
+        完整行列表放在 `self._lines`，`self._scroll` 记录当前顶部行号，
+        滚轮改 `_scroll` 就能翻页——气泡不会因为字多而长成一堵墙。
+        """
         fm = QFontMetrics(self.font())
-        wrapped, rect = self._metrics_text_rect(text)
-        width = max(MIN_BODY_WIDTH, min(MAX_TEXT_WIDTH, rect.width()) + 2 * PADDING)
-        height = rect.height() + 2 * PADDING
-        return wrapped, QSize(width, height)
+        lines, text_w, n = self._metrics_text_rect(text)
+        visible = min(max(1, n), MAX_LINES)
+        # v1.0.5：需要翻页时，气泡右侧要多让出一条指示栏，否则文字会压到 ▲/▼ 上。
+        # 注意这里加的是**气泡整体宽度**，`MAX_TEXT_WIDTH` 那侧的折行宽度不变——
+        # 若改成缩小折行宽度，行数会变多，反而把本来 3 行的内容撑成 4 行。
+        hint_pad = SCROLL_HINT_PAD if n > MAX_LINES else 0
+        width = max(MIN_BODY_WIDTH, min(MAX_TEXT_WIDTH, text_w + TEXT_SLACK) + 2 * PADDING) + hint_pad
+        height = fm.lineSpacing() * visible + 2 * PADDING
+        return lines, QSize(width, height)
 
     # ---------------- 显示 ----------------
     def show_hint(self, pet_rect, text, action="", auto_hide=True):
@@ -158,8 +213,11 @@ class SpeechBubble(QWidget):
         self._fade.stop()
         self.text = text
         self.action = str(action or "")
-        wrapped, body = self._body_size(text)
-        self._wrapped = wrapped
+        lines, body = self._body_size(text)
+        self._lines = lines
+        self._scroll = 0          # 每次显示都从头开始看
+        # `_wrapped` 保留为「折行后的整串」：测试与旧调用方仍按字符串判断是否截断。
+        self._wrapped = "".join(lines)
         self.resize(body.width(), body.height() + TAIL_H)
         self._anchor = QRect(pet_rect)
         self._place()
@@ -309,6 +367,31 @@ class SpeechBubble(QWidget):
         self._fade.stop()
         self.setWindowOpacity(1.0)
 
+    def wheelEvent(self, event):
+        """滚轮翻页：文字超过 MAX_LINES 行时，用它看完剩下的内容。
+
+        为什么是滚轮而不是自动变高：说话时机是人刚回到电脑前，一条提醒如果
+        长成一堵墙，反而会挡住他正在看的东西。滚轮是「想看才看」，成本最低。
+
+        悬停本身已经停了收起计时（`enterEvent`），所以慢慢翻不会被半路收掉。
+        """
+        total = len(getattr(self, "_lines", None) or [])
+        if total <= MAX_LINES:
+            super().wheelEvent(event)
+            return
+        # 一格滚轮 = 一行；向上滚看前面，向下滚看后面。
+        delta = event.angleDelta().y()
+        if delta == 0:
+            super().wheelEvent(event)
+            return
+        step = -1 if delta > 0 else 1
+        max_start = max(0, total - MAX_LINES)
+        new_start = max(0, min(max_start, getattr(self, "_scroll", 0) + step))
+        if new_start != getattr(self, "_scroll", 0):
+            self._scroll = new_start
+            self.update()
+        event.accept()
+
     def leaveEvent(self, event):
         super().leaveEvent(event)
         if self.isVisible():
@@ -375,18 +458,69 @@ class SpeechBubble(QWidget):
         painter.drawPath(path)
 
         painter.setPen(TEXT_COLOR)
-        text_rect = QRectF(
-            body.left() + PADDING,
-            body.top() + PADDING,
-            body.width() - 2 * PADDING,
-            body.height() - 2 * PADDING,
-        )
-        painter.drawText(
-            text_rect,
-            int(Qt.TextWordWrap | Qt.AlignLeft | Qt.AlignVCenter),
-            getattr(self, "_wrapped", self.text),
-        )
+        # v1.0.5：逐行画，不再交给 drawText 自己折行。
+        # 折行结果来自 `_wrap_lines`（与量尺寸同一份），行高固定 lineSpacing，
+        # 所以「画几行」和「留了几行的高度」永远对得上，不会再有多出的行溢出被裁。
+        #
+        # 滚轮翻页：只画 [_scroll, _scroll+MAX_LINES) 这一段窗口，
+        # 完整行在 self._lines 里，滚轮改 _scroll 即可翻页。
+        all_lines = getattr(self, "_lines", None) or [getattr(self, "_wrapped", self.text)]
+        fm = QFontMetrics(self.font())
+        line_h = fm.lineSpacing()
+        total = len(all_lines)
+        start = max(0, min(getattr(self, "_scroll", 0), max(0, total - MAX_LINES)))
+        window = all_lines[start : start + MAX_LINES]
+        # 有翻页指示时，文字区右侧要减去指示栏宽度，否则长行会压住 ▲/▼。
+        hint_pad = SCROLL_HINT_PAD if total > MAX_LINES else 0
+        text_w = body.width() - 2 * PADDING - hint_pad
+
+        y = body.top() + PADDING + fm.ascent()
+        for line in window:
+            painter.drawText(
+                QRectF(
+                    body.left() + PADDING,
+                    y - fm.ascent(),
+                    text_w,
+                    line_h,
+                ),
+                int(Qt.AlignLeft | Qt.AlignTop),
+                line,
+            )
+            y += line_h
+
+        # 还有未显示的行 → 在右侧画滚动指示（小三角 + 位置数字），
+        # 让用户知道"上面/下面还有"，否则翻页功能等于不可发现。
+        if total > MAX_LINES:
+            self._paint_scroll_hint(painter, body, fm, start, total)
         painter.end()
+
+    def _paint_scroll_hint(self, painter, body, fm, start, total):
+        """右侧滚动指示：▲/▼ 表示还有更多，数字表示当前页。"""
+        painter.save()
+        painter.setPen(QPen(HINT_COLOR, 1.4))
+        hint_f = QFont(self.font())
+        hint_f.setPixelSize(max(8, int(fm.height() * 0.52)))
+        painter.setFont(hint_f)
+
+        has_above = start > 0
+        has_below = start + MAX_LINES < total
+        cx = body.right() - SCROLL_HINT_PAD
+        top_y = body.top() + PADDING + 2
+        bot_y = body.bottom() - PADDING - 2
+
+        if has_above:
+            painter.drawText(
+                QRectF(cx - 10, top_y - 2, 20, 12),
+                int(Qt.AlignCenter),
+                "▲",
+            )
+        if has_below:
+            painter.drawText(
+                QRectF(cx - 10, bot_y - 10, 20, 12),
+                int(Qt.AlignCenter),
+                "▼",
+            )
+        painter.restore()
 
 
 __all__ = ["SpeechBubble", "MAX_TEXT_WIDTH", "MAX_LINES"]

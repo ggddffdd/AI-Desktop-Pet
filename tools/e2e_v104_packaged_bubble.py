@@ -120,12 +120,15 @@ def main():
     from PySide6.QtCore import QRect
 
     text = "内存占到 92% 了，要不要清一清？"
-    wrapped, body = bubble._body_size(text)
+    lines, body = bubble._body_size(text)
     check(
         "包内气泡宽度 > 300（改前的 248 不可能达标）",
         body.width() > 300,
         "%dx%d" % (body.width(), body.height()),
     )
+    # v1.0.5 起 `_body_size` 返回 (行列表, 尺寸) 而不是 (整串, 尺寸)，
+    # 判据跟着改成拼接后比对——语义不变：典型句必须单行、完整、无省略号。
+    wrapped = "".join(lines)
     check("包内典型句不折行", "…" not in wrapped and wrapped == text, repr(wrapped[:20]))
 
     bubble.show_hint(QRect(100, 100, 136, 136), text)

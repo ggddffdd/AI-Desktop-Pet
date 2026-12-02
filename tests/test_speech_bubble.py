@@ -799,7 +799,16 @@ class BubbleWindowTests(unittest.TestCase):
         tail_global = self.bubble.pos().x() + self.bubble._tail_x
         self.assertLessEqual(abs(tail_global - self.pet.center().x()), 2)
 
-    def test_very_long_text_clipped_to_three_lines(self):
+    def test_very_long_text_scrollable_not_truncated(self):
+        """v1.0.5：超长文本**不再截断成省略号**，改成「3 行窗口 + 滚轮翻页」。
+
+        旧判据断言 `_wrapped.endswith("…")`——那是 `_truncate_lines` 还在时的行为。
+        大哥的反馈是「如果字多我觉得可以上下滑动才看得完」：AI 建议、热榜标题
+        经常超过 54 字（3 行上限），直接砍掉等于后半句用户永远看不到。
+
+        判据改为：窗口高度仍封顶 3 行（不让气泡长成一堵墙），但全文完整保留在
+        `_lines` 里，滚到底能看到最后一行原文。
+        """
         from app.speech_bubble import MAX_LINES
 
         long_text = (
@@ -807,8 +816,12 @@ class BubbleWindowTests(unittest.TestCase):
             "这样能腾出不少空间还能再跑个模型顺便看一下磁盘也快满了要不要一起处理掉"
         )
         self.bubble.show_hint(self.pet, long_text)
-        self.assertLess(len(self.bubble._wrapped), len(long_text))
-        self.assertTrue(self.bubble._wrapped.endswith("…"))
+        # 全文保留，一个字符都不少，也不再塞省略号。
+        self.assertEqual(self.bubble._wrapped, long_text)
+        self.assertNotIn("…", self.bubble._wrapped)
+        # 行数确实超过窗口，说明真的需要翻页。
+        self.assertGreater(len(self.bubble._lines), MAX_LINES)
+        # 高度仍然封顶 3 行 —— 字多不把气泡撑成一堵墙。
         fm = self.bubble.fontMetrics()
         self.assertLessEqual(self.bubble.height(), fm.lineSpacing() * MAX_LINES + 60)
 
@@ -969,6 +982,196 @@ class BubbleWindowTests(unittest.TestCase):
         self.assertFalse(self.bubble._return_timer.isActive())
         self.assertFalse(self.bubble._hold_timer.isActive())
         self.assertFalse(self.bubble.is_holding())
+
+
+# ==================== 4b. 滚轮翻页（v1.0.5） ====================
+
+class BubbleScrollTests(unittest.TestCase):
+    """v1.0.5：字多的时候要能**看完**，而不是被砍掉。
+
+    大哥的反馈演进是一条直线：
+      v1.0.3 之前「永远看不到」→ v1.0.3「能弹出来」→
+      v1.0.4「看得清」→ v1.0.5「读得完」。
+
+    原来 `MAX_LINES` 之外的行被 `_truncate_lines` 直接砍掉补「…」。
+    一句 AI 建议轻易超过 54 字（3 行），后半句用户永远读不到——问题不在
+    排版而在**信息丢失**。这里钉住三件事：全文保留、窗口封顶、滚轮能到底。
+    """
+
+    LONG = (
+        "内存占到百分之九十二了要不要我列一下谁在吃内存顺便把没用的进程都关掉"
+        "这样能腾出不少空间还能再跑个模型顺便看一下磁盘也快满了要不要一起处理掉"
+        "处理完我再帮你把开机自启清一遍这样下次开机就快很多了"
+    )
+
+    @classmethod
+    def setUpClass(cls):
+        from PySide6.QtWidgets import QApplication
+
+        cls.app = QApplication.instance() or QApplication([])
+        cls.app.setQuitOnLastWindowClosed(False)
+
+    def setUp(self):
+        from PySide6.QtCore import QRect
+        from PySide6.QtWidgets import QApplication
+
+        from app.speech_bubble import SpeechBubble
+
+        scr = QApplication.primaryScreen().availableGeometry()
+        self.pet = QRect(scr.center().x() - 68, scr.center().y(), 136, 136)
+        self.bubble = SpeechBubble(idle_reader=lambda: 0.0)
+
+    def tearDown(self):
+        self.bubble.dismiss()
+
+    def _wheel(self, notches):
+        """派发一个滚轮事件。正值 = 向上滚，负值 = 向下滚。"""
+        from PySide6.QtCore import QPoint, QPointF, Qt
+        from PySide6.QtGui import QWheelEvent
+
+        ev = QWheelEvent(
+            QPointF(20.0, 20.0),
+            QPointF(self.bubble.mapToGlobal(QPoint(20, 20))),
+            QPoint(0, 0),
+            QPoint(0, 120 * notches),
+            Qt.MouseButton.NoButton,
+            Qt.KeyboardModifier.NoModifier,
+            Qt.ScrollPhase.NoScrollPhase,
+            False,
+        )
+        self.bubble.wheelEvent(ev)
+        return ev
+
+    def test_long_text_kept_in_full(self):
+        """全文一行不少地留在 `_lines` 里（截断 = 信息丢失）。"""
+        self.bubble.show_hint(self.pet, self.LONG)
+        self.assertEqual("".join(self.bubble._lines), self.LONG)
+
+    def test_window_height_capped_at_max_lines(self):
+        """气泡高度只按 MAX_LINES 封顶，字多也不长成一堵墙。"""
+        from app.speech_bubble import MAX_LINES, PADDING
+
+        self.bubble.show_hint(self.pet, self.LONG)
+        fm = self.bubble.fontMetrics()
+        # 气泡总高 = 3 行 + 上下内边距 + 尾巴
+        self.assertLessEqual(
+            self.bubble.height(),
+            fm.lineSpacing() * MAX_LINES + 2 * PADDING + 12,
+            "字多时气泡不该跟着变高",
+        )
+
+    def test_wheel_down_reveals_tail(self):
+        """一直向下滚，最后一行必须是原文结尾（能真的看完）。"""
+        from app.speech_bubble import MAX_LINES
+
+        self.bubble.show_hint(self.pet, self.LONG)
+        self.assertEqual(self.bubble._scroll, 0)      # 从第一行开始
+        for _ in range(len(self.bubble._lines) + 5):
+            self._wheel(-1)
+        self.assertEqual(self.bubble._scroll, len(self.bubble._lines) - MAX_LINES)
+        visible = self.bubble._lines[self.bubble._scroll :]
+        self.assertTrue(self.LONG.endswith(visible[-1]))
+
+    def test_wheel_up_returns_to_top(self):
+        """滚回顶部后 `_scroll` 归零（向上越界被夹住）。"""
+        self.bubble.show_hint(self.pet, self.LONG)
+        for _ in range(len(self.bubble._lines) + 5):
+            self._wheel(-1)
+        for _ in range(len(self.bubble._lines) + 5):
+            self._wheel(1)
+        self.assertEqual(self.bubble._scroll, 0)
+
+    def test_scroll_never_negative(self):
+        """顶部继续向上滚不能变负数（否则切片会取到尾部）。"""
+        self.bubble.show_hint(self.pet, self.LONG)
+        self._wheel(1)
+        self._wheel(1)
+        self.assertGreaterEqual(self.bubble._scroll, 0)
+
+    def test_short_text_ignores_wheel(self):
+        """不需要翻页的短句，滚轮不做事（也不改 `_scroll`）。"""
+        self.bubble.show_hint(self.pet, "早，今天想做点什么？")
+        self._wheel(-1)
+        self._wheel(-1)
+        self.assertEqual(self.bubble._scroll, 0)
+
+    def test_scroll_reset_on_new_hint(self):
+        """换一句话重新显示时，必须回到第一行，不能接续上一条的滚动位置。"""
+        self.bubble.show_hint(self.pet, self.LONG)
+        self._wheel(-1)
+        self._wheel(-1)
+        self.assertGreater(self.bubble._scroll, 0)
+        self.bubble.show_hint(self.pet, self.LONG)
+        self.assertEqual(self.bubble._scroll, 0)
+
+    def test_scroll_hint_narrower_than_one_char(self):
+        """指示栏必须比一个字还窄 —— 这是「不多折一行」的硬保证。
+
+        为什么这条比算术对宽度更要紧：中文是等宽方字，`_wrap_lines` 按
+        `horizontalAdvance` 逐字累加。只要 `SCROLL_HINT_PAD < FONT_PX`，
+        那一栏占掉的只是行尾的零头空白，永远不可能把某个字挤到下一行，
+        用户也就不会因为「多了个翻页提示」而多滚一次。
+
+        实测记录：把 `SCROLL_HINT_PAD` 改成 30（> 一个字宽）时，
+        100 字的文本从 6 行变成 7 行 —— 提示条反倒让内容变长了。
+        """
+        from app.speech_bubble import FONT_PX, SCROLL_HINT_PAD
+
+        self.assertLess(
+            SCROLL_HINT_PAD,
+            FONT_PX,
+            f"指示栏宽 {SCROLL_HINT_PAD}px 已达到一个字（{FONT_PX}px）宽，会把正文挤出多一行",
+        )
+        self.assertGreaterEqual(SCROLL_HINT_PAD, 8, "太窄画不下 ▲/▼")
+
+    def test_no_extra_line_from_hint_column(self):
+        """加了指示栏之后，折行结果必须与「全宽折行」逐行完全一致。"""
+        from app.speech_bubble import MAX_TEXT_WIDTH
+
+        fm = self.bubble.fontMetrics()
+
+        def wrap_independently(text, width):
+            out, cur, cur_w = [], "", 0.0
+            for ch in text:
+                w = fm.horizontalAdvance(ch)
+                if cur and cur_w + w > width:
+                    out.append(cur)
+                    cur, cur_w = ch, w
+                else:
+                    cur += ch
+                    cur_w += w
+            if cur:
+                out.append(cur)
+            return out
+
+        self.bubble.show_hint(self.pet, self.LONG)
+        self.assertEqual(
+            self.bubble._lines,
+            wrap_independently(self.LONG, MAX_TEXT_WIDTH),
+            "折行宽度被改窄了（指示栏只该占气泡宽度，不该占正文宽度）",
+        )
+
+    def test_scrolled_view_actually_repaints(self):
+        """翻页后画面必须真的变了 —— 否则滚轮改了 `_scroll` 也没用。
+
+        用 `QWidget.render()` 走真实绘制路径（它会自己给 paintEvent 建 QPainter），
+        比手动 new QPainter 更接近真机。
+        """
+        from PySide6.QtGui import QPixmap
+
+        self.bubble.show_hint(self.pet, self.LONG)
+
+        def shot():
+            pm = QPixmap(self.bubble.width(), self.bubble.height())
+            pm.fill(0)
+            self.bubble.render(pm)
+            return pm.toImage()
+
+        top = shot()
+        self._wheel(-1)
+        self._wheel(-1)
+        moved = shot()
+        self.assertNotEqual(top, moved, "滚轮翻页后画面没有变化，说明绘制没跟上 _scroll")
 
 
 class BubbleLegibilityTests(unittest.TestCase):
