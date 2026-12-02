@@ -17,12 +17,21 @@ from PySide6.QtWidgets import QApplication, QWidget
 from .idle_gate import read_idle_seconds
 
 # 布局常量
-PADDING = 12          # 内边距
-MAX_TEXT_WIDTH = 240  # 正文最大宽度（约 12~14 个汉字一行）
-MIN_BODY_WIDTH = 96   # 太窄看着不像话
-TAIL_W = 14           # 尾巴宽
-TAIL_H = 8            # 尾巴高
-RADIUS = 10           # 圆角
+#
+# v1.0.4 修「气泡太小、字看不见」：原来字号 14px + 正文宽 240 是**双重偏小**——
+# 14px 中文在 125% 缩放的屏上墨迹只有 ~17 设备像素（脚注级别），
+# 而 240 宽又只够放 12 个汉字，一句普通的话就得折两行、被 MAX_LINES 截断。
+# 现在按「正文」定位：18px 字 + 320 宽，一句 20 字以内的话能单行读完。
+FONT_PX = 18          # 正文字号（逻辑像素，高 DPI 下 Qt 自动乘缩放比）
+PADDING = 14          # 内边距（字号变大后同步放宽，否则字贴边）
+# 340 这个数不是拍的：同一句「内存占到 92% 了，要不要清一清？」在
+#   125% 缩放（DPR 1.25）下自然宽 282，100% 缩放（DPR 1.0）下要 324。
+# 取 340 才能让两种缩放比例下都单行读完——按 320 会让 100% 缩放的机器折行。
+MAX_TEXT_WIDTH = 340  # 正文最大宽度（约 18 个汉字一行）
+MIN_BODY_WIDTH = 120  # 太窄看着不像话
+TAIL_W = 16           # 尾巴宽
+TAIL_H = 10           # 尾巴高
+RADIUS = 12           # 圆角
 EDGE_MARGIN = 8       # 距屏幕边缘最小留白
 MAX_LINES = 3         # 最多三行，再多就截断
 
@@ -68,8 +77,8 @@ class SpeechBubble(QWidget):
         self.setAttribute(Qt.WA_DeleteOnClose, False)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 
-        font = QFont("Microsoft YaHei UI", 10)
-        font.setPixelSize(14)
+        font = QFont("Microsoft YaHei UI")
+        font.setPixelSize(FONT_PX)
         self.setFont(font)
 
         self.text = ""

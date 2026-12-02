@@ -971,6 +971,124 @@ class BubbleWindowTests(unittest.TestCase):
         self.assertFalse(self.bubble.is_holding())
 
 
+class BubbleLegibilityTests(unittest.TestCase):
+    """v1.0.4：气泡必须「看得见、看得清」。
+
+    大哥反馈「气泡太小，字看不见」。查下来是双重偏小：
+    `pixelSize=14` 在 125% 缩放的屏上墨迹只有 ~17 设备像素（脚注级别），
+    而正文宽 240 只够放 12 个汉字，一句普通的话被折成两行还会被 MAX_LINES 截断。
+
+    这类问题的特点是**不会报错、不会崩**，只是不好用——所以必须用判据钉住，
+    否则下次谁顺手改回去也没人知道。
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        from PySide6.QtWidgets import QApplication
+
+        cls.app = QApplication.instance() or QApplication([])
+        cls.app.setQuitOnLastWindowClosed(False)
+
+    def setUp(self):
+        from app.speech_bubble import SpeechBubble
+
+        self.bubble = SpeechBubble(idle_reader=lambda: 0.0)
+
+    def tearDown(self):
+        self.bubble.dismiss()
+
+    def test_font_size_is_body_text_not_footnote(self):
+        """字号必须是「正文」级别。
+
+        14px 是本次修掉的缺陷值：在 125% 缩放下 Qt 逻辑像素 ×1.25，
+        中文每字仅占约 17 设备像素，凑近才能看清。
+        判据取 16**以上**：既不允许退回 14，也留出再调大的空间。
+        """
+        from app.speech_bubble import FONT_PX
+
+        self.assertGreaterEqual(
+            FONT_PX,
+            16,
+            "气泡字号不能小于 16px —— 14px 是 v1.0.3 之前『字看不见』的缺陷值",
+        )
+        self.assertEqual(self.bubble.font().pixelSize(), FONT_PX)
+
+    def test_text_width_fits_a_whole_sentence(self):
+        """正文宽度必须够放一整句常见的话，不能逼着它折行。
+
+        240 宽只够 12 个汉字，而气泡的典型内容（内存告警、日程提醒、
+        问候）普遍 14~20 字，一折行就占两行、再长一点直接被三行上限截断。
+
+        注意：这条判据必须在**最难的环境**下也成立。同一句话在
+        125% 缩放（真机 DPR 1.25）自然宽 282，在 100% 缩放（DPR 1.0）
+        要 324——取前者会漏掉后者。所以这里按「两种缩放都要单行」验：
+        offscreen 测试环境正好就是 DPR 1.0，属于更严的那一侧。
+        """
+        from PySide6.QtCore import QRect, Qt
+        from PySide6.QtGui import QFontMetrics
+
+        from app.speech_bubble import MAX_TEXT_WIDTH
+
+        self.assertGreaterEqual(
+            MAX_TEXT_WIDTH,
+            300,
+            "正文宽度不能小于 300px —— 240 宽放不下常见的整句",
+        )
+        fm = QFontMetrics(self.bubble.font())
+        for sentence in (
+            "内存占到 92% 了，要不要清一清？",
+            "早，今天想做点什么？",
+        ):
+            rect = fm.boundingRect(
+                QRect(0, 0, MAX_TEXT_WIDTH, 10000),
+                int(Qt.TextWordWrap | Qt.AlignLeft | Qt.AlignVCenter),
+                sentence,
+            )
+            lines = rect.height() / fm.lineSpacing()
+            self.assertLessEqual(
+                lines,
+                1.2,
+                f"「{sentence}」在 {MAX_TEXT_WIDTH}px 宽下折成了 {lines:.1f} 行",
+            )
+
+    def test_sentence_not_truncated_at_new_size(self):
+        """典型句子在新的字号+宽度下不能被截断（也不能出现省略号）。"""
+        from PySide6.QtCore import QRect
+
+        sentence = "内存占到 92% 了，要不要清一清？"
+        scr = self.app.primaryScreen().availableGeometry()
+        pet = QRect(scr.center().x() - 68, scr.center().y(), 136, 136)
+        self.bubble.show_hint(pet, sentence)
+        self.assertEqual(self.bubble._wrapped, sentence)
+        self.assertNotIn("…", self.bubble._wrapped)
+
+    def test_padding_scales_with_font(self):
+        """字号变大后内边距要跟着放宽，否则字会贴着边框。
+
+        判据：左右各留白 ≥ 字号的一半，这样的密度才看着不憋。
+        """
+        from app.speech_bubble import FONT_PX, PADDING
+
+        self.assertGreaterEqual(
+            PADDING,
+            FONT_PX / 2.0,
+            f"内边距 {PADDING} 相对 {FONT_PX}px 字太小，正文会贴边",
+        )
+
+    def test_bubble_still_fits_on_screen(self):
+        """改大之后，长句子仍然不能撑出屏幕（不能只顾好看不顾边界）。"""
+        from PySide6.QtCore import QRect
+
+        scr = self.app.primaryScreen().availableGeometry()
+        pet = QRect(scr.center().x() - 68, scr.center().y(), 136, 136)
+        self.bubble.show_hint(
+            pet, "内存占到百分之九十二了要不要我列一下谁在吃内存顺便把没用的进程关掉"
+        )
+        self.assertLessEqual(self.bubble.width(), scr.width())
+        self.assertLessEqual(self.bubble.geometry().left(), scr.right())
+        self.assertGreaterEqual(self.bubble.geometry().left(), scr.left())
+
+
 class BubblePreviewTests(unittest.TestCase):
     """v1.0.3：设置页的「现在试一句」必须存在且不经过闸门。
 
