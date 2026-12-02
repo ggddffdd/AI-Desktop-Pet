@@ -1,5 +1,72 @@
 # 更新日志
 
+## v1.0.6 — 2026-12-03 — 评测报告版本号解析：CHANGELOG 顶部插个小节就变 unknown
+
+**这是本轮唯一的产品代码改动**，从 v1.0.5 修复轮（续）里拆出来单独记。
+
+### 症状
+
+评测报告（`app/eval_runner.py`）打印出的版本号是 `unknown`，
+而 `CHANGELOG.md` 顶部明明写着 `## v1.0.5 修复轮 — 2026-12-02 — …`。
+
+抓到的判据失败：
+
+```
+test_load_version_from_changelog
+AssertionError: Regex didn't match: '^\\d+\\.\\d+(\\.\\d+)?$' not found in 'unknown'
+```
+
+### 根因
+
+`load_version()` 遍历标题时，**遇到第一个 `## ` 就下结论**：
+
+```python
+for line in handle:
+    if not text.startswith("## "):
+        continue
+    ...
+    parts = token.split(".")
+    if 2 <= len(parts) <= 3 and all(p.isdigit() for p in parts):
+        return token
+    return "unknown"        # ← 第一个小节解析不了，就地放弃
+```
+
+CHANGELOG 顶部那一节的标题是 `## v1.0.5 修复轮 — …`。取「第一个词」得到
+`1.0.5 修复轮`，`parts` 里混进中文，`all(p.isdigit())` 为假 → 立刻
+`return "unknown"`。而它**下面就有好几个完全合法的版本标题**（`## v1.0.5 — …`、
+`## v1.0.4 — …`），一个都没被看到。
+
+这不是「CHANGELOG 写得不规范」，是解析器太脆：只要有人往顶部插一个带说明
+文字的小节（本轮修 bug 时正需要这么做），版本号就崩。而且**它不报错、不崩**，
+只是把版本悄悄写成 `unknown` —— 又一次「验证工具替产品说谎」。
+
+### 修法
+
+两处，缺一不可：
+
+1. **解析不出来就继续往下找**，不要急着 `return "unknown"`；
+2. 取标题第一个词后再**按空白切一刀**，`1.0.5 修复轮` → `1.0.5`。
+   这样即使某个带说明文字的小节真的排在最前，也能正确读出主版本号。
+
+### 验证
+
+- `app/eval_runner.py::load_version(".")` 实测返回 **`'1.0.5'`**（原 `'unknown'`）
+- `load_version("/no/such/dir")` 仍返回 `'unknown'`（缺文件的下界没被放宽）
+- `tests/test_eval_suite.py`：**33 passed**（17 subtests）
+- 全量：**2770 passed / 4 skipped / 706 subtests**
+
+### 一点记录
+
+这个 bug 是被变异脚本接入时**顺手撞出来**的：`mutation_check_v101` 的目标测试
+就是 `tests/test_eval_suite.py`，而它的基线一直是红的——`1 failed, 32 passed`。
+如果按老脚本的 `returncode == 0` 一刀切，这条基线红只会被当成「环境问题」
+糊过去；正因为 harness 有基线闸门（红就中止、说清是哪条红），才逼着人去
+看那唯一的失败，然后发现产品代码里真有个解析缺陷。
+
+**顺带说明为什么坚持「改实现、不放宽判据」**：当时也可以把测试的正则放宽成
+「允许 unknown」，一秒就能让基线变绿。但那样做等于承认「版本号解析不出来也
+正常」，而报告里写 `unknown` 对人毫无用处。
+
 ## v1.0.5 修复轮（续）— 2026-12-03 — 62 个变异脚本全部接入同一套 harness
 
 上一轮修好了 harness 本身，但**只有 2 个脚本接了进来**（v099/v105）。
@@ -73,8 +140,10 @@ v051 B2 就是实例——`app/actions.py` 里有一模一样的一行（那是�
 | `e2e_smoke_v015.py` | `_on_audio` 替身签名过时（少 `turn` 参数） | TypeError 被线程吞掉，看着像产品没播报 |
 | `mutation_check_v033.py` | 判据引用早已改名的 `test_tools_count_is_65` | pytest `exit=4`，**一个用例都没执行**却「看起来跑过了」 |
 | `mutation_check_v037.py` | 硬编码期望命中数 2 的死代码 | 锚一变就误报 |
-| `app/eval_runner.py` | `load_version` 遇到第一个 `## ` 就 return unknown | CHANGELOG 顶部插个「修复轮」小节，评测报告版本就变 unknown |
 | `tests/test_mutation_harness.py` | 断言 `results == []`，与「逐条记 unusable」的契约矛盾 | 从容错变成假失败 |
+
+> `app/eval_runner.py` 的 `load_version` 缺陷**是产品代码**，已拆出单独记为
+> **v1.0.6**（见上一节）。它是这轮唯一改动产品行为的修复。
 
 #### 三处判据盲区（「改坏仍是绿」）
 
