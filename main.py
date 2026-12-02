@@ -74,7 +74,7 @@ from PySide6.QtWidgets import (
     QTextEdit, QVBoxLayout,
 )
 from PySide6.QtCore import Qt, QTimer, QThread, Signal
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtGui import QFont, QFontDatabase, QGuiApplication
 
 from app import config as cfg
 from app import agent_register, agent_registry, delegate_cli, delegate_gui
@@ -98,6 +98,7 @@ from app import workflow
 from app import batch_presentation
 from app import trust
 from app import explorer_menu
+from app import ui_theme
 from app.voice import VoiceBar
 from app import voice_control
 from app import undo_prompt as undo_prompt_mod
@@ -297,12 +298,35 @@ def stop_current_task(chat, active_action_workers, delegate=None):
         return []
 
 
+def _apply_ui_font(app):
+    """全局统一中文字体。
+
+    改之前只有气泡指定了 Microsoft YaHei UI，其它面板走 Qt 默认（Windows 上会落到
+    "Segoe UI"，中文字形靠系统回退），同一个界面的中文粗细和字宽都不一样。
+    这里在 QApplication 上设一次，所有控件继承——不动任何面板代码。
+    取不到字体就保持默认，不报错也不影响启动。
+    """
+    try:
+        family = ui_theme.pick_font_family(QFontDatabase.families())
+    except Exception:
+        family = ""
+    if not family:
+        return
+    try:
+        font = QFont(family)
+        font.setPointSize(ui_theme.FONT_BODY)
+        app.setFont(font)
+    except Exception:
+        _log_swallowed("main._apply_ui_font")
+
+
 def main():
     created_config = cfg.ensure_config()
     conf = cfg.load()
 
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)  # 关掉对话窗，桌宠还在
+    _apply_ui_font(app)
 
     # 单实例：后来的进程只把 argv 转发给主实例，然后直接退出。
     instance = SingleInstance()

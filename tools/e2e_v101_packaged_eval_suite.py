@@ -143,13 +143,29 @@ def main() -> int:
               "不该占发布包体积" if present else "")
 
     # ---- C. 版本号解析（跨版本对比靠它，从源码树跑）----
+    # 判据写成「不早于 v1.0.1」而不是「等于 v1.0.1」：这个脚本验的是
+    # v1.0.1 的修复还在不在，后续版本升到 v1.0.2 不代表它退化了。
+    # 把版本号固定成某一版，每升一版就会假报一次，久了就没人看了。
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     try:
         text = open(os.path.join(root, "CHANGELOG.md"), "r", encoding="utf-8").read()
         first = next(
             (ln for ln in text.splitlines() if ln.startswith("## v")), ""
         )
-        check("CHANGELOG 顶部是 v1.0.1", "v1.0.1" in first, first.strip())
+        version = first.split("v", 1)[1].split(" ")[0] if "v" in first else ""
+
+        def _tuple(ver):
+            parts = []
+            for chunk in ver.split("."):
+                digits = "".join(ch for ch in chunk if ch.isdigit())
+                parts.append(int(digits) if digits else 0)
+            return tuple(parts + [0] * (3 - len(parts)))
+
+        check(
+            "CHANGELOG 顶部版本不早于 v1.0.1",
+            bool(version) and _tuple(version) >= _tuple("1.0.1"),
+            f"实际 {version!r}｜{first.strip()}",
+        )
     except Exception as exc:  # noqa: BLE001
         check("CHANGELOG 版本检查", False, f"{type(exc).__name__}: {exc}")
 

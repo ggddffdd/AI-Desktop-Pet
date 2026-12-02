@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import ai_client, document_reader, environment, eval_recorder, observation, screen_ocr, config as cfg, memory, task_resume, usage as usage_utils
+from . import ui_theme
 from . import voice_control
 from .brain import history as history_util
 
@@ -259,7 +260,9 @@ class ChatPanel(QWidget):
 
         self.env_label = QLabel("")
         self.env_label.setWordWrap(True)
-        self.env_label.setStyleSheet("color:#888; font-size:11px;")
+        self.env_label.setStyleSheet(
+            "color:%s; font-size:11px;" % ui_theme.TEXT_MUTED
+        )
         layout.addWidget(self.env_label)
 
         self.progress_bar = QProgressBar()
@@ -354,7 +357,9 @@ class ChatPanel(QWidget):
 
         self.usage_label = QLabel("")
         self.usage_label.setWordWrap(True)
-        self.usage_label.setStyleSheet("color:#888; font-size:10px; padding:0 2px;")
+        self.usage_label.setStyleSheet(
+            "color:%s; font-size:10px; padding:0 2px;" % ui_theme.TEXT_MUTED
+        )
         layout.addWidget(self.usage_label)
 
         self._render_history()

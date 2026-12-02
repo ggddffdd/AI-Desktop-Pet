@@ -70,3 +70,6 @@ Thumbs.db
 # ===== npm 预热缓存（MCP 外部 server 真机联调用的临时目录，可重装） =====
 node_modules/
 _mcp_warm/
+
+# UI 度量基线（改前/改后对照，体积很小，留着可复算）
+.uishots/*.png

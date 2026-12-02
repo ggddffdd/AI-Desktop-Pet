@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import config as cfg
+from . import ui_theme
 
 
 class FirstRunDialog(QDialog):
@@ -37,7 +38,7 @@ class FirstRunDialog(QDialog):
         layout.setSpacing(12)
 
         title = QLabel("你好，我是小伴")
-        title.setStyleSheet("font-size: 20px; font-weight: 600;")
+        title.setStyleSheet(ui_theme.font_css(ui_theme.FONT_TITLE, ui_theme.WEIGHT_SEMI))
         layout.addWidget(title)
 
         intro = QLabel(
@@ -57,7 +58,7 @@ class FirstRunDialog(QDialog):
         layout.addWidget(privacy)
 
         key_label = QLabel("DeepSeek API Key（可选）")
-        key_label.setStyleSheet("font-weight: 600;")
+        key_label.setStyleSheet("font-weight: %d;" % ui_theme.WEIGHT_SEMI)
         layout.addWidget(key_label)
         layout.addWidget(self.key_edit)
 
@@ -66,7 +67,7 @@ class FirstRunDialog(QDialog):
             "需要模型回答时再到「设置 → AI」填写。"
         )
         hint.setWordWrap(True)
-        hint.setStyleSheet("color: #666;")
+        hint.setStyleSheet(ui_theme.muted_label_style())
         layout.addWidget(hint)
 
         layout.addWidget(self.status)
@@ -81,6 +82,7 @@ class FirstRunDialog(QDialog):
         self.start_btn.clicked.connect(self._start)
         buttons.addWidget(self.later_btn)
         buttons.addWidget(self.start_btn)
+        ui_theme.apply_control_height(self.later_btn, self.start_btn)
         layout.addLayout(buttons)
 
     def showEvent(self, event):

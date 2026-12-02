@@ -20,6 +20,8 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from . import ui_theme
+
 ACTION_LABELS = {
     "open_website": "打开网站",
     "open_app": "打开应用",
@@ -88,14 +90,14 @@ class AuditPanel(QDialog):
         root.setSpacing(10)
 
         title = QLabel("操作审计")
-        title.setStyleSheet("font-size: 20px; font-weight: 600;")
+        title.setStyleSheet(ui_theme.font_css(ui_theme.FONT_TITLE, ui_theme.WEIGHT_SEMI))
         root.addWidget(title)
         subtitle = QLabel(
             "记录计划审批、电脑操作结果，以及权限变更/权限拒绝；只存本机 memory.db，"
             "不改变动作权限。"
         )
         subtitle.setWordWrap(True)
-        subtitle.setStyleSheet("color: #777;")
+        subtitle.setStyleSheet(ui_theme.muted_label_style())
         root.addWidget(subtitle)
 
         filters = QHBoxLayout()
@@ -117,6 +119,8 @@ class AuditPanel(QDialog):
         export = QPushButton("导出 CSV")
         export.clicked.connect(self._export)
         filters.addWidget(export)
+        # 实测这一行 y≈70 处 QComboBox 22px、QPushButton 20px，高度不齐看着就歪。
+        ui_theme.apply_control_height(self.action_combo, self.time_combo, refresh, export)
         root.addLayout(filters)
 
         self.table = QTableWidget(0, 5)
@@ -135,7 +139,7 @@ class AuditPanel(QDialog):
 
         footer = QHBoxLayout()
         self.status = QLabel("")
-        self.status.setStyleSheet("color: #777;")
+        self.status.setStyleSheet(ui_theme.muted_label_style())
         footer.addWidget(self.status, 1)
         close = QPushButton("关闭")
         close.clicked.connect(self.accept)

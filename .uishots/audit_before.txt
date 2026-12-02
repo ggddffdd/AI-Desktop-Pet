@@ -1,0 +1,83 @@
+
+=== font-size（7 种取值 / 共 30 次）===
+          11px  ×12
+          20px  ×8
+          10px  ×4
+          13px  ×2
+          16px  ×2
+          18px  ×1
+          12px  ×1
+
+=== font-weight（2 种取值 / 共 14 次）===
+         600     ×12
+         500     ×2
+
+=== border-radius（9 种取值 / 共 18 次）===
+           6px  ×5
+           8px  ×3
+           4px  ×3
+          10px  ×2
+          16px  ×1
+          14px  ×1
+           5px  ×1
+           3px  ×1
+          15px  ×1
+
+=== color（10 种取值 / 共 14 次）===
+  #5F5E5A  ×3
+  #2E7D32  ×2
+  #9A6A00  ×2
+  #26215C  ×1
+  #444441  ×1
+  #888780  ×1
+  #8A6D3B  ×1
+  #E8E5F4  ×1
+  #F4F3FA  ×1
+  #494754  ×1
+
+=== background（17 种取值 / 共 20 次）===
+  #F1EFE8  ×2
+  #FAFAFA  ×2
+  #5146B8  ×2
+  #FFFFFF  ×1
+  #D3D1C7  ×1
+  #F1F3F4  ×1
+  #7BA7D7  ×1
+  #D6D6D6  ×1
+  #BDBDBD  ×1
+  #F7F7FF  ×1
+  #2F2C3D  ×1
+  #6A5ED0  ×1
+  #3D349A  ×1
+  #F5F6F7  ×1
+  #F4F4F4  ×1
+  #D94F70  ×1
+  #9A96C9  ×1
+
+=== padding / margin 写法（是否统一）===
+  padding: 5 种写法 / 共 8 次
+    '8px' ×3
+    '4px' ×2
+    '5px 8px' ×1
+    '2px' ×1
+    '3px' ×1
+  margin: 3 种写法 / 共 6 次
+    '4px' ×3
+    '6px' ×2
+    '8px' ×1
+
+=== 各面板样式密度（哪个面板最“各写各的”）===
+  chat_panel.py              共  28 处  font-size=9 background=6 border-radius=6 margin=4 padding=2 color=1
+  card_panel.py              共  25 处  font-size=8 color=6 background=4 border-radius=4 font-weight=2 padding=1
+  task_panel.py              共  12 处  font-size=4 border-radius=3 font-weight=2 background=2 padding=1
+  voice.py                   共  12 处  background=3 font-size=2 color=2 border-radius=2 padding=2 font-weight=1
+  settings_panel.py          共  11 处  color=4 font-weight=2 font-size=1 background=1 border-radius=1 padding=1 margin=1
+  selection.py               共  10 处  background=4 font-size=2 border-radius=2 color=1 padding=1
+  memory_panel.py            共   5 处  font-weight=3 font-size=1 margin=1
+  first_run.py               共   3 处  font-weight=2 font-size=1
+  audit_panel.py             共   2 处  font-size=1 font-weight=1
+  project_panel.py           共   2 处  font-size=1 font-weight=1
+
+=== 结论提示 ===
+  ! font-size 有 7 种取值——没有统一刻度，层次容易乱
+  ! color 有 10 种取值——没有统一刻度，层次容易乱

@@ -20,6 +20,8 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from . import ui_theme
+
 
 class MemoryPanel(QDialog):
     def __init__(self, chat, parent=None):
@@ -47,15 +49,15 @@ class MemoryPanel(QDialog):
         root.setSpacing(10)
 
         title = QLabel("记忆与用户画像")
-        title.setStyleSheet("font-size: 20px; font-weight: 600;")
+        title.setStyleSheet(ui_theme.font_css(ui_theme.FONT_TITLE, ui_theme.WEIGHT_SEMI))
         root.addWidget(title)
         subtitle = QLabel("内容存储在本机 memory.db；使用时会作为上下文发送给模型。")
-        subtitle.setStyleSheet("color: #777;")
+        subtitle.setStyleSheet(ui_theme.muted_label_style())
         root.addWidget(subtitle)
 
         summary_row = QHBoxLayout()
         summary_label = QLabel("较早对话摘要")
-        summary_label.setStyleSheet("font-weight: 600;")
+        summary_label.setStyleSheet(ui_theme.font_css(weight=ui_theme.WEIGHT_SEMI))
         summary_row.addWidget(summary_label)
         summary_row.addStretch(1)
         refresh = QPushButton("刷新")
@@ -99,11 +101,13 @@ class MemoryPanel(QDialog):
         add = QPushButton("保存记忆")
         add.clicked.connect(self._add_fact)
         form.addWidget(add)
+        # 同一行里输入框 22px、按钮 20px，基线不齐看着就歪——锁到同一高度。
+        ui_theme.apply_control_height(self.key_edit, self.value_edit, add)
         root.addLayout(form)
 
         actions = QHBoxLayout()
         self.status = QLabel("")
-        self.status.setStyleSheet("color: #777;")
+        self.status.setStyleSheet(ui_theme.muted_label_style())
         actions.addWidget(self.status, 1)
         delete = QPushButton("删除选中")
         delete.clicked.connect(self._delete_selected)

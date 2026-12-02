@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import environment as env
+from . import ui_theme
 
 # 卡片定义：(图标, 标题, 描述, 预填话术, 区域)
 # 区域 green=只读直接问 / amber=维护动作需确认
@@ -81,7 +82,7 @@ class Card(QFrame):
 
         desc_lbl = QLabel(desc)
         desc_lbl.setWordWrap(True)
-        desc_lbl.setStyleSheet("font-size:11px; color:#5F5E5A;")
+        desc_lbl.setStyleSheet("font-size:11px; color:%s;" % ui_theme.TEXT_SECONDARY)
         lay.addWidget(desc_lbl)
 
         self._apply_style()
@@ -148,7 +149,7 @@ class CardPanel(QWidget):
         title = QLabel("电脑管家")
         title.setStyleSheet("font-size:16px; font-weight:500; color:#26215C;")
         sub = QLabel("只读感知与系统维护；亲自干活交给点名的 Agent")
-        sub.setStyleSheet("font-size:11px; color:#5F5E5A;")
+        sub.setStyleSheet("font-size:11px; color:%s;" % ui_theme.TEXT_SECONDARY)
         title_box.addWidget(title)
         title_box.addWidget(sub)
         top.addLayout(title_box, 1)
@@ -157,8 +158,8 @@ class CardPanel(QWidget):
         close_btn.setFixedSize(28, 28)
         close_btn.setStyleSheet(
             "QPushButton{border:none; border-radius:14px; background:#F1EFE8; "
-            "font-size:18px; color:#5F5E5A;}"
-            "QPushButton:hover{background:#D3D1C7;}"
+            "font-size:18px; color:%s;}" % ui_theme.TEXT_SECONDARY
+            + "QPushButton:hover{background:#D3D1C7;}"
         )
         close_btn.clicked.connect(self.hide)
         top.addWidget(close_btn)
@@ -169,7 +170,7 @@ class CardPanel(QWidget):
         self.data_label.setWordWrap(True)
         self.data_label.setStyleSheet(
             "background:#F1EFE8; border-radius:8px; padding:8px; "
-            "font-size:11px; color:#444441;"
+            "font-size:11px; color:%s;" % ui_theme.TEXT_PRIMARY
         )
         lay.addWidget(self.data_label)
 
@@ -183,7 +184,8 @@ class CardPanel(QWidget):
 
         # 底部提示
         tip = QLabel("点卡片只预填需求，仍需你发送 · 黄色维护动作先说明影响、等确认")
-        tip.setStyleSheet("font-size:10px; color:#888780;")
+        # 原本 #888780 在白底只有 3.61 对比度，10px 小字明显发虚
+        tip.setStyleSheet("font-size:10px; color:%s;" % ui_theme.TEXT_MUTED)
         lay.addWidget(tip)
 
     # ---------- 数据刷新 ----------

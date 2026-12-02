@@ -20,6 +20,8 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from . import ui_theme
+
 
 class ProjectPanel(QDialog):
     """项目清单与维护入口。"""
@@ -50,14 +52,14 @@ class ProjectPanel(QDialog):
         root.setSpacing(10)
 
         title = QLabel("项目")
-        title.setStyleSheet("font-size: 20px; font-weight: 600;")
+        title.setStyleSheet(ui_theme.font_css(ui_theme.FONT_TITLE, ui_theme.WEIGHT_SEMI))
         root.addWidget(title)
         subtitle = QLabel(
             "项目只记名字、目录、一句进度和最近文件，不读文件内容。"
             "把文件夹拖到桌宠上也能直接记为一个项目；后续任务会自动归到「当前项目」名下。"
         )
         subtitle.setWordWrap(True)
-        subtitle.setStyleSheet("color: #777;")
+        subtitle.setStyleSheet(ui_theme.muted_label_style())
         root.addWidget(subtitle)
 
         self.table = QTableWidget(0, 6)
@@ -80,7 +82,7 @@ class ProjectPanel(QDialog):
 
         footer = QHBoxLayout()
         self.status = QLabel("")
-        self.status.setStyleSheet("color: #777;")
+        self.status.setStyleSheet(ui_theme.muted_label_style())
         self.status.setWordWrap(True)
         footer.addWidget(self.status, 1)
 
@@ -112,6 +114,11 @@ class ProjectPanel(QDialog):
         close = QPushButton("关闭")
         close.clicked.connect(self.accept)
         footer.addWidget(close)
+        # 同排六个按钮统一高度，避免和最左侧状态文字基线错位
+        ui_theme.apply_control_height(
+            self.current_btn, self.note_btn, self.tasks_btn,
+            self.delete_btn, refresh, close,
+        )
         root.addLayout(footer)
 
     # ---------- 数据 ----------

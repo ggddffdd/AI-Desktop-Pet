@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import batch_presentation
+from . import ui_theme
 from .memory import RESUMABLE_STATUSES
 
 STATUS_LABELS = {
@@ -195,7 +196,7 @@ class TaskPanel(QDialog):
         hv.setContentsMargins(0, 0, 0, 0)
         hv.setSpacing(10)
         title = QLabel("任务记录")
-        title.setStyleSheet("font-size: 20px; font-weight: 600;")
+        title.setStyleSheet(ui_theme.font_css(ui_theme.FONT_TITLE, ui_theme.WEIGHT_SEMI))
         hv.addWidget(title)
         subtitle = QLabel(
             "记录每次请求的目标、计划、动作和结果。进程崩溃后未结束的任务会标为“已中断”；"
@@ -203,7 +204,7 @@ class TaskPanel(QDialog):
             "“带回对话”只预填原目标。"
         )
         subtitle.setWordWrap(True)
-        subtitle.setStyleSheet("color: #777;")
+        subtitle.setStyleSheet(ui_theme.muted_label_style())
         hv.addWidget(subtitle)
 
         self.table = QTableWidget(0, 7)
@@ -237,7 +238,7 @@ class TaskPanel(QDialog):
 
         footer = QHBoxLayout()
         self.status = QLabel("")
-        self.status.setStyleSheet("color: #777;")
+        self.status.setStyleSheet(ui_theme.muted_label_style())
         footer.addWidget(self.status, 1)
         self.continue_btn = QPushButton("继续任务")
         self.continue_btn.setToolTip(
@@ -255,6 +256,9 @@ class TaskPanel(QDialog):
         close = QPushButton("关闭")
         close.clicked.connect(self.accept)
         footer.addWidget(close)
+        ui_theme.apply_control_height(
+            self.continue_btn, self.resume_btn, refresh, close
+        )
         hv.addLayout(footer)
         self.tabs.addTab(history, "任务历史")
 
@@ -264,14 +268,14 @@ class TaskPanel(QDialog):
         sv.setContentsMargins(0, 0, 0, 0)
         sv.setSpacing(10)
         head = QLabel("后台任务队列")
-        head.setStyleSheet("font-size: 20px; font-weight: 600;")
+        head.setStyleSheet(ui_theme.font_css(ui_theme.FONT_TITLE, ui_theme.WEIGHT_SEMI))
         sv.addWidget(head)
         tip = QLabel(
             "到点只把目标放进待启动队列并发通知；点“立即开始”才送进对话，之后每步仍要确认。"
             "“定时续跑”需先在设置里开启，且只适用于已中断的任务；高风险步骤依旧逐项确认。"
         )
         tip.setWordWrap(True)
-        tip.setStyleSheet("color: #777;")
+        tip.setStyleSheet(ui_theme.muted_label_style())
         sv.addWidget(tip)
 
         self.sched_table = QTableWidget(0, 6)
@@ -294,7 +298,7 @@ class TaskPanel(QDialog):
 
         sched_footer = QHBoxLayout()
         self.sched_status = QLabel("")
-        self.sched_status.setStyleSheet("color: #777;")
+        self.sched_status.setStyleSheet(ui_theme.muted_label_style())
         sched_footer.addWidget(self.sched_status, 1)
         self.sched_add_btn = QPushButton("新增任务")
         self.sched_add_btn.clicked.connect(self._add_scheduled)
@@ -315,6 +319,10 @@ class TaskPanel(QDialog):
         sched_refresh = QPushButton("刷新")
         sched_refresh.clicked.connect(self.refresh_scheduled)
         sched_footer.addWidget(sched_refresh)
+        ui_theme.apply_control_height(
+            self.sched_add_btn, self.sched_toggle_btn, self.sched_start_btn,
+            self.sched_delete_btn, sched_refresh,
+        )
         sv.addLayout(sched_footer)
         self.tabs.addTab(scheduled, "定时任务")
 

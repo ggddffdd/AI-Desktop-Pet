@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from . import ui_theme
 from . import (
     agent_loop_guard,
     autostart,
@@ -422,11 +423,11 @@ class SettingsPanel(QDialog):
         root.setSpacing(12)
 
         title = QLabel("设置")
-        title.setStyleSheet("font-size: 20px; font-weight: 600;")
+        title.setStyleSheet(ui_theme.font_css(ui_theme.FONT_TITLE, ui_theme.WEIGHT_SEMI))
         root.addWidget(title)
 
         subtitle = QLabel("改动保存在 config.json；API Key 单独加密存放。")
-        subtitle.setStyleSheet("color: #777;")
+        subtitle.setStyleSheet(ui_theme.muted_label_style())
         root.addWidget(subtitle)
 
         self.tabs = QTabWidget()
@@ -440,7 +441,7 @@ class SettingsPanel(QDialog):
 
         footer = QHBoxLayout()
         self.status_label = QLabel("")
-        self.status_label.setStyleSheet("color: #777;")
+        self.status_label.setStyleSheet(ui_theme.muted_label_style())
         footer.addWidget(self.status_label, 1)
 
         cancel = QPushButton("取消")
@@ -450,19 +451,20 @@ class SettingsPanel(QDialog):
         save.clicked.connect(self._save)
         footer.addWidget(cancel)
         footer.addWidget(save)
+        ui_theme.apply_control_height(cancel, save)
         root.addLayout(footer)
 
     @staticmethod
     def _section(text):
         label = QLabel(text)
-        label.setStyleSheet("font-weight: 600; margin-top: 4px;")
+        label.setStyleSheet("font-weight: %d; margin-top: 4px;" % ui_theme.WEIGHT_SEMI)
         return label
 
     @staticmethod
     def _hint(text):
         label = QLabel(text)
         label.setWordWrap(True)
-        label.setStyleSheet("color: #777;")
+        label.setStyleSheet(ui_theme.muted_label_style())
         return label
 
     def _open_roster_dialog(self):
@@ -505,7 +507,7 @@ class SettingsPanel(QDialog):
         form.addRow("模型", self.model_combo)
         self.model_note = QLabel("")
         self.model_note.setWordWrap(True)
-        self.model_note.setStyleSheet("color:#777;")
+        self.model_note.setStyleSheet(ui_theme.muted_label_style())
         form.addRow("", self.model_note)
         self.model_combo.currentIndexChanged.connect(self._sync_model_preset)
         form.addRow(
@@ -1308,7 +1310,7 @@ class SettingsPanel(QDialog):
         db_label = QLabel(cfg.memory_db_path())
         db_label.setWordWrap(True)
         db_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        db_label.setStyleSheet("color: #777;")
+        db_label.setStyleSheet(ui_theme.muted_label_style())
         form.addRow("会话数据库", db_label)
         return tab
 
@@ -1700,7 +1702,7 @@ class SettingsPanel(QDialog):
         exists = speaker.voiceprint_exists()
         self.voiceprint_status.setText("已录入 ✓" if exists else "未录入")
         self.voiceprint_status.setStyleSheet(
-            "color:#2e7d32;" if exists else "color:#9a6a00;"
+            "color:%s;" % (ui_theme.TEXT_SUCCESS if exists else ui_theme.TEXT_WARNING)
         )
 
     def _refresh_qq_mail_status(self):
@@ -1708,10 +1710,10 @@ class SettingsPanel(QDialog):
         address = qq_mail.configured_address()
         if address:
             self.qq_mail_status.setText(f"已配置：{address}")
-            self.qq_mail_status.setStyleSheet("color:#2e7d32;")
+            self.qq_mail_status.setStyleSheet("color:%s;" % ui_theme.TEXT_SUCCESS)
         else:
             self.qq_mail_status.setText("未配置")
-            self.qq_mail_status.setStyleSheet("color:#9a6a00;")
+            self.qq_mail_status.setStyleSheet("color:%s;" % ui_theme.TEXT_WARNING)
 
     def _on_setup_qq_mail(self):
         from . import qq_mail
