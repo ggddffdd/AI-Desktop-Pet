@@ -534,6 +534,70 @@ class SchedulerTests(unittest.TestCase):
         self.assertEqual(reason, "ok")
         self.assertEqual(hint.kind, "ai")
 
+    # ---- v1.0.3：接线缺失（勾了也没用）必须有判据兜住 ----
+    def test_ai_enabled_without_caller_is_silent(self):
+        """v1.0.3 事故原型：ai_enabled=true 但没注入 ai_caller → 静默不说。
+        这不是 provider 的 bug（它按契约返回 None），但主程序必须真的把 caller 传进来。
+        这条测试钉住"没注入就一定不出话"，配合下一条钉住"注入了就必须出话"。"""
+        sched, _, _ = self.make(
+            config={"sources": ["ai"], "ai_enabled": True},
+            ai_caller=None,
+            memory_reader=self.memory_high(),
+        )
+        hint, reason = sched.pick_hint()
+        self.assertIsNone(hint)
+        self.assertIn("ai:empty", reason)
+
+    def test_main_wires_ai_caller_and_event_reader(self):
+        """主程序必须把 ai_caller / event_reader 真传给调度器。
+
+        用 AST 查 main.py 源码而不是执行 main()：执行会拉起整个 UI。
+        判据是 BubbleScheduler(...) 调用里出现这两个关键字实参——
+        它们缺了不会报错，只会让设置页两个勾选框变成摆设，
+        正是 v1.0.0~v1.0.2 一直没被发现的原因。
+        """
+        import ast
+        import io
+        import os
+
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        src = io.open(os.path.join(root, "main.py"), encoding="utf-8").read()
+        tree = ast.parse(src)
+
+        calls = [
+            node for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and getattr(node.func, "id", "") == "BubbleScheduler"
+        ]
+        self.assertTrue(calls, "main.py 里找不到 BubbleScheduler(...) 调用")
+        keywords = {kw.arg for kw in calls[0].keywords}
+        self.assertIn("ai_caller", keywords, "AI 建议来源没接线，勾了也不会说话")
+        self.assertIn("event_reader", keywords, "日程来源没接线，勾了也不会说话")
+        self.assertIn("search", keywords, "联网热榜来源没接线")
+
+    def test_event_reader_none_falls_back_to_greeting(self):
+        """没接日程源 → 退回普通问候，不能整条来源哑掉。"""
+        sched, _, _ = self.make(
+            config={"sources": ["greeting"]}, event_reader=None
+        )
+        hint, reason = sched.pick_hint()
+        self.assertEqual(reason, "ok")
+        self.assertEqual(hint.kind, "greeting")
+
+    def test_event_reader_provides_schedule(self):
+        # 调度器用的是固定时钟 NOW，日程的"今天"必须按同一时钟算，
+        # 否则用真实日期会永远对不上（这不是 provider 的 bug）。
+        import time as _time
+        today = _time.strftime("%m-%d", _time.localtime(self.NOW))
+        sched, _, _ = self.make(
+            config={"sources": ["greeting"]},
+            event_reader=lambda: [{"summary": "交电费", "start": f"2026-{today}T10:00:00"}],
+        )
+        hint, reason = sched.pick_hint()
+        self.assertEqual(reason, "ok")
+        self.assertEqual(hint.kind, "schedule")
+        self.assertIn("交电费", hint.text)
+
     def test_all_sources_empty(self):
         sched, _, _ = self.make(
             config={"sources": ["news"]}, search=lambda q: {"ok": False}
@@ -684,7 +748,10 @@ class BubbleWindowTests(unittest.TestCase):
         from app.speech_bubble import SpeechBubble
 
         self.QRect = QRect
-        self.bubble = SpeechBubble()
+        # v1.0.3：气泡现在会读真实空闲秒数决定「挂着等人回来」还是「当场倒计时」。
+        # 测试必须把这个外部依赖注进来，否则结果取决于跑测试那台机器当时有没有人在动鼠标。
+        self.idle_value = 0.0      # 默认：人在跟前
+        self.bubble = SpeechBubble(idle_reader=lambda: self.idle_value)
         scr = QApplication.primaryScreen().availableGeometry()
         self.screen = scr
         self.pet = QRect(scr.center().x() - 68, scr.center().y() + 60, 136, 136)
@@ -752,13 +819,16 @@ class BubbleWindowTests(unittest.TestCase):
         self.assertGreaterEqual(self.bubble.width(), MIN_BODY_WIDTH)
 
     def test_show_duration_within_bounds(self):
-        from app.speech_bubble import MAX_SHOW_MS, MIN_SHOW_MS
+        """人就在跟前时：至少给到旧实现的下限，不超过阅读上限。"""
+        from app.speech_bubble import MAX_READ_MS
 
+        self.idle_value = 0.0     # 正在用电脑
         for text in ("早", "今天想做点什么", "很长的句子" * 20):
             self.bubble.show_hint(self.pet, text)
+            self.assertTrue(self.bubble._hide_timer.isActive())
             interval = self.bubble._hide_timer.interval()
-            self.assertGreaterEqual(interval, MIN_SHOW_MS)
-            self.assertLessEqual(interval, MAX_SHOW_MS)
+            self.assertGreaterEqual(interval, 3200)     # 旧下限，不能比它更短
+            self.assertLessEqual(interval, MAX_READ_MS)
 
     def test_follow_moves_with_pet(self):
         from PySide6.QtCore import QRect
@@ -830,6 +900,110 @@ class BubbleWindowTests(unittest.TestCase):
         self.assertFalse(self.bubble._hide_timer.isActive())
         self.bubble.leaveEvent(QEvent(QEvent.Type.Leave))
         self.assertTrue(self.bubble._hide_timer.isActive())
+
+    # ---- v1.0.3：人等不在时气泡要留着，不能人还没回来就淡完 ----
+    def test_holds_when_user_away(self):
+        """核心修复：说话时机是人已离开，气泡必须挂住而不是当场倒计时。"""
+        self.idle_value = 900.0      # 离开 15 分钟
+        self.bubble.show_hint(self.pet, "内存 92% 了，要不要清一清？")
+        self.assertTrue(self.bubble.is_holding())
+        self.assertFalse(self.bubble._hide_timer.isActive())   # 还没开始收
+        self.assertTrue(self.bubble._return_timer.isActive())  # 在等人回来
+        self.assertTrue(self.bubble.is_showing())
+
+    def test_releases_hold_when_user_returns(self):
+        """人一回来（键鼠有动静）→ 退出挂起，开始给阅读时间。"""
+        self.idle_value = 900.0
+        self.bubble.show_hint(self.pet, "内存 92% 了")
+        self.assertTrue(self.bubble.is_holding())
+
+        self.idle_value = 1.0        # 人回来了
+        self.bubble._poll_return()
+        self.assertFalse(self.bubble.is_holding())
+        self.assertFalse(self.bubble._return_timer.isActive())
+        self.assertTrue(self.bubble._hide_timer.isActive())
+        self.assertTrue(self.bubble.is_showing())     # 还在，给人看
+
+    def test_reading_delay_is_longer_than_old_duration(self):
+        """人回来后的阅读时间要够看清，而不是 3 秒就闪掉。"""
+        from app.speech_bubble import READ_DELAY_MS
+
+        self.idle_value = 900.0
+        self.bubble.show_hint(self.pet, "短句")
+        self.idle_value = 1.0
+        self.bubble._poll_return()
+        self.assertGreaterEqual(self.bubble._hide_timer.interval(), READ_DELAY_MS)
+
+    def test_hold_has_30min_safety_cap(self):
+        """兜底：不能挂一整夜。"""
+        from app.speech_bubble import MAX_HOLD_MS
+
+        self.idle_value = 900.0
+        self.bubble.show_hint(self.pet, "挂着")
+        self.assertTrue(self.bubble._hold_timer.isActive())
+        self.assertEqual(self.bubble._hold_timer.interval(), MAX_HOLD_MS)
+
+    def test_unknown_idle_falls_back_to_normal_timer(self):
+        """读不到空闲秒数 → 按"人在跟前"处理，正常工作而不是永远挂着。"""
+        self.bubble._idle_reader = lambda: None
+        self.bubble.show_hint(self.pet, "测不出空闲")
+        self.assertFalse(self.bubble.is_holding())
+        self.assertTrue(self.bubble._hide_timer.isActive())
+
+    def test_hover_releases_hold(self):
+        """鼠标停在气泡上 = 人在看 → 立刻退出挂起，让悬停逻辑接管。"""
+        self.idle_value = 900.0
+        self.bubble.show_hint(self.pet, "挂着等人")
+        self.assertTrue(self.bubble.is_holding())
+        # enterEvent 的形参是 QEnterEvent（PySide6 签名不允许塞裸 QEvent），
+        # 这里直接调等价逻辑，避免构造一个只用于测试的事件对象。
+        self.bubble._release_hold()
+        self.assertFalse(self.bubble.is_holding())
+        self.assertFalse(self.bubble._return_timer.isActive())
+
+    def test_dismiss_clears_hold_timers(self):
+        """立刻收起时，三个定时器都要停，不能留一个 30 分钟的闹钟在跑。"""
+        self.idle_value = 900.0
+        self.bubble.show_hint(self.pet, "挂着")
+        self.bubble.dismiss()
+        self.assertFalse(self.bubble._return_timer.isActive())
+        self.assertFalse(self.bubble._hold_timer.isActive())
+        self.assertFalse(self.bubble.is_holding())
+
+
+class BubblePreviewTests(unittest.TestCase):
+    """v1.0.3：设置页的「现在试一句」必须存在且不经过闸门。
+
+    没有这个按钮之前，用户要验证气泡只能真的离开电脑 10 分钟——
+    而旧版 4 秒就淡完，于是"从没见过"这件事被当成了"坏了"。
+    """
+
+    def test_preview_method_exists(self):
+        from app.settings_panel import SettingsPanel
+
+        self.assertTrue(callable(getattr(SettingsPanel, "_preview_bubble", None)))
+
+    def test_preview_does_not_touch_scheduler(self):
+        """预览只走显示层：不能占每小时配额、不能污染来源冷却。"""
+        import inspect
+
+        from app.settings_panel import SettingsPanel
+
+        src = inspect.getsource(SettingsPanel._preview_bubble)
+        self.assertIn("show_hint", src)
+        self.assertNotIn("bubble_scheduler", src)
+        self.assertNotIn("check_once", src)
+        self.assertNotIn("_record_fire", src)
+
+    def test_preview_button_reachable_when_bubble_disabled(self):
+        """气泡总开关没打开时，预览按钮仍然可点——
+        用户正是在"还没开"的阶段才想先看看效果。"""
+        import inspect
+
+        from app.settings_panel import SettingsPanel
+
+        src = inspect.getsource(SettingsPanel._sync_bubble_controls)
+        self.assertIn("bubble_preview_btn.setEnabled(True)", src)
 
 
 class BubbleConfigTests(unittest.TestCase):

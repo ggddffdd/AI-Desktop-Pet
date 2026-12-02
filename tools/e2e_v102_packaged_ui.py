@@ -183,7 +183,27 @@ def main() -> int:
     try:
         text = open(os.path.join(root, "CHANGELOG.md"), "r", encoding="utf-8").read()
         first = next((ln for ln in text.splitlines() if ln.startswith("## v")), "")
-        check("CHANGELOG 顶部是 v1.0.2", "v1.0.2" in first, first.strip())
+
+        # 判据写成「不早于 v1.0.2」而不是「等于 v1.0.2」：本脚本验的是
+        # v1.0.2 的 UI 改动还在不在，后续升到 v1.0.3 不代表它退化了。
+        def _version_tuple(raw):
+            found = ""
+            for chunk in str(raw).replace("##", " ").split():
+                if chunk and chunk[0].isdigit():
+                    found = chunk
+                    break
+            parts = []
+            for piece in found.split("."):
+                digits = "".join(ch for ch in piece if ch.isdigit())
+                parts.append(int(digits) if digits else 0)
+            return tuple(parts + [0] * (3 - len(parts)))
+
+        actual = _version_tuple(first)
+        check(
+            "CHANGELOG 顶部版本不早于 v1.0.2",
+            actual >= _version_tuple("1.0.2"),
+            first.strip(),
+        )
     except Exception as exc:  # noqa: BLE001
         check("CHANGELOG 版本检查", False, f"{type(exc).__name__}: {exc}")
 

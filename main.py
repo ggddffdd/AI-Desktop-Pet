@@ -424,6 +424,7 @@ def main():
     background_scheduler = TaskScheduler(getattr(chat, "memory", None), conf)
 
     # v1.0.0 说话气泡：定时检查 → 闸门 → 说话。默认关闭，设置页里打开。
+    # v1.0.3：气泡自己读真实空闲秒数，人不在就挂住等人回来（旧版 4 秒就淡完，永远看不到）。
     speech_bubble = SpeechBubble()
 
     def _bubble_news_search(query):
@@ -432,7 +433,58 @@ def main():
 
         return _web_tools.search(query)
 
-    bubble_scheduler = BubbleScheduler(conf, parent=app, search=_bubble_news_search)
+    def _bubble_ai_caller(prompt):
+        """「AI 生成一句建议」的模型通道。
+
+        v1.0.3 修复：BubbleScheduler 早就有 ai_caller 注入点，但 main 里从来没传，
+        所以设置页勾了「AI 生成一句建议」也永远不说话（provider 直接 return None）。
+        这里补上：用主链路同一份配置走非流式一次调用，出错由 provider 静默吞掉。
+        """
+        from app.brain import transport as _transport
+
+        messages = [{"role": "user", "content": prompt}]
+        message = _transport.call_api(
+            cfg.load(), messages, include_tools=False
+        )
+        content = message.get("content")
+        if isinstance(content, list):
+            # 少数通道返回分段结构，把纯文本段拼起来。
+            content = "".join(
+                str(part.get("text") or "")
+                for part in content
+                if isinstance(part, dict)
+            )
+        return str(content or "")
+
+    def _bubble_event_reader():
+        """今天的日程（QQ 日历）。没配日历 / 没开权限时返回空列表，
+        provider 会自动退回普通时段问候。"""
+        try:
+            from app import ai_client as _ai_client
+
+            result = _ai_client.run_readonly_tool("list_events", {"days_ahead": 1})
+        except Exception:
+            return []
+        if not isinstance(result, list):
+            return []
+        events = []
+        for item in result:
+            # list_events 返回的字典已经带 summary/start；单日历查询失败的项带 error，跳过。
+            if not isinstance(item, dict) or item.get("error"):
+                continue
+            summary = str(item.get("summary") or "").strip()
+            if not summary:
+                continue
+            events.append({"summary": summary, "start": str(item.get("start") or "")})
+        return events
+
+    bubble_scheduler = BubbleScheduler(
+        conf,
+        parent=app,
+        search=_bubble_news_search,
+        ai_caller=_bubble_ai_caller,
+        event_reader=_bubble_event_reader,
+    )
     bubble_scheduler.set_quiet(fullscreen_watcher.hidden)
 
     def configure_delegate(config):

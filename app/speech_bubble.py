@@ -14,6 +14,8 @@ from PySide6.QtCore import QEasingCurve, QPoint, QPropertyAnimation, QRect, QRec
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QApplication, QWidget
 
+from .idle_gate import read_idle_seconds
+
 # 布局常量
 PADDING = 12          # 内边距
 MAX_TEXT_WIDTH = 240  # 正文最大宽度（约 12~14 个汉字一行）
@@ -31,6 +33,15 @@ PER_CHAR_MS = 80
 HOVER_LEAVE_MS = 2500
 FADE_MS = 220
 
+# v1.0.3「留到人回来」：气泡本来只在"人离开 idle_seconds 分钟以上"才允许说，
+# 但旧实现说完 4 秒就淡出——人还没回到电脑前，话已经没了，等于永远看不到。
+# 现在等人回来才计阅读时间：人不在就一直挂着，回来后再给 READ_DELAY_MS 读完。
+RETURN_IDLE_SECONDS = 5.0    # 空闲掉到这个值以下 = 人回来了（正在动键鼠）
+RETURN_POLL_MS = 2000        # 人不在时每 2 秒探一次
+READ_DELAY_MS = 6000         # 人回来后至少给 6 秒看清楚再淡出
+MAX_READ_MS = 14000          # 阅读时间上限（人回来后再长也不超过这个）
+MAX_HOLD_MS = 30 * 60 * 1000  # 兜底：最长挂 30 分钟，避免挂一整夜
+
 # 配色沿用项目既有暗色卡片风格（与 selection.py 同一套）
 BODY_BG = QColor(47, 44, 61, 244)      # #2F2C3D
 BODY_BORDER = QColor(81, 70, 184, 180)  # #5146B8
@@ -43,7 +54,7 @@ class SpeechBubble(QWidget):
     clicked = Signal(str)   # action
     dismissed = Signal()
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, idle_reader=None):
         super().__init__(parent)
         flags = (
             Qt.FramelessWindowHint
@@ -67,10 +78,22 @@ class SpeechBubble(QWidget):
         self._anchor = None       # 锚定的桌宠矩形（全局坐标），用于跟随
         self._press_pos = None
         self._tail_x = 0
+        self._idle_reader = idle_reader or read_idle_seconds
+        self._holding = False     # True = 人还没回来，气泡挂着不收
 
         self._hide_timer = QTimer(self)
         self._hide_timer.setSingleShot(True)
         self._hide_timer.timeout.connect(self._start_fade)
+
+        # 人不在时每 RETURN_POLL_MS 探一次"回来没有"
+        self._return_timer = QTimer(self)
+        self._return_timer.setInterval(RETURN_POLL_MS)
+        self._return_timer.timeout.connect(self._poll_return)
+
+        # 兜底闹钟：挂太久也要收，免得一整夜挂在那儿
+        self._hold_timer = QTimer(self)
+        self._hold_timer.setSingleShot(True)
+        self._hold_timer.timeout.connect(self._start_fade)
 
         self._fade = QPropertyAnimation(self, b"windowOpacity", self)
         self._fade.setDuration(FADE_MS)
@@ -150,6 +173,9 @@ class SpeechBubble(QWidget):
     def dismiss(self):
         """立即收起（换对话/退出时用）。"""
         self._hide_timer.stop()
+        self._return_timer.stop()
+        self._hold_timer.stop()
+        self._holding = False
         self._fade.stop()
         if self.isVisible():
             self.hide()
@@ -188,8 +214,67 @@ class SpeechBubble(QWidget):
 
     # ---------------- 自动收起 ----------------
     def _arm_hide(self):
-        shown = int(MIN_SHOW_MS + len(self.text) * PER_CHAR_MS)
-        self._hide_timer.start(max(MIN_SHOW_MS, min(MAX_SHOW_MS, shown)))
+        """决定这条气泡怎么收。
+
+        说话时机是「人离开 ≥ idle_seconds」，所以弹出来的那一刻人几乎必然不在。
+        旧实现当场起一个 4 秒的收表 → 人还没回来就淡完了。现在分两种：
+        - 人确实不在（空闲 ≥ RETURN_IDLE_SECONDS）→ 先挂着，等人回来再给阅读时间；
+        - 人就在跟前（手动触发 / 空闲阈值设得很小）→ 照常按时长收。
+        """
+        self._hide_timer.stop()
+        self._return_timer.stop()
+        self._hold_timer.stop()
+
+        idle = self._safe_idle()
+        if idle is not None and idle >= RETURN_IDLE_SECONDS:
+            self._holding = True
+            self._return_timer.start()
+            self._hold_timer.start(MAX_HOLD_MS)
+            return
+        self._holding = False
+        self._start_reading()
+
+    def _safe_idle(self):
+        """读空闲秒数；测不出来返回 None（按"人在跟前"处理，宁可正常收起）。"""
+        try:
+            return self._idle_reader()
+        except Exception:
+            return None
+
+    def _start_reading(self):
+        """人已经回来 → 给足阅读时间再淡出。
+
+        人回来后的阅读时间必须**长于**旧实现的 3.2~8 秒：说话时机是人刚离开过，
+        回来时往往先扫一眼桌面，3 秒根本来不及看到。这里至少 READ_DELAY_MS。
+        """
+        shown = int(READ_DELAY_MS + len(self.text) * PER_CHAR_MS)
+        self._hide_timer.start(max(READ_DELAY_MS, min(MAX_READ_MS, shown)))
+
+    def _poll_return(self):
+        """人不在时的轮询：一旦检测到键鼠活动，就切到"阅读倒计时"。"""
+        if not self.isVisible() or not self._holding:
+            self._return_timer.stop()
+            return
+        idle = self._safe_idle()
+        if idle is None:
+            # 测不出来就当人回来了，别无限期挂着。
+            idle = 0.0
+        if idle < RETURN_IDLE_SECONDS:
+            self._holding = False
+            self._return_timer.stop()
+            self._hold_timer.stop()
+            self._start_reading()
+
+    def is_holding(self):
+        """当前是否处于"等人回来"的挂起状态（供测试与排查）。"""
+        return bool(self._holding and self.isVisible())
+
+    def _release_hold(self):
+        """有人明确在看（悬停 / 手动操作）→ 立刻退出挂起态。"""
+        if self._holding:
+            self._holding = False
+            self._return_timer.stop()
+            self._hold_timer.stop()
 
     def _start_fade(self):
         if not self.isVisible():
@@ -199,6 +284,9 @@ class SpeechBubble(QWidget):
         self._fade.start()
 
     def _on_faded(self):
+        self._return_timer.stop()
+        self._hold_timer.stop()
+        self._holding = False
         self.hide()
         self.setWindowOpacity(1.0)
         self.dismissed.emit()
@@ -207,6 +295,7 @@ class SpeechBubble(QWidget):
     def enterEvent(self, event):
         super().enterEvent(event)
         # 鼠标停在气泡上时别收，等它看完。
+        self._release_hold()
         self._hide_timer.stop()
         self._fade.stop()
         self.setWindowOpacity(1.0)
@@ -237,6 +326,9 @@ class SpeechBubble(QWidget):
 
     def closeEvent(self, event):
         self._hide_timer.stop()
+        self._return_timer.stop()
+        self._hold_timer.stop()
+        self._holding = False
         self._fade.stop()
         super().closeEvent(event)
 

@@ -893,6 +893,16 @@ class SettingsPanel(QDialog):
         self.bubble_ai_check = QCheckBox("AI 生成一句建议（会花 API 额度）")
         form.addRow("", self.bubble_ai_check)
 
+        # v1.0.3：加「现在试一句」。气泡的真实触发条件是人已离开 10 分钟，
+        # 用户想验证它到底长什么样、会不会弹，不必真的离开电脑等一轮。
+        # 这里只走"显示"这一段，不经过闸门，也不占用每小时配额。
+        self.bubble_preview_btn = QPushButton("现在试一句")
+        self.bubble_preview_btn.setToolTip(
+            "立刻在桌宠头顶显示一个示例气泡，只为看效果，不发消息、不花额度"
+        )
+        self.bubble_preview_btn.clicked.connect(self._preview_bubble)
+        form.addRow("", self.bubble_preview_btn)
+
         form.addRow(
             self._hint(
                 "护栏：全屏看视频/开会时一律不弹；夜间静默时段完全闭嘴；"
@@ -1359,6 +1369,32 @@ class SettingsPanel(QDialog):
         self.bubble_news_query_edit.setEnabled(
             enabled and self.bubble_news_check.isChecked()
         )
+        # 预览按钮始终可点：没开气泡时用户更需要先看看它长什么样，
+        # 只是不经过闸门、不占配额、不写入任何状态。
+        self.bubble_preview_btn.setEnabled(True)
+
+    def _preview_bubble(self):
+        """当场弹一个示例气泡，让用户确认"它到底长什么样"。
+
+        只调显示层，不经过 BubbleScheduler 的任何闸门，也不记账：
+        预览不该消耗每小时配额，也不该影响真实来源的冷却计时。
+        """
+        bubble = getattr(self, "_preview_bubble_window", None)
+        if bubble is None:
+            from .speech_bubble import SpeechBubble
+
+            bubble = SpeechBubble()
+            self._preview_bubble_window = bubble
+        try:
+            rect = self.pet.frameGeometry() if self.pet is not None else None
+            if rect is None:
+                QMessageBox.information(
+                    self, "暂时看不到桌宠", "桌宠当前不在，气泡没有可锚定的位置。"
+                )
+                return
+            bubble.show_hint(rect, "就是这么个样子：需要我搭把手吗？")
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, "预览失败", f"无法显示气泡：{exc}")
 
     def _load(self):
         self.config = cfg.load()
