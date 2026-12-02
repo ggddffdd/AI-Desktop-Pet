@@ -221,6 +221,9 @@ class ChatPanel(QWidget):
         self.env_snapshot = ""          # 后台 EnvWorker 最新采到的系统快照，发消息时直接复用
         self.file_read_worker = None    # 拖入文件的后台预读（含 OCR）
         self._prefetched = None         # (paths, blocks, notes)
+        # v0.99.0：拖入文件后立刻发送时，预读未完成的发送挂起标记。挂起期间
+        # 不消费任何输入状态，等 finished_read 回来后自动续跑 send()。
+        self._deferred_send = False
         self.summary_worker = None
         self.current_summary = {"summary": "", "until_id": 0}
         self._allow_close = False
@@ -413,6 +416,8 @@ class ChatPanel(QWidget):
     def start_new_session(self):
         if self._busy:
             return
+        # v0.99.0：新对话作废任何等待预读的挂起发送，避免旧文件读完后再误发。
+        self._deferred_send = False
         self._finish_task("cancelled")
         self._hide_progress()
         self._reset_stream()
@@ -778,6 +783,8 @@ class ChatPanel(QWidget):
         self.prefill(text)
         # 拖进来就开始后台预读；扫描版 PDF 的 OCR 极其耗时，不能等发送时同步做
         if files:
+            # v0.99.0：换文件作废旧的挂起发送（pending_files 已被替换，旧续跑无意义）
+            self._deferred_send = False
             self._prefetched = None
             self.file_read_worker = FileReadWorker(files, self)
             self.file_read_worker.finished_read.connect(self._on_files_prefetched)
@@ -840,29 +847,52 @@ class ChatPanel(QWidget):
                 notes.append(f"{name}：读取失败（{exc}）")
         return blocks, notes
 
+    def _prefetch_ready(self):
+        """后台预读是否已就绪（None=无需等待；False=仍在跑；True=缓存可用）。
+
+        v0.99.0：把「主线程死等」改成调用方可判定的三态，send() 据此决定
+        立即发送还是挂起。None=无需等待（无文件/已结束），False=仍在预读，
+        True=缓存就绪可直接消费。
+        """
+        paths = list(self.pending_files)
+        if not paths:
+            return None
+        cached = self._prefetched
+        if cached is not None and cached[0] == paths:
+            return True
+        if self.file_read_worker is not None and self.file_read_worker.isRunning():
+            return False
+        # 没有在跑的 worker 也没有缓存（例如预读线程已被回收）：同步读兜底，
+        # 路径与原来一致，绝不在主线程 wait 后台线程。
+        return None
+
     def _read_pending_files(self):
-        """优先用 add_files() 的后台预读结果；扫描版 PDF 的 OCR 不卡 UI。"""
+        """优先用 add_files() 的后台预读结果；扫描版 PDF 的 OCR 不卡 UI。
+
+        v0.99.0：不再 wait(30000) 死等。预读未完成时由 send() 提前挂起，
+        走到这里说明缓存已就绪或 worker 已结束——只消费缓存或同步读。
+        """
         paths = list(self.pending_files)
         self.pending_files = []
         cached = self._prefetched
         if cached is not None and cached[0] == paths:
             self._prefetched = None
             return cached[1], cached[2]
-        if self.file_read_worker is not None and self.file_read_worker.isRunning():
-            # 用户拖入扫描件后立刻发送：等后台读完，也不让 OCR 跑在 UI 线程
-            self.file_read_worker.wait(30000)
-            cached = self._prefetched
-            if cached is not None and cached[0] == paths:
-                self._prefetched = None
-                return cached[1], cached[2]
         return self._read_files(paths)
 
     def _on_files_prefetched(self, blocks, notes):
-        """只接收与当前待发文件一致的结果，忽略过时的后台预读。"""
+        """只接收与当前待发文件一致的结果，忽略过时的后台预读。
+
+        v0.99.0：若此前有一次发送因等预读被挂起，预读完成后用 singleShot(0)
+        把续跑推回主线程事件循环（不在信号槽栈里直接递归调 send）。
+        """
         worker = self.sender()
         if worker is None or list(worker.paths) != self.pending_files:
             return
         self._prefetched = (list(worker.paths), blocks, notes)
+        if self._deferred_send:
+            self._deferred_send = False
+            QTimer.singleShot(0, self.send)
 
     def _start_worker(self, messages, model_override=None, resume_blocked=None,
                       resume_blocked_keys=None, task_label=None):
@@ -991,6 +1021,23 @@ class ChatPanel(QWidget):
         return True
 
     def send(self):
+        # v0.99.0：拖入扫描件后立刻发送时，后台 OCR 预读可能还没完成。旧实现在
+        # _read_pending_files 里主线程 wait(30000) 死等，最长冻结 UI 30 秒（实测
+        # 事件循环延迟峰值近 1s 的量级）。改为：此处先判定预读状态，未完成就把
+        # 本次发送挂起——所有输入状态（voice_hint / input / pending_files）都还没
+        # 被消费，等 finished_read 信号回来自动重入 send()，等价于用户再点一次发送。
+        # 注意：必须放在任何状态消费之前，否则续跑拿到的输入是残缺的。
+        # 停止/紧急指令优先于预读挂起：绝不能因为等文件读完而吞掉「停下」。
+        _intent_now = classify_voice_interrupt(self.input.text().strip())
+        if _intent_now in ("stop", "emergency"):
+            self._deferred_send = False
+        elif self._prefetch_ready() is False:
+            was_deferred = self._deferred_send
+            self._deferred_send = True
+            if not was_deferred:
+                self.append_status("文件还在后台读取中，读好后会自动发送…")
+            return
+        self._deferred_send = False
         # v0.41.0：进入即取走语音复核提示并清空，任何提前返回分支都不留悬空提示。
         voice_hint = self._pending_voice_hint
         self._pending_voice_hint = ""
@@ -1550,6 +1597,9 @@ class ChatPanel(QWidget):
         self.close()
 
     def _stop_background_workers(self):
+        # v0.99.0：停止后台 worker 时一并作废挂起发送，防止 shutdown/关窗后
+        # 迟到信号触发一次无人预期的发送。
+        self._deferred_send = False
         if self.env_worker is not None:
             self.env_worker.stop()
             self.env_worker.wait(1500)
