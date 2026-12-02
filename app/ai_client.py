@@ -296,6 +296,32 @@ class ChatWorker(QThread):
                 if not self._wait_before_retry(attempts):
                     raise RequestCancelled() from exc
 
+    def _call_model(self, messages, model_override=None, tools=None,
+                    use_stream=False, include_tools=True):
+        """取一次模型响应。
+
+        抽成方法只为让评测器能接管（录制/回放），生产路径与抽出前逐字等价：
+        stream 走 SSE 并透传增量；否则一次性请求。两种情况都返回完整
+        assistant 消息（含 tool_calls），调用方逻辑不变。
+        """
+        if use_stream:
+            message = call_api_stream(
+                self.config,
+                messages,
+                model_override=model_override,
+                on_delta=self.stream_delta.emit,
+                cancel_token=self.cancel_token,
+                tools=tools,
+            )
+            if message.get("tool_calls"):
+                self.stream_break.emit()
+            return message
+        return call_api(
+            self.config, messages, model_override=model_override,
+            cancel_token=self.cancel_token, tools=tools,
+            include_tools=include_tools,
+        )
+
     def _wait_for_plan(self, request_id, result_queue):
         try:
             while not self.cancel_token.is_cancelled():
@@ -738,22 +764,10 @@ class ChatWorker(QThread):
                     keep_recent_tools=self.keep_recent_tools,
                 )
                 self._emit_progress(step_no, self.max_steps, "正在思考…", "model")
-                if use_stream:
-                    message = call_api_stream(
-                        self.config,
-                        messages,
-                        model_override=model_override,
-                        on_delta=self.stream_delta.emit,
-                        cancel_token=self.cancel_token,
-                        tools=routed_tools,
-                    )
-                    if message.get("tool_calls"):
-                        self.stream_break.emit()
-                else:
-                    message = call_api(
-                        self.config, messages, model_override=model_override,
-                        cancel_token=self.cancel_token, tools=routed_tools,
-                    )
+                message = self._call_model(
+                    messages, model_override=model_override,
+                    tools=routed_tools, use_stream=use_stream,
+                )
                 self._api_calls += 1
                 # P2-7：模型轮数预算闸接线——此前 note_model_call 仅测试调用，
                 # 生产 model_calls 恒 0，check_budget 的轮数上限永不触发（死代码）。
@@ -1512,9 +1526,8 @@ class ChatWorker(QThread):
             self._finish_cancelled()
             return
         try:
-            message = call_api(
-                self.config, messages, model_override=model_override,
-                cancel_token=self.cancel_token, include_tools=False,
+            message = self._call_model(
+                messages, model_override=model_override, include_tools=False,
             )
             self._api_calls += 1
             self._record_usage(message.get("usage"))

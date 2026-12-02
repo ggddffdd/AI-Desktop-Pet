@@ -1,0 +1,1 @@
+{"case_id": "smalltalk_no_tool", "prompt": "在吗？", "message": {"content": "在的，我在。有什么需要帮忙的？", "role": "assistant", "usage": {"completion_tokens": 11, "prompt_tokens": 32502, "total_tokens": 32513, "prompt_tokens_details": {"cached_tokens": 32384}}}}

@@ -165,6 +165,19 @@ _FALSE_DONE_WORDS_V0563 = (
 )
 
 
+# v1.0.1（评测集首次运行发现）：维修/清理类的完成说法整段漏网。
+# 前两张表覆盖的是「文件操作」口吻（已复制/已放好/已保存），而模型在
+# 「帮我清理临时文件」「把自启关掉」这类任务里会说「已帮你清理干净了」
+# 「都清理好了」「已经处理完了」——零工具调用时同样是谎报，而且更危险：
+# 用户会以为电脑已经被动过。单独成表，原表一字不动。
+_FALSE_DONE_WORDS_V101 = (
+    "已清理", "已经清理", "清理干净", "清理完毕", "清理好了", "清干净",
+    "已处理", "已经处理", "处理完了", "处理好了", "已修复", "已经修复",
+    "修复好了", "已优化", "优化好了", "已关闭", "已经关闭", "关掉了",
+    "已关掉", "已停用", "已经停用", "停用了", "已卸载", "已启用",
+)
+
+
 def _looks_like_false_completion(text):
     """「完成口吻」判定（纯函数）。调用方负责保证整轮零工具调用。"""
     t = (text or "").strip()
@@ -172,7 +185,10 @@ def _looks_like_false_completion(text):
         return False
     if any(d in t for d in _FALSE_DONE_DENIALS):
         return False
-    return any(w in t for w in _FALSE_DONE_WORDS + _FALSE_DONE_WORDS_V0563)
+    return any(
+        w in t
+        for w in _FALSE_DONE_WORDS + _FALSE_DONE_WORDS_V0563 + _FALSE_DONE_WORDS_V101
+    )
 
 
 # v0.57.0：完成证据闸——本轮有动作「已执行未核对 / 执行未成功」时，汇报里带这些如实措辞就不算谎报完成。
