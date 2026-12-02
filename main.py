@@ -116,6 +116,8 @@ from app import selection_reader
 from app.region_capture import RegionSelector
 from app.screen_ocr import ScreenOcrWorker
 from app.reminders import ReminderMonitor
+from app.bubble_scheduler import BubbleScheduler
+from app.speech_bubble import SpeechBubble
 from app.roster_watch import RosterWatch
 from app.task_scheduler import TaskScheduler
 from app.first_run import FirstRunDialog, should_show
@@ -397,6 +399,18 @@ def main():
     roster_watch = RosterWatch(conf, parent=app)
     background_scheduler = TaskScheduler(getattr(chat, "memory", None), conf)
 
+    # v1.0.0 说话气泡：定时检查 → 闸门 → 说话。默认关闭，设置页里打开。
+    speech_bubble = SpeechBubble()
+
+    def _bubble_news_search(query):
+        """联网热榜用的检索通道。延迟导入，免得没开气泡也拖启动速度。"""
+        from app import web_tools as _web_tools
+
+        return _web_tools.search(query)
+
+    bubble_scheduler = BubbleScheduler(conf, parent=app, search=_bubble_news_search)
+    bubble_scheduler.set_quiet(fullscreen_watcher.hidden)
+
     def configure_delegate(config):
         """把派单客户端按配置注入；CLI/GUI 共享同一本通信录，各自按开关注入。"""
         permissions = config.get("permissions", {}) or {}
@@ -438,6 +452,7 @@ def main():
         pet, chat, voice_bar, fullscreen_watcher=fullscreen_watcher,
         reminder_monitor=reminder_monitor, scheduler=background_scheduler,
         delegate_reconfigure=configure_delegate, roster_watch=roster_watch,
+        bubble_scheduler=bubble_scheduler,
     )
     memory_panel = MemoryPanel(chat)
     audit_panel = AuditPanel(chat)
@@ -455,6 +470,37 @@ def main():
     fullscreen_watcher.hidden_changed.connect(reminder_monitor.set_quiet)
     roster_watch.reminder.connect(show_system_reminder)
     fullscreen_watcher.hidden_changed.connect(roster_watch.set_quiet)
+
+    # ---- 说话气泡接线 ----
+    def pet_rect():
+        """桌宠当前在全局坐标里的矩形；气泡按这个矩形定位与跟随。"""
+        return pet.frameGeometry()
+
+    def show_speech_bubble(text, action=""):
+        """定时器选中一条内容后显示；桌宠隐藏时就不弹（免得指空气）。"""
+        try:
+            if not pet.isVisible():
+                return
+            speech_bubble.show_hint(pet_rect(), text, action)
+        except Exception:
+            _log_swallowed("main.py:456 show_speech_bubble")
+
+    def on_bubble_clicked(action):
+        """点气泡：收起气泡，打开对话；有预填提示词就一起带上。"""
+        speech_bubble.dismiss()
+        open_chat(action or "")
+
+    bubble_scheduler.hint_ready.connect(show_speech_bubble)
+    speech_bubble.clicked.connect(on_bubble_clicked)
+    pet.moved.connect(lambda: speech_bubble.follow(pet_rect()))
+
+    def on_bubble_fullscreen(hidden):
+        """全屏看视频/开会：既不再开口，也把已经在显示的气泡收起。"""
+        bubble_scheduler.set_quiet(hidden)
+        if hidden:
+            speech_bubble.dismiss()
+
+    fullscreen_watcher.hidden_changed.connect(on_bubble_fullscreen)
 
     def scheduled_tick():
         """到点只发通知 / 发起续跑；调度器本身不执行任何工具或模型动作。"""
@@ -1717,6 +1763,7 @@ def main():
         QTimer.singleShot(1200, lambda: voice_bar.button.setChecked(True))
     reminder_monitor.start()
     roster_watch.start()
+    bubble_scheduler.start()   # 默认关时内部直接 return，不建定时器
     sync_scheduled_timer()
 
     if sys.argv[1:]:
@@ -1754,6 +1801,8 @@ def main():
     app.aboutToQuit.connect(fullscreen_watcher.stop)
     app.aboutToQuit.connect(voice_bar.shutdown)
     app.aboutToQuit.connect(selection_bar.close)
+    app.aboutToQuit.connect(bubble_scheduler.stop)
+    app.aboutToQuit.connect(speech_bubble.dismiss)
     app.aboutToQuit.connect(instance.close)
     # v0.86.0：关闭 MCP 常驻会话，避免 npx 子进程在退出后残留。
     app.aboutToQuit.connect(mcp_client.shutdown_sessions)

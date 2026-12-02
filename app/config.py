@@ -265,6 +265,21 @@ DEFAULTS = {
         "max_chars": 3000,
         "max_per_hour": 20,
     },
+    "bubble": {
+        # v1.0.0 桌宠说话气泡：与 proactive 不同，这块是**定时轮询**的，
+        # 但只在用户真的离开（空闲满 idle_seconds）时才允许开口，默认关闭。
+        "enabled": False,
+        "check_interval_seconds": 300,   # 5 分钟醒一次（只做判定，不说话）
+        "idle_seconds": 600,             # 空闲满 10 分钟才算"人不在"
+        "hourly_limit": 1,               # 一小时最多 1 条（严格模式）
+        "kind_cooldown_minutes": 180,    # 同一来源 3 小时内不重复
+        "quiet_start": "23:00",          # 夜间全静默
+        "quiet_end": "08:00",
+        # 来源顺序：便宜的在前，联网/模型调用在后。
+        "sources": ["system", "greeting", "news", "ai"],
+        "news_query": "今日热点新闻",
+        "ai_enabled": False,             # AI 生成建议要花额度，单独开关
+    },
 }
 
 
@@ -420,7 +435,7 @@ def _apply_env_api_key(data):
 # 提取成纯函数，便于测试直接验证归一化行为，不依赖 patch 全局路径造成测试污染。
 _SECTION_KEYS = (
     "ai", "pet", "system", "permissions", "reminders",
-    "background", "delegate", "agent", "proactive", "mcp",
+    "background", "delegate", "agent", "proactive", "bubble", "mcp",
 )
 
 

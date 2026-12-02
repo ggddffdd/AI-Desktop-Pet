@@ -388,7 +388,7 @@ class SettingsPanel(QDialog):
     def __init__(
         self, pet, chat, voice_bar, fullscreen_watcher=None,
         reminder_monitor=None, scheduler=None, delegate_reconfigure=None,
-        roster_watch=None, parent=None,
+        roster_watch=None, bubble_scheduler=None, parent=None,
     ):
         super().__init__(parent)
         self.pet = pet
@@ -399,6 +399,7 @@ class SettingsPanel(QDialog):
         self.scheduler = scheduler
         self.delegate_reconfigure = delegate_reconfigure
         self.roster_watch = roster_watch
+        self.bubble_scheduler = bubble_scheduler
         self.config = cfg.load()
 
         self.setWindowTitle("小伴 · 设置")
@@ -841,6 +842,65 @@ class SettingsPanel(QDialog):
         self.proactive_clipboard_check.toggled.connect(self._sync_proactive_controls)
         self.proactive_drop_check.toggled.connect(self._sync_proactive_controls)
 
+        # v1.0.0 说话气泡：与上面的「主动提示」是两套机制——这块会定时检查，
+        # 但只在真的没人用电脑时才开口，所以放在同一个页面里但单独成段。
+        form.addRow(self._section("说话气泡（桌宠头顶的一句话，只在没人用时才开口）"))
+        form.addRow(
+            self._hint(
+                "打开后雪糕会在你离开电脑时，偶尔在头顶冒一句话：系统状态、时段问候、"
+                "一条新闻或一句建议。点气泡直接打开对话。"
+            )
+        )
+        self.bubble_check = QCheckBox("启用说话气泡")
+        form.addRow("", self.bubble_check)
+
+        self.bubble_idle_spin = QSpinBox()
+        self.bubble_idle_spin.setRange(1, 120)
+        self.bubble_idle_spin.setSuffix(" 分钟")
+        form.addRow("空闲多久才开口", self.bubble_idle_spin)
+
+        self.bubble_hourly_spin = QSpinBox()
+        self.bubble_hourly_spin.setRange(0, 10)
+        self.bubble_hourly_spin.setSuffix(" 条 / 小时")
+        form.addRow("每小时最多", self.bubble_hourly_spin)
+
+        self.bubble_kind_cooldown_spin = QSpinBox()
+        self.bubble_kind_cooldown_spin.setRange(0, 1440)
+        self.bubble_kind_cooldown_spin.setSuffix(" 分钟")
+        form.addRow("同来源冷却", self.bubble_kind_cooldown_spin)
+
+        self.bubble_quiet_start_edit = QTimeEdit()
+        self.bubble_quiet_start_edit.setDisplayFormat("HH:mm")
+        self.bubble_quiet_start_edit.setTime(QTime(23, 0))
+        form.addRow("夜间静默起", self.bubble_quiet_start_edit)
+        self.bubble_quiet_end_edit = QTimeEdit()
+        self.bubble_quiet_end_edit.setDisplayFormat("HH:mm")
+        self.bubble_quiet_end_edit.setTime(QTime(8, 0))
+        form.addRow("夜间静默止", self.bubble_quiet_end_edit)
+
+        self.bubble_system_check = QCheckBox("说说本机状态（内存 / 磁盘偏紧时）")
+        form.addRow("", self.bubble_system_check)
+        self.bubble_greeting_check = QCheckBox("时段问候 + 今天的日程")
+        form.addRow("", self.bubble_greeting_check)
+        self.bubble_news_check = QCheckBox("联网热榜（标题一条，失败就自动不说）")
+        form.addRow("", self.bubble_news_check)
+        self.bubble_news_query_edit = QLineEdit()
+        self.bubble_news_query_edit.setMaxLength(60)
+        self.bubble_news_query_edit.setPlaceholderText("今日热点新闻")
+        form.addRow("热榜检索词", self.bubble_news_query_edit)
+        self.bubble_ai_check = QCheckBox("AI 生成一句建议（会花 API 额度）")
+        form.addRow("", self.bubble_ai_check)
+
+        form.addRow(
+            self._hint(
+                "护栏：全屏看视频/开会时一律不弹；夜间静默时段完全闭嘴；"
+                "默认一小时最多一条、同一来源三小时内不重复。"
+            )
+        )
+        self.bubble_check.toggled.connect(self._sync_bubble_controls)
+        self.bubble_news_check.toggled.connect(self._sync_bubble_controls)
+        self.bubble_ai_check.toggled.connect(self._sync_bubble_controls)
+
         self.reminders_check.toggled.connect(self._sync_reminder_controls)
         self.battery_reminder_check.toggled.connect(self._sync_reminder_controls)
         self.disk_reminder_check.toggled.connect(self._sync_reminder_controls)
@@ -1279,6 +1339,25 @@ class SettingsPanel(QDialog):
             )
         )
 
+    def _sync_bubble_controls(self):
+        enabled = self.bubble_check.isChecked()
+        for widget in (
+            self.bubble_idle_spin,
+            self.bubble_hourly_spin,
+            self.bubble_kind_cooldown_spin,
+            self.bubble_quiet_start_edit,
+            self.bubble_quiet_end_edit,
+            self.bubble_system_check,
+            self.bubble_greeting_check,
+            self.bubble_news_check,
+            self.bubble_ai_check,
+        ):
+            widget.setEnabled(enabled)
+        # 检索词只在勾了联网热榜时才有意义。
+        self.bubble_news_query_edit.setEnabled(
+            enabled and self.bubble_news_check.isChecked()
+        )
+
     def _load(self):
         self.config = cfg.load()
         ai = self.config.get("ai", {})
@@ -1387,6 +1466,40 @@ class SettingsPanel(QDialog):
             max(10, min(int(float(proactive.get("cooldown_seconds", 90) or 90)), 600))
         )
         self._sync_proactive_controls()
+
+        bubble = self.config.get("bubble", {})
+        if not isinstance(bubble, dict):
+            bubble = {}
+        self.bubble_check.setChecked(bool(bubble.get("enabled", False)))
+        self.bubble_idle_spin.setValue(
+            max(1, min(int(float(bubble.get("idle_seconds", 600) or 600) // 60), 120))
+        )
+        self.bubble_hourly_spin.setValue(
+            max(0, min(int(bubble.get("hourly_limit", 1) or 0), 10))
+        )
+        self.bubble_kind_cooldown_spin.setValue(
+            max(0, min(int(float(bubble.get("kind_cooldown_minutes", 180) or 0)), 1440))
+        )
+        for edit, key, fallback in (
+            (self.bubble_quiet_start_edit, "quiet_start", "23:00"),
+            (self.bubble_quiet_end_edit, "quiet_end", "08:00"),
+        ):
+            value = QTime.fromString(str(bubble.get(key, fallback) or fallback), "HH:mm")
+            if not value.isValid():
+                value = QTime.fromString(fallback, "HH:mm")
+            edit.setTime(value)
+        sources = bubble.get("sources")
+        if not isinstance(sources, (list, tuple)):
+            sources = ["system", "greeting", "news", "ai"]
+        sources = {str(item).strip().lower() for item in sources}
+        self.bubble_system_check.setChecked("system" in sources)
+        self.bubble_greeting_check.setChecked("greeting" in sources)
+        self.bubble_news_check.setChecked("news" in sources)
+        self.bubble_ai_check.setChecked("ai" in sources)
+        self.bubble_news_query_edit.setText(
+            str(bubble.get("news_query", "今日热点新闻") or "今日热点新闻")
+        )
+        self._sync_bubble_controls()
 
         permissions = self.config.get("permissions", {})
         if not isinstance(permissions, dict):
@@ -1864,6 +1977,33 @@ class SettingsPanel(QDialog):
             "max_per_hour": int(old_proactive.get("max_per_hour", 20) or 20),
         }
 
+        # 说话气泡：保留界面上没暴露的键（check_interval_seconds），避免保存后被打回默认。
+        old_bubble = data.get("bubble")
+        if not isinstance(old_bubble, dict):
+            old_bubble = {}
+        bubble_sources = [
+            name
+            for name, check in (
+                ("system", self.bubble_system_check),
+                ("greeting", self.bubble_greeting_check),
+                ("news", self.bubble_news_check),
+                ("ai", self.bubble_ai_check),
+            )
+            if check.isChecked()
+        ]
+        data["bubble"] = {
+            "enabled": bool(self.bubble_check.isChecked()),
+            "check_interval_seconds": int(old_bubble.get("check_interval_seconds", 300) or 300),
+            "idle_seconds": int(self.bubble_idle_spin.value()) * 60,
+            "hourly_limit": int(self.bubble_hourly_spin.value()),
+            "kind_cooldown_minutes": int(self.bubble_kind_cooldown_spin.value()),
+            "quiet_start": self.bubble_quiet_start_edit.time().toString("HH:mm"),
+            "quiet_end": self.bubble_quiet_end_edit.time().toString("HH:mm"),
+            "sources": bubble_sources or ["greeting"],
+            "news_query": str(self.bubble_news_query_edit.text() or "今日热点新闻").strip()[:60],
+            "ai_enabled": bool(self.bubble_ai_check.isChecked()),
+        }
+
         try:
             cfg.save(data)
         except Exception as exc:
@@ -1911,6 +2051,9 @@ class SettingsPanel(QDialog):
         if self.roster_watch is not None:
             self.roster_watch.apply_config(cfg.load())
             self.roster_watch.start()
+        if self.bubble_scheduler is not None:
+            # apply_config 内部会按 enabled 自行 start/stop 定时器。
+            self.bubble_scheduler.apply_config(cfg.load())
         self.chat.apply_config(cfg.load())
         self.status_label.setText("已保存并应用")
         self.accept()
