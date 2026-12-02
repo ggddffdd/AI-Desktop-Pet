@@ -689,9 +689,12 @@ class ChatWorker(QThread):
             if system_cfg.get("enable_intent_recognition", False):
                 user_text = _latest_user_text(messages)
                 if user_text:
+                    history = messages[:-1]
+                    # v0.98.0：短承接词（查/好/嗯/对）锚定上一轮目标，分类器与主模型各给一份。
+                    ack_anchor = intent.short_ack_anchor(user_text, history)
                     try:
                         classified = classify_user_intent(
-                            self.config, user_text, messages[:-1],
+                            self.config, user_text, history,
                             cancel_token=self.cancel_token,
                         )
                         usage = classified.pop("_usage", None)
@@ -713,6 +716,10 @@ class ChatWorker(QThread):
                         context = intent.intent_context(classified)
                         if context:
                             messages.insert(1, {"role": "system", "content": context})
+                        # 分类器降级（拿不准）时也会告诉主模型"自己判断"，这里把上一轮
+                        # 目标直接给主模型，避免它从提示词示例里另抓一个 Agent 名字。
+                        if ack_anchor:
+                            messages.insert(1, {"role": "system", "content": ack_anchor})
                     except RequestCancelled:
                         self._finish_cancelled()
                         return

@@ -3,7 +3,10 @@
     # 留空则自动从 CHANGELOG.md 顶部取最新版本号（第一行 `## vX.Y.Z — ...`）。
     # 曾写死 "0.84.1"，结果 0.85~0.87 每轮打包都产出同名 zip 互相覆盖，
     # 交付物名字与实际版本不符——留空自动取，避免再犯。
-    [string]$Version = ""
+    [string]$Version = "",
+    # 默认走 PyInstaller 增量缓存；确需全量重建时显式传 -Clean。
+    # 原脚本写死 --clean，每次都清缓存全量重来，Analysis 阶段多耗 2~3 分钟。
+    [switch]$Clean
 )
 
 $ErrorActionPreference = "Stop"
@@ -103,8 +106,11 @@ foreach ($pair in @(@("http_proxy", "HTTP_PROXY"), @("https_proxy", "HTTPS_PROXY
         [Environment]::SetEnvironmentVariable($upper, $merged, "Process")
     }
 }
+$pyArgs = @("-m", "PyInstaller", "--noconfirm")
+if ($Clean) { $pyArgs += "--clean" }
+$pyArgs += "packaging\AI-Desktop-Pet.spec"
 $proc = Start-Process -FilePath $Python `
-    -ArgumentList @("-m", "PyInstaller", "--noconfirm", "--clean", "packaging\AI-Desktop-Pet.spec") `
+    -ArgumentList $pyArgs `
     -WorkingDirectory $root -NoNewWindow -Wait -PassThru `
     -RedirectStandardOutput $stdoutLog -RedirectStandardError $stderrLog
 Get-Content -LiteralPath $stdoutLog -Tail 5 -ErrorAction SilentlyContinue
@@ -158,6 +164,44 @@ $zip = Join-Path $root "dist\AI-Desktop-Pet-$Version-win64.zip"
 if (Test-Path -LiteralPath $zip) {
     Remove-Item -LiteralPath $zip
 }
-Compress-Archive -Path (Join-Path $dist "*") -DestinationPath $zip -CompressionLevel Optimal
+# v0.97.1：Compress-Archive 单线程 Optimal 压 437MB/2535 文件约 2 分钟。
+# 改为 7-Zip 多线程低压缩（-mx=1 -mmt=on），实测降到 40~60 秒。
+# 7-Zip 装在非默认目录（本机 D:\7-Zip），必须走注册表探测而非硬编码路径。
+$sevenZip = $null
+foreach ($k in @('HKLM:\SOFTWARE\7-Zip', 'HKCU:\SOFTWARE\7-Zip')) {
+    if (Test-Path $k) {
+        $zProp = Get-ItemProperty -Path $k -ErrorAction SilentlyContinue
+        $base = if (-not [string]::IsNullOrWhiteSpace($zProp.Path64)) { $zProp.Path64 } else { $zProp.Path }
+        if (-not [string]::IsNullOrWhiteSpace($base)) {
+            $cand = Join-Path $base '7z.exe'
+            if (Test-Path -LiteralPath $cand) { $sevenZip = $cand; break }
+        }
+    }
+}
+if ($sevenZip) {
+    Write-Host "使用 7-Zip: $sevenZip"
+    $zipTimer = [Diagnostics.Stopwatch]::StartNew()
+    & $sevenZip a -tzip "-mx=1" "-mmt=on" $zip (Join-Path $dist "*") | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        throw "7z 压缩失败（退出码 $LASTEXITCODE）"
+    }
+    Write-Host ("7z 压缩完成，耗时 {0:N1}s" -f $zipTimer.Elapsed.TotalSeconds)
+} else {
+    Write-Warning "未找到 7-Zip（已查 HKLM/HKCU 的 Path64/Path），回退 Compress-Archive(Fastest)"
+    Compress-Archive -Path (Join-Path $dist "*") -DestinationPath $zip -CompressionLevel Fastest
+}
 Write-Output "Built: $dist"
 Write-Output "Package: $zip"
+
+# 归档清理：只保留最近 1 份 .old-*，避免 dist 无限膨胀。
+# 注意 Rename-Item 是同卷元数据操作，不产生 832MB 数据写入，此段只控磁盘占用，
+# 对构建速度无影响。必须在 config 继承之后执行——$previousConfig 指向刚归档那份。
+$archives = Get-ChildItem -LiteralPath (Join-Path $root "dist") -Directory `
+    -Filter "AI-Desktop-Pet.old-*" -ErrorAction SilentlyContinue |
+    Sort-Object Name -Descending
+if ($archives.Count -gt 1) {
+    $archives | Select-Object -Skip 1 | ForEach-Object {
+        Write-Host "清理旧归档: $($_.Name)"
+        Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}

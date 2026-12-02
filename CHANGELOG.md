@@ -1,5 +1,33 @@
 # 更新日志
 
+## v0.98.0 — 2026-12-02 — 短承接词锚定：修「查」串台到点名 Agent 名册
+
+真实事故复盘：用户回单字「查」承接上一轮「要我查 14 项自启吗」，小伴却答
+「小臭玩AI 没登记进名册」——并从 system prompt 示例里抓走唯一具体 Agent 名，
+现场编造「名册 15 个 Agent」「长期记忆 [2026-10-05] 那条」给错误答案找依据
+（实查当前库：名册只有 dsh 1 个、facts 无此条）。根因三条叠加，逐条修：
+
+1. **system prompt 自挖坑**：`app/brain/prompts.py` 的 agent_scan 工具描述与
+  「点名目标缺失恢复铁律」把真实 Agent 名当纠错示例硬编码进 system prompt，
+  每轮都在——换成中性占位名「某GUI助手文→某GUI助手玩」，消除记忆锚。
+2. **无话题锚定**：新增「短承接词铁律（v0.98.0）」——单字/极短确认
+  （查/好/嗯/对/继续）必须继承上一轮目标，禁止从长期记忆/示例另取目标，
+  无明确目标就反问。同时收紧 agent_scan 触发为「明确点名+明确动作
+  （打开/派单/入册）」，单字「查」不算；G5 名册自维护同步收紧。
+3. **分类器降级放手**：`app/intent.py` 新增 `is_short_ack`/`previous_turn_anchor`/
+  `short_ack_anchor`（上一轮目标取 AI 收尾的问句/提议句，不取首句背景陈述）；
+  `app/brain/transport.py` 把锚定注入分类器 user prompt；`app/ai_client.py`
+  在分类器降级时也把锚定 system 消息给主模型一份（双保险，不依赖分类器是否拿准）。
+
+**判据**：新增 `tests/test_v098_short_ack.py` 15 条（prompt 无真实名/铁律存在/
+短承接识别/锚定取末尾问句/分类器注入）；`test_agent_open_flow.py` 那条
+「立即调用 agent_scan」断言按新语义改强（仍会 scan + 明确点名 + 单字「查」不算），
+改判据不删判据。`tools/mutation_check_v098.py` 3/3 改坏必红（真实名塞回/锚定改回首句/
+短承接恒假）、还原逐字节干净。全量 **2529 passed / 4 skipped / 685 subtests**。
+
+**注意**：本次改 4 个包内产品文件（prompts/intent/transport/ai_client），需重新打包
+才能在 EXE 上生效；由大哥本机执行 build.ps1，不单独由我发起。
+
 ## 真机验证记录（无代码改动）— 2026-12-02 — MCP 握手卡死 cancel 生效性
 
 v0.92.0 在两处补了 `future.cancel()`（`_SessionHolder.close()` 握手卡死时、

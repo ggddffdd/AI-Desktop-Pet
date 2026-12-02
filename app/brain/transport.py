@@ -124,14 +124,19 @@ def classify_user_intent(config, user_text, history=None, cancel_token=None):
             recent.append({"role": item["role"], "content": content[:1200]})
     system = config.get("system", {}) if isinstance(config, dict) else {}
     threshold = system.get("intent_confidence_threshold", intent.DEFAULT_CONFIDENCE_THRESHOLD)
+    # v0.98.0：短承接词（查/好/嗯/对）必须继承上一轮目标，不让分类器把「查」误判为查名册。
+    anchor = intent.short_ack_anchor(text, recent)
+    user_prompt = "【待判定的本轮用户输入】\n" + text
+    if anchor:
+        user_prompt += "\n" + anchor
+    user_prompt += (
+        "\n请按系统要求输出 JSON，字段包括 kind,target,constraints,confidence,"
+        "missing_slots,needs_clarification,question。"
+    )
     messages = [
         {"role": "system", "content": intent.INTENT_SYSTEM_PROMPT},
         *recent,
-        {"role": "user", "content": (
-            "【待判定的本轮用户输入】\n" + text
-            + "\n请按系统要求输出 JSON，字段包括 kind,target,constraints,confidence,"
-            "missing_slots,needs_clarification,question。"
-        )},
+        {"role": "user", "content": user_prompt},
     ]
     url, payload, api_key, timeout = _request_parts(
         config, messages, stream=False, include_tools=False

@@ -206,7 +206,11 @@ class NamedAgentRecoveryPromptTests(unittest.TestCase):
         from app import ai_client
         prompt = ai_client.SYSTEM_PROMPT
         self.assertIn("点名目标缺失恢复铁律", prompt)
-        self.assertIn("立即调用只读 agent_scan", prompt)
+        # v0.98.0：仍会调只读 agent_scan，但触发收紧为「明确点名+明确动作」，
+        # 不再是任何情况下「立即调用」（单字「查」不得触发查名册）。
+        self.assertIn("调用只读 agent_scan", prompt)
+        self.assertIn("明确点名", prompt)
+        self.assertIn("单字「查」不算", prompt)
         self.assertIn("不要索要 .exe/.lnk 路径", prompt)
         self.assertIn("不要改派 dsh", prompt)
 

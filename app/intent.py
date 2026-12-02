@@ -6,6 +6,61 @@ import re
 INTENT_KINDS = ("chat", "clarify", "maintenance", "delegate", "control", "unknown")
 DEFAULT_CONFIDENCE_THRESHOLD = 0.65
 
+# v0.98.0：短承接词（查/好/嗯/对/继续等）本身不含目标，必须继承上一轮。
+SHORT_ACKS = frozenset((
+    "查", "好", "嗯", "对", "行", "是", "继续", "查一下", "看看", "来", "走", "对啊", "好的",
+))
+
+
+def is_short_ack(text):
+    """是否是无目标的短承接/确认词（v0.98.0，防单字「查」串到名册查询）。"""
+    cleaned = _clean_text(text, 40)
+    if not cleaned:
+        return False
+    return cleaned in SHORT_ACKS or len(cleaned) <= 1
+
+
+def previous_turn_anchor(recent):
+    """从最近对话里提取上一轮的明确目标，供短承接词继承。
+
+    只看最后一条 assistant 消息（分类器传进来的 history 末尾即上一轮）；
+    提取失败返回空串，调用方据此决定是否反问。不解析工具调用、不脑补目标。
+    """
+    if not recent:
+        return ""
+    for item in reversed(list(recent)):
+        if not isinstance(item, dict) or item.get("role") != "assistant":
+            continue
+        content = _clean_text(item.get("content"), 500)
+        if not content:
+            continue
+        # 上一轮的目标在 AI 收尾的提问/提议里（通常在末尾），不在开头。
+        # 取最后一个问句/提议句；没有问句就退回最后一句，绝不取首句（首句常是背景陈述）。
+        sentences = [s for s in re.split(r"(?<=[。！？?！])", content) if s.strip()]
+        question_marks = ("？", "?", "吗", "要不要", "要我", "要不要我", "要不要帮你")
+        questions = [s for s in sentences if any(m in s for m in question_marks)]
+        anchor = questions[-1] if questions else (sentences[-1] if sentences else content)
+        return anchor.strip()[:300]
+    return ""
+
+
+def short_ack_anchor(text, recent):
+    """为短承接词生成注入分类器的锚定提示；非短承接词返回空串。"""
+    if not is_short_ack(text):
+        return ""
+    anchor = previous_turn_anchor(recent)
+    head = (
+        "【短承接词规则 v0.98.0】用户本轮是无目标的短确认/承接，必须继承上一轮目标；"
+        "上一轮助理的最后一问/提议是："
+    )
+    if anchor:
+        return (head + "「" + anchor + "」\n"
+                "把本轮 target 理解为该问句/提议里的目标，kind 不得判为 delegate（除非该问句明确点名派单）。"
+                "禁止从长期记忆、示例或工具描述里另取目标。")
+    return (head + "（未找到明确上一轮目标）\n"
+            "判 needs_clarification=true，question 用一句自然的话反问用户想查/想做什么；"
+            "禁止自行脑补目标、禁止判为 delegate。")
+
 INTENT_SYSTEM_PROMPT = (
     "你是小伴的意图结构化器。只判断用户本轮想做什么，不执行任务、不调用工具。"
     "结合最近对话解析指代（如“它/继续/改成刚才那样”），但不得补充用户没说过的目标。"
