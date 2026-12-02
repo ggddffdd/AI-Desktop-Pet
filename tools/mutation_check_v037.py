@@ -45,8 +45,21 @@ MUTATIONS = [
     {
         "name": "E. 权限报错去掉改道引导",
         "file": "app/capabilities.py",
-        "old": '                    "请改用 read_ui_tree/ui_click/ui_fill 亲手完成，不要提示用户去开 GUI 派单权限。"',
-        "new": '                    "请去设置页开启 GUI 派单权限后再试。"  # MUTATION',
+        # 这段文案在 capabilities.py 里出现两处：`check_toggle` 与 `check`。
+        # 目标测试两条路径都跑（subTest），所以两处都得改坏——但**锚必须唯一**，
+        # 否则 `resolve_mutation_path` 无法判定该落在哪个文件。
+        # 做法：锚带上 `check()` 独有的下一行（`is_open_only(value)`），
+        # 再在变异文本里保留它，这样只改文案、不动分支。
+        "old": (
+            '                    "请改用 read_ui_tree/ui_click/ui_fill 亲手完成，不要提示用户去开 GUI 派单权限。"\n'
+            '                )\n'
+            '            if not delegate_gui.is_open_only(value) and ('
+        ),
+        "new": (
+            '                    "请去设置页开启 GUI 派单权限后再试。"  # MUTATION\n'
+            '                )\n'
+            '            if not delegate_gui.is_open_only(value) and ('
+        ),
         "tests": ["tests.test_no_false_delegation.PermissionMessageTests.test_gui_rejection_message_guides_to_hands_on"],
     },
 ]
@@ -67,15 +80,11 @@ def main():
         with open(path, "r", encoding="utf-8") as fh:
             original = fh.read()
         count = original.count(mutation["old"])
-        if count != 2 and mutation["name"] == "E. 权限报错去掉改道引导":
-            count = original.count(mutation["old"])
-        expected = 2 if mutation["name"].startswith("E.") else 1
-        if count != expected:
-            failed.append((mutation["name"], f"变异点数量异常：{count}（预期 {expected}）"))
+        if count != 1:
+            failed.append((mutation["name"], f"变异点数量异常：{count}（预期 1）"))
             continue
         try:
-            # E 有两处，两处都要改坏才算真变异
-            mutated = original.replace(mutation["old"], mutation["new"])
+            mutated = original.replace(mutation["old"], mutation["new"], 1)
             with open(path, "w", encoding="utf-8") as fh:
                 fh.write(mutated)
             for target in mutation["tests"]:

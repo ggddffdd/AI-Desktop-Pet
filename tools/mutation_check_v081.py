@@ -19,17 +19,24 @@ PY = sys.executable
 MUTATIONS = [
     # ---- 引擎：白名单 / 增量 / 切片 ----
     ("app/file_index.py", ".bak-v081a1",
+     # v0.92.0 在这里加了 skipped_count += 1（修死代码），原锚缺这一行已对不上。
      "            if ext not in (document_reader.TEXT_EXTENSIONS\n"
      "                           | document_reader.OFFICE_EXTENSIONS\n"
      "                           | document_reader.PDF_EXTENSIONS):\n"
+     "                skipped_count += 1\n"
      "                continue\n",
-     "            if ext == '__never__':\n",
+     "            if ext == '__never__':  # MUTATION\n"
+     "                skipped_count += 1\n"
+     "                continue\n",
      "tests.test_content_index",
      "A1 格式白名单失效（PNG 图片被放行进入内容索引）"),
     ("app/file_index.py", ".bak-v081a3",
+     # v0.92.0 加了 skipped_count += 1，原锚缺这一行。
      '            if state is not None and str(state["fingerprint"]) == fingerprint:\n'
+     "                skipped_count += 1\n"
      "                continue\n",
-     "            if False:\n"
+     "            if False:  # MUTATION\n"
+     "                skipped_count += 1\n"
      "                continue\n",
      "tests.test_content_index",
      "A3 增量指纹失效（未变文件被反复索引）"),

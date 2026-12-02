@@ -59,13 +59,27 @@ MUTATIONS = [
      "            if False:\n"
      "                raise ValueError(f\"{label} 坐标被拒绝：{reason}\")\n",
      "C2 坐标红区校验失效（终点落任务栏不再被拒）"),
+    # ⚠️ `if not coord_guard.still_valid(baseline, now):` + 后面两行在
+    # `_coord_revalidate_common`（坐标动作）和 `_click_text_revalidate`（回车点击）
+    # 里各有一份，逐字相同。老锚只写到 raise，于是原文 2 次命中、定位器无法判定
+    # 该改哪一处 → 这条变异被静默 SKIP（长久以来什么都没测）。
+    # C3 指的是「回车点击后窗口移动仍能过复核」，所以锚必须带上点击分支独有的
+    # `return label, {**current, "geometry": now}` 收尾，把替换钉在那一处。
     ("app/ui_actions.py", ".bak-v082c3",
      "    if not coord_guard.still_valid(baseline, now):\n"
      "        changed = coord_guard.changed_fields(baseline, now)\n"
-     "        raise ValueError(\"屏幕几何已变化（\" + \"、\".join(changed) + \"），坐标可能点错，请重新确认\")\n",
+     "        raise ValueError(\"屏幕几何已变化（\" + \"、\".join(changed) + \"），坐标可能点错，请重新确认\")\n"
+     "    reason = coord_guard.guard_point(current.get(\"x\"), current.get(\"y\"), now)\n"
+     "    if reason:\n"
+     "        raise ValueError(f\"坐标复核被拒绝：{reason}\")\n"
+     "    return label, {**current, \"geometry\": now}\n",
      "    if False:\n"
      "        changed = coord_guard.changed_fields(baseline, now)\n"
-     "        raise ValueError(\"屏幕几何已变化（\" + \"、\".join(changed) + \"），坐标可能点错，请重新确认\")\n",
+     "        raise ValueError(\"屏幕几何已变化（\" + \"、\".join(changed) + \"），坐标可能点错，请重新确认\")\n"
+     "    reason = coord_guard.guard_point(current.get(\"x\"), current.get(\"y\"), now)\n"
+     "    if reason:\n"
+     "        raise ValueError(f\"坐标复核被拒绝：{reason}\")\n"
+     "    return label, {**current, \"geometry\": now}\n",
      "C3 复核几何漂移失效（窗口移动仍通过复核）"),
     ("app/ui_actions.py", ".bak-v082c4",
      "        if now is None or not coord_guard.still_valid(baseline, now):\n"

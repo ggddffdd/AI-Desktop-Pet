@@ -107,8 +107,20 @@ MUTATIONS = [
     {
         "name": "L. 续跑不把封禁键交给模型循环",
         "file": "app/chat_panel.py",
-        "old": '                messages, resume_blocked=blocked, resume_blocked_keys=blocked_keys\n',
-        "new": '                messages, resume_blocked=blocked  # MUTATION\n',
+        # 续跑调用后来多了 `task_label=task_id` 一行，原锚末尾的换行位置对不上了。
+        # 用三行完整调用做锚（全项目仅此一处），删掉封禁键参数、保留 task_label。
+        "old": (
+            '            self._start_worker(\n'
+            '                messages, resume_blocked=blocked, resume_blocked_keys=blocked_keys,\n'
+            '                task_label=task_id,\n'
+            '            )'
+        ),
+        "new": (
+            '            self._start_worker(\n'
+            '                messages, resume_blocked=blocked,  # MUTATION\n'
+            '                task_label=task_id,\n'
+            '            )'
+        ),
         "tests": [f"{T}.ChatResumeTests.test_stopped_task_resumes_with_keys_and_error"],
     },
     {
@@ -181,16 +193,46 @@ MUTATIONS = [
     {
         "name": "V. 谎称「请在确认框确认」不再优先判空转",
         "file": "app/ai_client.py",
-        "old": '    if any(c in t for c in _HOLLOW_CLAIM_WORDS):\n        return True\n    if len(t) > 400:\n',
-        "new": '    if len(t) > 400:\n',
+        # 函数 v0.48 之后从 ai_client.py 搬到 app/brain/hollow_promise.py，
+        # 且中间插进了 v0.75 的「澄清句放行」分支。锚原文里紧跟的
+        # `if len(t) > 400:` 已不挨着，必须换成现在真正接在后面的那段注释+分支。
+        "old": (
+            '    if any(c in t for c in _HOLLOW_CLAIM_WORDS):\n'
+            '        return True\n'
+            '    # v0.75.0 误伤收窄：向用户提问/请用户决定的澄清句不是空转（它在等用户回答），\n'
+            '    # 即便含未来时态计划句也放行。放在「谎称已发起」之后——那是真谎言，先拦。\n'
+        ),
+        "new": (
+            '    # MUTATION：删掉「谎称已发起」优先判定\n'
+            '    # v0.75.0 误伤收窄：向用户提问/请用户决定的澄清句不是空转（它在等用户回答），\n'
+            '    # 即便含未来时态计划句也放行。放在「谎称已发起」之后——那是真谎言，先拦。\n'
+        ),
         "tests": [f"{T}.HollowClaimFirstTests.test_claim_with_result_marker_or_path_is_still_hollow",
                   f"{T}.HollowClaimFirstTests.test_fake_pending_confirmation_is_nudged_once"],
     },
     {
         "name": "W. 谎称待确认先过篇幅关（长文本放行）",
         "file": "app/ai_client.py",
-        "old": '    if any(c in t for c in _HOLLOW_CLAIM_WORDS):\n        return True\n    if len(t) > 400:\n        return False\n',
-        "new": '    if len(t) > 400:\n        return False\n    if any(c in t for c in _HOLLOW_CLAIM_WORDS):\n        return True\n',
+        # 同 V：函数已搬到 app/brain/hollow_promise.py。本条要把「篇幅关」挪到
+        # 「谎称判定」之前，等于让长文本先被放行。
+        "old": (
+            '    if any(c in t for c in _HOLLOW_CLAIM_WORDS):\n'
+            '        return True\n'
+            '    # v0.75.0 误伤收窄：向用户提问/请用户决定的澄清句不是空转（它在等用户回答），\n'
+            '    # 即便含未来时态计划句也放行。放在「谎称已发起」之后——那是真谎言，先拦。\n'
+            '    if _defers_to_user(t):\n'
+            '        return False\n'
+            '    if len(t) > 400:\n'
+            '        return False\n'
+        ),
+        "new": (
+            '    if len(t) > 400:  # MUTATION：篇幅关提到谎称判定之前\n'
+            '        return False\n'
+            '    if any(c in t for c in _HOLLOW_CLAIM_WORDS):\n'
+            '        return True\n'
+            '    if _defers_to_user(t):\n'
+            '        return False\n'
+        ),
         "tests": [f"{T}.HollowClaimFirstTests.test_long_text_with_claim_is_still_hollow"],
     },
     # ---- B12：低置信度交主模型 ----

@@ -221,8 +221,12 @@ MUTATIONS = [
     {
         "name": "AB. 收尾请求带着工具定义",
         "file": "app/ai_client.py",
-        "old": "                cancel_token=self.cancel_token, include_tools=False,\n",
-        "new": "                cancel_token=self.cancel_token, include_tools=True,  # MUTATION\n",
+        # 收尾调用在 v0.47 之后经历了 _call_model 包装改造，原锚里的
+        # `cancel_token=...` 已经不在这一行上了。现在的形态是
+        # `messages, model_override=..., include_tools=False,`（全项目仅此一处），
+        # 断言它的测试读的正是 mock_api.call_args_list[-1].kwargs["include_tools"]。
+        "old": "                messages, model_override=model_override, include_tools=False,\n",
+        "new": "                messages, model_override=model_override, include_tools=True,  # MUTATION\n",
         "tests": [f"{T}.WrapUpTests.test_rounds_exhausted_wraps_up_without_tools_and_marks_interrupted"],
     },
     {

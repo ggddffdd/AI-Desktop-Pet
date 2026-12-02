@@ -17,8 +17,21 @@ MUTATIONS = [
     {
         "name": "A. still_valid 不再比对几何字段（分辨率/DPI/窗口漂移全放过）",
         "file": "app/coord_guard.py",
-        "old": "    for field in (\"screen\", \"dpi\", \"work_area\", \"window_rect\", \"monitor\"):\n        if _norm(baseline.get(field)) != _norm(current.get(field)):\n            return False\n    return True",
-        "new": "    return True",
+        # v0.55.0 起字段名收进 _GEOMETRY_FIELDS 常量，且多了一段"虚拟桌面边界"
+        # 比对。锚必须覆盖到真正的 `return True`（两个循环之间的 return False
+        # 只是提前退，全放过要连可选字段一起绕掉）。
+        "old": (
+            '    for field in _GEOMETRY_FIELDS:\n'
+            '        if _norm(baseline.get(field)) != _norm(current.get(field)):\n'
+            '            return False\n'
+            '    # v0.55.0：虚拟桌面边界也参与比对；任一侧有该字段就必须一致。\n'
+            '    for field in _OPTIONAL_FIELDS:\n'
+            '        if field in baseline or field in current:\n'
+            '            if _norm(baseline.get(field)) != _norm(current.get(field)):\n'
+            '                return False\n'
+            '    return True'
+        ),
+        "new": '    return True  # MUTATION',
         "tests": [
             "tests.test_coord_guard.StillValidTests.test_any_field_change_is_rejected",
             "tests.test_mouse_click_geometry.MouseClickGeometryTests.test_revalidate_rejects_resolution_change",
@@ -47,8 +60,12 @@ MUTATIONS = [
     {
         "name": "D. validate 不再记录几何基线（revalidate 拿不到基线）",
         "file": "app/ui_actions.py",
-        "old": '    if geometry is not None:\n        value["geometry"] = geometry',
-        "new": '    if False and geometry is not None:\n        value["geometry"] = geometry',
+        # `if geometry is not None: value["geometry"] = geometry` 在 ui_actions.py
+        # 里出现两处：`_validate_mouse_click`（mouse_click）与 `_coord_validate_common`
+        # （v0.82 的滚轮/拖拽/双击/右键共用）。本变异的测试走的是 mouse_click，
+        # 必须锚在前面那处的 value 初始化行上，否则改到共用函数、目标测试未必红。
+        "old": '    value = {"x": x, "y": y, **fp}\n    if geometry is not None:\n        value["geometry"] = geometry',
+        "new": '    value = {"x": x, "y": y, **fp}\n    if False:  # MUTATION\n        value["geometry"] = geometry',
         "tests": [
             "tests.test_mouse_click_geometry.MouseClickGeometryTests.test_validate_records_geometry_baseline",
         ],
@@ -56,8 +73,21 @@ MUTATIONS = [
     {
         "name": "E. revalidate 几何变化不再拒绝（核心闸门失效）",
         "file": "app/ui_actions.py",
-        "old": '    if not coord_guard.still_valid(baseline, now):\n        changed = coord_guard.changed_fields(baseline, now)\n        raise ValueError("屏幕几何已变化（" + "、".join(changed) + "），坐标可能点错，请重新确认")',
-        "new": '    if False and not coord_guard.still_valid(baseline, now):\n        changed = coord_guard.changed_fields(baseline, now)\n        raise ValueError("屏幕几何已变化（" + "、".join(changed) + "），坐标可能点错，请重新确认")',
+        # 同一段 raise 在 ui_actions.py 里出现两处：`_revalidate_mouse_click`（本条目标）
+        # 与 v0.82 的 `_coord_revalidate_common`（滚轮/拖拽/双击/右键共用）。
+        # 尾随的 guard_point 那一行是 mouse_click 独有，用它把锚钉死在这一处。
+        "old": (
+            '    if not coord_guard.still_valid(baseline, now):\n'
+            '        changed = coord_guard.changed_fields(baseline, now)\n'
+            '        raise ValueError("屏幕几何已变化（" + "、".join(changed) + "），坐标可能点错，请重新确认")\n'
+            '    reason = coord_guard.guard_point(current.get("x"), current.get("y"), now)'
+        ),
+        "new": (
+            '    if False:  # MUTATION\n'
+            '        changed = coord_guard.changed_fields(baseline, now)\n'
+            '        raise ValueError("屏幕几何已变化（" + "、".join(changed) + "），坐标可能点错，请重新确认")\n'
+            '    reason = coord_guard.guard_point(current.get("x"), current.get("y"), now)'
+        ),
         "tests": [
             "tests.test_mouse_click_geometry.MouseClickGeometryTests.test_revalidate_rejects_window_move",
             "tests.test_mouse_click_geometry.MouseClickGeometryTests.test_revalidate_rejects_dpi_change",

@@ -59,10 +59,20 @@ NO_COLLECTED = 5  # 一个用例都没收集到
 #: 这些状态说明「测试根本没跑起来」，红了也不算数
 UNUSABLE = {INTERRUPTED, INTERNAL, NO_COLLECTED, NO_TESTS}
 
+#: Windows 下进程被 C 运行库 abort() 结束时的退出码（0xC0000409 =
+#: STATUS_STACK_BUFFER_OVERRUN）。**实测它会盖掉 pytest 原本的 0/1**：
+#: 用例已经跑完、结论行写着 `1 failed`，但解释器退出阶段因残留 QThread 未回收
+#: 而 abort，于是 `returncode` 变成 3221226505。这时如果只按退出码判，
+#: 一条真实抓住的变异会被误报成「环境不可用」——必须先看输出里的汇总行。
+CRASH_CODES = {0xC0000409, 0xC0000005, 0xC00000FD}
+
 _SUMMARY_RE = re.compile(
     r"(?:\d+\s+(?:passed|failed|error|errors|skipped|xfailed|xpassed|warning|warnings)"
     r"|no tests ran|errors? during collection|ERROR)"
 )
+
+#: 项目根目录（本文件在 tools/ 下）
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def summary_line(output):
@@ -116,14 +126,66 @@ def _diagnose(output):
     return ""
 
 
-class Mutation:
-    """一条变异：把 `old` 换成 `new`（必须唯一命中）。"""
+def _module_to_path(head):
+    """`tests/test_x.py` / `tests.test_x` / `tests.test_x.py` → `tests/test_x.py`。"""
+    if "/" in head or "\\" in head:
+        return head
+    # 已经带 .py 后缀的：先把后缀去掉再按点拆，避免把 ".py" 拆成 "/py"
+    stem = head[:-3] if head.endswith(".py") else head
+    return stem.replace(".", "/") + ".py"
 
-    def __init__(self, name, path, old, new):
+
+def _to_pytest_specs(spec):
+    """把老脚本写的 spec 转成 pytest 能吃的形式。
+
+    老脚本用 unittest 风格的点分名：`tests.test_x.Class.method`。
+    **pytest 收到点分模块名会直接 exit=4（一个用例都没跑）**，实测：
+        pytest tests.test_v049_elevation   → exit=4, "no tests ran"
+        pytest tests/test_v049_elevation.py → exit=0, 48 passed
+    所以必须把模块部分换成路径，类名/方法名保留（pytest 支持 `路径::Class::method`）。
+
+    已经是 `路径.py::Class::method` 或 `tools/e2e_x.py::...` 的原样保留。
+    """
+    out = []
+    for token in (spec or "").split():
+        if "::" in token:
+            head, tail = token.split("::", 1)
+            out.append(_module_to_path(head) + "::" + tail.replace(".", "::"))
+            continue
+        if token.endswith(".py") or "/" in token or "\\" in token:
+            out.append(token)
+            continue
+        parts = token.split(".")
+        # 从最长前缀开始试，找到「换成路径后真存在」的那个模块
+        found = None
+        for i in range(len(parts), 0, -1):
+            cand = "/".join(parts[:i]) + ".py"
+            if os.path.isfile(os.path.join(_ROOT, cand)):
+                found = (cand, parts[i:])
+                break
+        if not found:
+            out.append(token)
+            continue
+        path, tail = found
+        out.append(path + ("::" + "::".join(tail) if tail else ""))
+    return " ".join(out)
+
+
+class Mutation:
+    """一条变异：把 `old` 换成 `new`（必须唯一命中）。
+
+    `spec` 可选：老脚本里每条变异都有自己的目标测试（`{"tests": [...]}` 或
+    元组最后一列），粒度比「整个测试文件」细得多。传入后 harness 会按这条变异
+    自己的 spec 跑基线、跑变异，**不同变异之间互不干扰**——否则一条变异的红会
+    把另一条的基线染红，两种结论都不可信。
+    """
+
+    def __init__(self, name, path, old, new, spec=None):
         self.name = name
         self.path = path
         self.old = old
         self.new = new
+        self.spec = spec
 
     def locate(self, source):
         """返回命中次数。0 = 锚文本过时，>1 = 锚文本不唯一，都不是有效变异。"""
@@ -150,15 +212,103 @@ class Harness:
         with open(path, "r", encoding="utf-8") as handle:
             return handle.read()
 
+    def _resolve(self, mute):
+        """把登记路径按共有定位器重新解析；解析不出唯一目标就返回 None。
+
+        为什么不直接用登记路径：`app/ai_client.py` 被拆成 `app/brain/*` 之后，
+        大量老脚本的 `file` 字段只是历史登记，原文早已搬走。老脚本靠
+        `_mutation_locate.resolve_mutation_path` 自动重定位，harness 也必须走同一条
+        逻辑，否则同一份 MUTATIONS 在两边跑出不同结果。
+        """
+        try:
+            from _mutation_locate import resolve_mutation_path
+        except ImportError:  # 兜底：定位器不可用时退回登记路径
+            return os.path.join(self.root, mute.path)
+        registered = os.path.join(self.root, mute.path)
+        try:
+            text = self._read(registered)
+        except OSError:
+            text = None
+        if text is not None and text.count(mute.old) == 1:
+            return registered
+        moved = resolve_mutation_path(self.root, mute.path, mute.old)
+        try:
+            body = self._read(moved)
+        except OSError:
+            return None
+        return moved if body.count(mute.old) == 1 else None
+
     def _write(self, path, text):
         with open(path, "w", encoding="utf-8", newline="\n") as handle:
             handle.write(text)
 
+    # ---------- 源码洁净度守卫 ----------
+    _PROTECTED_PREFIX = os.path.join("app", "")
+
+    def _git_dirty(self):
+        """返回被 git 认为有内容改动的 app/ 文件列表（行尾假 M 会自动排除）。"""
+        try:
+            proc = subprocess.run(
+                ["git", "diff", "--numstat", "--", "app"],
+                cwd=self.root, capture_output=True, text=True, timeout=60,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return None
+        if proc.returncode != 0:
+            return None
+        dirty = []
+        for line in (proc.stdout or "").splitlines():
+            parts = line.split("\t")
+            if len(parts) >= 3 and parts[2].strip():
+                dirty.append(parts[2].strip())
+        return dirty
+
+    def check_sources_clean(self):
+        """跑变异前先确认 app/ 没有未提交的真实改动。
+
+        **这条守卫是踩过大坑加上的**：`_originals` 缓存的是"第一次读到的内容"。
+        如果某次运行中途被杀（Ctrl-C、超时 SIGTERM），`finally` 不会执行，
+        文件就留在被改坏的状态；**下一次**运行时缓存记下的是已改坏的版本，
+        于是它"还原"成了改坏的版本 —— 源码污染会跨运行传播，越跑越脏。
+
+        所以基准不能只信内存缓存，必须先用 git 核验源码是干净的。
+        发现脏就中止，绝不继续变异（否则等于在污染的源码上叠加变异）。
+
+        放行通道：`AI_DESKTOP_PET_ALLOW_DIRTY=app/x.py,app/y.py`。
+        用于「我正在改这个产品文件、同时要跑别的组的变异」——只放行**点名**
+        的文件，其余照旧中止。守卫不能为了跑得顺就被整体关掉。
+        """
+        dirty = self._git_dirty()
+        if dirty is None:
+            # 不是 git 仓库或 git 不可用：无法核验，但也不能假装没事
+            print("[源码守卫] 无法通过 git 核验（不是仓库或 git 不可用），跳过检查")
+            return True
+        allowed = {
+            item.strip().replace("\\", "/")
+            for item in os.environ.get("AI_DESKTOP_PET_ALLOW_DIRTY", "").split(",")
+            if item.strip()
+        }
+        if allowed:
+            skipped = [p for p in dirty if p.replace("\\", "/") in allowed]
+            dirty = [p for p in dirty if p.replace("\\", "/") not in allowed]
+            if skipped:
+                print("[源码守卫] 已按环境变量放行：%s（其余文件照旧核验）"
+                      % ", ".join(skipped))
+        if dirty:
+            print("[源码守卫] ✗ 以下文件有未提交改动，先处理干净再跑变异：")
+            for path in dirty:
+                print("           %s" % path)
+            print("           继续跑会在污染源码上叠加变异，结论不可信。已中止。")
+            return False
+        print("[源码守卫] ✓ app/ 无未提交改动（行尾差异不计）")
+        return True
+
     # ---------- 跑测试 ----------
-    def run_tests(self):
-        """返回 (code, 输出, 结论行)。"""
+    def run_tests(self, spec=None):
+        """返回 (code, 输出, 结论行)。spec 为空时用构造时的全局 spec。"""
+        target = (spec or self.spec or "").split()
         proc = subprocess.run(
-            [self.py, "-m", "pytest"] + self.spec.split()
+            [self.py, "-m", "pytest"] + target
             + ["-q", "--no-header", "-p", "no:cacheprovider"],
             cwd=self.root, capture_output=True, text=True,
             timeout=self.timeout, env=self.env,
@@ -166,8 +316,21 @@ class Harness:
         out = (proc.stdout or "") + (proc.stderr or "")
         return proc.returncode, out, summary_line(out)
 
-    def classify(self, code):
-        """退出码 → red / green / unusable。"""
+    def classify(self, code, output=""):
+        """退出码 → red / green / unusable。
+
+        **崩溃码要按输出救回来**：Windows 上 QThread 没回收时解释器退出会 abort，
+        退出码变成 0xC0000409，但用例其实已经跑完、汇总行明明白白写着
+        `1 failed` / `5 passed`。只看退出码会把这两种情况都判成"环境不可用"，
+        于是「变异被抓住」被抹成「无法判定」，「基线绿」被抹成「基线不可用」。
+        所以遇到崩溃码先看汇总行，判得出来就以汇总行为准。
+        """
+        if code in CRASH_CODES and output:
+            if re.search(r"\b[1-9]\d* (failed|error|errors)\b", output):
+                return "red"
+            if re.search(r"\b\d+ passed\b", output) and not re.search(
+                    r"\b[1-9]\d* (failed|error|errors)\b", output):
+                return "green"
         if code == OK:
             return "green"
         if code == FAILED:
@@ -175,7 +338,7 @@ class Harness:
         return "unusable"
 
     # ---------- 基线闸门 ----------
-    def check_baseline(self):
+    def check_baseline(self, spec=None):
         """先确认「不改任何东西时测试是绿的」。
 
         两道闸门缺一不可：
@@ -185,8 +348,8 @@ class Harness:
 
         返回 (可用?, 说明)。不可用时调用方应直接中止，**不要**继续跑变异。
         """
-        code, out, summary = self.run_tests()
-        kind = self.classify(code)
+        code, out, summary = self.run_tests(spec)
+        kind = self.classify(code, out)
         if kind == "unusable":
             hint = _diagnose(out)
             return False, "基线不可用（exit=%d%s）：%s" % (
@@ -202,15 +365,71 @@ class Harness:
         print(self.title)
         print("=" * 68)
 
-        usable, message = self.check_baseline()
-        print("[基线] %s" % message)
-        if not usable:
+        # 第一道闸门：源码必须干净。跑之前就把污染拦掉，避免"在脏源码上叠变异"。
+        if not self.check_sources_clean():
+            self.results.append(("<源码守卫>", "unusable", "源码有未提交改动"))
+            return self
+
+        # 老脚本用 unittest 的点分模块名（tests.test_x.Class.method），pytest 直接吃
+        # 会 exit=4（一个用例都没跑）。这里统一换成路径式写法。
+        prepared = []
+        for mute in mutations:
+            spec = mute.spec or self.spec
+            specs = _to_pytest_specs(spec) if spec else ""
+            prepared.append([mute, specs])
+
+        # ---- 基线：先合并跑一次（省时间），红了才按组合细分 ----
+        # 之前是「所有变异的目标合并跑一次基线，红了就整批中止」。问题是：只要
+        # 有**一条**目标用例本身早就红了（比如 v015 那条依赖真实 QThread 的老 e2e，
+        # 在 offscreen 下线程不启动），整批几十条变异全部作废——这跟"环境一坏每条
+        # 都红"是同一个病的反面。正确做法是分组：哪组红，只废那一组。
+        # 但逐组跑太慢（v015 五条变异五组基线要 41s），所以先合并一次快速通过。
+        groups = {}
+        for item in prepared:
+            groups.setdefault(item[1], []).append(item)
+
+        dead_specs = {}
+        merged = self.spec if len(groups) == 1 and "" in groups else " ".join(
+            s for s in groups if s)
+        usable, message = self.check_baseline(merged) if merged else (True, "无 spec")
+        if usable:
+            print("[基线绿] %s" % message)
+        else:
+            print("[基线红-合并] %s —— 逐组细分定位" % message)
+            for spec_key in groups:
+                ok, msg = self.check_baseline(spec_key)
+                label = spec_key or "（全局 spec）"
+                if ok:
+                    print("[基线绿] %s :: %s" % (label, msg))
+                else:
+                    print("[基线红] %s :: %s" % (label, msg))
+                    dead_specs[spec_key] = msg
+
+        if dead_specs and len(dead_specs) == len(groups):
             print("=" * 68)
-            print("结论：环境不可用/基线不绿，本轮变异未执行（不产出任何'红'的结论）")
+            print("结论：所有目标测试的基线都不绿，本轮变异无法判定（不产出任何'红'的结论）")
+            for item in prepared:
+                self.results.append((item[0].name, "unusable", "基线不绿"))
             return self
         print("")
 
-        for mute in mutations:
+        for item in prepared:
+            mute, specs = item
+            if specs in dead_specs:
+                reason = "目标测试本身已是红的，无法用它判定变异：%s" % dead_specs[specs]
+                print("[SKIP-目标已红] %s" % mute.name)
+                self.results.append((mute.name, "skip", reason))
+                continue
+
+            # 登记路径可能过时（代码被拆到 app/brain/ 之后大量出现）。
+            # 交给共有定位器按「原文唯一命中」重新找文件，与老脚本行为一致。
+            resolved = self._resolve(mute)
+            if resolved is None:
+                print("[SKIP] %s：原文在登记文件与全项目里都不唯一，无法确定改哪里" % mute.name)
+                self.results.append((mute.name, "skip", "路径/锚无法唯一定位"))
+                continue
+            mute.path = resolved
+
             if mute.path not in self._originals:
                 self._originals[mute.path] = self._read(mute.path)
             original = self._originals[mute.path]
@@ -225,11 +444,11 @@ class Harness:
 
             self._write(mute.path, original.replace(mute.old, mute.new, 1))
             try:
-                code, out, summary = self.run_tests()
+                code, out, summary = self.run_tests(specs)
             finally:
                 self._write(mute.path, original)
 
-            kind = self.classify(code)
+            kind = self.classify(code, out)
             detail = summary or ("exit=%d" % code)
             if kind == "red":
                 print("[红(期望)] %s :: %s" % (mute.name, detail))
@@ -237,17 +456,26 @@ class Harness:
                 print("[绿(预期红!)] %s :: %s —— 改坏了测试还是绿的，判据不够用"
                       % (mute.name, detail))
             else:
-                print("[环境不可用] %s :: exit=%d %s" % (mute.name, code, detail))
+                hint = _diagnose(out)
+                print("[环境不可用] %s :: exit=%d %s%s"
+                      % (mute.name, code, detail, ("（" + hint + "）") if hint else ""))
                 print("       这条红不算数：测试根本没跑起来，与变异无关")
             self.results.append((mute.name, kind, detail))
 
-        # 还原核对：源码逐字节比对，与测试环境无关
+        # 还原核对：内存缓存逐字节 + git 双保险。
+        # 内存比对能证明"我把自己写进去的内容改回来了"，但证明不了"我写之前
+        # 那份就是原始版本"——所以再用 git 核一遍 app/ 有没有残留改动。
         dirty = [p for p, text in self._originals.items() if self._read(p) != text]
+        leftover = self._git_dirty() or []
         print("=" * 68)
         if dirty:
-            print("[还原后] 不干净：" + ", ".join(dirty))
+            print("[还原后] ✗ 内存比对不干净：" + ", ".join(dirty))
+        elif leftover:
+            print("[还原后] ✗ git 仍显示这些文件有改动：" + ", ".join(leftover))
+            print("           若确认是行尾差异可忽略，否则需手动还原")
         else:
-            print("[还原后] 干净（%d 个目标文件逐字节一致）" % len(self._originals))
+            print("[还原后] ✓ 干净（%d 个目标文件逐字节一致，git 无残留改动）"
+                  % len(self._originals))
         return self
 
     def counts(self):

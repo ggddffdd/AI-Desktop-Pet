@@ -187,8 +187,19 @@ MUTATIONS = [
     {
         "name": "R. 命令没成功也报「已执行」",
         "file": "app/maintenance.py",
-        "old": '    if not result.get("ok"):\n',
-        "new": '    if False and not result.get("ok"):  # MUTATION\n',
+        # `if not result.get("ok"):` 在 maintenance.py 里出现两处：network_repair
+        # 与 clean_recycle_bin。目标测试只测网络修复，锚必须钉在第一处，
+        # 否则可能改到回收站那条、测试却不红（看起来"判据不足"，其实是打偏了）。
+        "old": (
+            '    steps = list(result.get("steps") or [])\n'
+            '    if not result.get("ok"):\n'
+            '        # 如实带回每一步的返回码和命令输出，不吞成一句「执行失败」。'
+        ),
+        "new": (
+            '    steps = list(result.get("steps") or [])\n'
+            '    if False:  # MUTATION\n'
+            '        # 如实带回每一步的返回码和命令输出，不吞成一句「执行失败」。'
+        ),
         "tests": [f"{MI}.test_command_failure_keeps_return_code_and_output_in_the_message",
                   "tests.test_maintenance.NetworkRepairTests.test_nonzero_returncode_raises"],
     },

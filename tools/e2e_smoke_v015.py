@@ -93,7 +93,10 @@ class FullDuplexE2E(unittest.TestCase):
             item.start()
         self.addCleanup(self._cleanup)
 
-    def _on_audio(self, audio):
+    def _on_audio(self, audio, turn=None):
+        # `VoiceBar._play_reply` 后来多了 turn 参数（v0.15 的 turn_id 防串台），
+        # 这里的替身必须跟着收，否则 TypeError 会被 TTS 线程吞掉，
+        # 表现为「events["tts"] 永远是空」——看起来像产品没播报，其实是替身签名过时。
         self.events["tts"].append(audio)
         self.bar._announce_audio_active = True
 

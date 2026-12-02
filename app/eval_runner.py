@@ -54,7 +54,14 @@ def readonly_tool_names():
 
 
 def load_version(root):
-    """从 CHANGELOG.md 顶部解析版本号；解析不到返回 "unknown"。"""
+    """从 CHANGELOG.md 顶部解析版本号；解析不到返回 "unknown"。
+
+    ⚠️ 不能「遇到第一个 `## ` 就下结论」。CHANGELOG 顶部偶尔会插一段不带版本
+    语义的小节（v1.0.5 那次是 `## v1.0.5 修复轮 — …`），旧实现取到
+    `v1.0.5 修复轮` 后 `parts` 里混进中文、直接 return "unknown" ——
+    于是评测报告把版本写成 unknown，而**下面明明有好几个合法的版本标题**。
+    正确做法是逐个小节往下看，第一个能解析成 `x.y` / `x.y.z` 的就是答案。
+    """
     path = os.path.join(root, "CHANGELOG.md")
     try:
         with open(path, "r", encoding="utf-8") as handle:
@@ -66,10 +73,13 @@ def load_version(root):
                 if head[:1].lower() == "v":
                     head = head[1:].strip()
                 token = head.replace("—", "-").split("-")[0].strip()
+                # 只是取「标题的第一个词」，带说明文字的小节会剩下 `1.0.5 修复轮`，
+                # 所以再按空白切一刀，只留版本号那一段。
+                token = token.split()[0] if token.split() else token
                 parts = token.split(".")
                 if 2 <= len(parts) <= 3 and all(p.isdigit() for p in parts):
                     return token
-                return "unknown"
+                # 解析不了就继续往下找，别急着 return "unknown"
     except OSError:
         return "unknown"
     return "unknown"

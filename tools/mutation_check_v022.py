@@ -21,6 +21,10 @@ MUTATIONS = [
         "new": '    if False:\n        pass  # MUTATION',
         "tests": [
             "tests.test_actions.ActionValidationTests.test_open_app_rejects_path_like_name",
+            # 上面那条用例的非法样本在发现层原本就查不到，删掉格式校验它照样抛
+            # ValueError（变异改坏仍绿）。补的这条把发现层打桩成"什么都能找到"，
+            # 格式校验才成为唯一拦截点，改坏必红。
+            "tests.test_actions.ActionValidationTests.test_open_app_rejects_path_like_name_even_if_discoverable",
         ],
     },
     {

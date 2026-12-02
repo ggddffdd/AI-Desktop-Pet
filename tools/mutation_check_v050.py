@@ -251,27 +251,75 @@ MUTATIONS = [
     {
         "name": "AA. 不要求指定窗口标题",
         "file": UA,
+        # 「必须指定窗口标题」这句在 5 个 ui_ 动作里各有一份；与 find_text_on_screen
+        # 完全同构的还有 v0.62 的 click_text_in_window（它多一段 _looks_dangerous）。
+        # 这里锚到 find_text 独有的结尾 —— relative_region 校验那行。
         "old": ('    if not title:\n'
                 '        raise ValueError("必须指定目标窗口标题（先用 read_ui_tree 或读前台窗口确认）")\n'
-                '    hwnd = _find_window_by_title(title)\n'),
+                '    hwnd = _find_window_by_title(title)\n'
+                '    if not hwnd:\n'
+                '        raise ValueError("找不到标题匹配的窗口，请先确认目标应用已打开")\n'
+                '    fp = _window_fingerprint(hwnd)\n'
+                '    name = screen_text.validate_target_name(args.get("text"))\n'
+                '    region = str(args.get("region") or "full")\n'
+                '    screen_text.relative_region((0, 0, 1, 1), region)\n'),
         "new": ('    if not title and False:  # MUTATION\n'
                 '        raise ValueError("必须指定目标窗口标题（先用 read_ui_tree 或读前台窗口确认）")\n'
-                '    hwnd = _find_window_by_title(title)\n'),
+                '    hwnd = _find_window_by_title(title)\n'
+                '    if not hwnd:\n'
+                '        raise ValueError("找不到标题匹配的窗口，请先确认目标应用已打开")\n'
+                '    fp = _window_fingerprint(hwnd)\n'
+                '    name = screen_text.validate_target_name(args.get("text"))\n'
+                '    region = str(args.get("region") or "full")\n'
+                '    screen_text.relative_region((0, 0, 1, 1), region)\n'),
         "tests": [f"{VA}.test_requires_title"],
     },
     {
         "name": "AB. 区域名称不校验",
         "file": UA,
-        "old": ('    region = str(args.get("region") or "full")\n'
+        # `region = str(args.get("region") or "full")` + relative_region 校验
+        # 这一对，find_text_on_screen 与 click_text_in_window 各有一份。
+        # 用函数头把锚钉在 find_text 的那一处（目标测试也只测它）。
+        "old": ('def _validate_find_text(arguments):\n'
+                '    """v0.50.0：在指定窗口画面里按文字识别找一段文字。只读，不点击、不输入。"""\n'
+                '    args = arguments if isinstance(arguments, dict) else {}\n'
+                '    title = str(args.get("title") or "").strip()\n'
+                '    if not title:\n'
+                '        raise ValueError("必须指定目标窗口标题（先用 read_ui_tree 或读前台窗口确认）")\n'
+                '    hwnd = _find_window_by_title(title)\n'
+                '    if not hwnd:\n'
+                '        raise ValueError("找不到标题匹配的窗口，请先确认目标应用已打开")\n'
+                '    fp = _window_fingerprint(hwnd)\n'
+                '    name = screen_text.validate_target_name(args.get("text"))\n'
+                '    region = str(args.get("region") or "full")\n'
                 '    screen_text.relative_region((0, 0, 1, 1), region)\n'),
-        "new": '    region = str(args.get("region") or "full")\n',
+        "new": ('def _validate_find_text(arguments):\n'
+                '    """v0.50.0：在指定窗口画面里按文字识别找一段文字。只读，不点击、不输入。"""\n'
+                '    args = arguments if isinstance(arguments, dict) else {}\n'
+                '    title = str(args.get("title") or "").strip()\n'
+                '    if not title:\n'
+                '        raise ValueError("必须指定目标窗口标题（先用 read_ui_tree 或读前台窗口确认）")\n'
+                '    hwnd = _find_window_by_title(title)\n'
+                '    if not hwnd:\n'
+                '        raise ValueError("找不到标题匹配的窗口，请先确认目标应用已打开")\n'
+                '    fp = _window_fingerprint(hwnd)\n'
+                '    name = screen_text.validate_target_name(args.get("text"))\n'
+                '    region = str(args.get("region") or "full")  # MUTATION：删掉校验\n'),
         "tests": [f"{VA}.test_rejects_bad_region_and_non_dict"],
     },
     {
         "name": "AC. 目标不在前台时不切到前台",
         "file": UA,
-        "old": '    if _WIN and win32gui.GetForegroundWindow() != fp["hwnd"]:\n',
-        "new": '    if False:  # MUTATION\n',
+        # 这行在 4 个动作的 execute 里各有一份。find_text_on_screen 独有的是
+        # 紧跟着的 `_scan_window(fp["hwnd"])`，用它锚死。
+        "old": ('    if _WIN and win32gui.GetForegroundWindow() != fp["hwnd"]:\n'
+                '        # 截图截的是屏幕上实际显示的像素；目标不在前台时截到的是挡在上面的窗口。\n'
+                '        _ensure_foreground(fp["hwnd"])\n'
+                '    scan = _scan_window(fp["hwnd"])\n'),
+        "new": ('    if False:  # MUTATION\n'
+                '        # 截图截的是屏幕上实际显示的像素；目标不在前台时截到的是挡在上面的窗口。\n'
+                '        _ensure_foreground(fp["hwnd"])\n'
+                '    scan = _scan_window(fp["hwnd"])\n'),
         "tests": [f"{EX}.test_bring_window_to_front_when_not_foreground"],
     },
     {
@@ -287,10 +335,18 @@ MUTATIONS = [
     {
         "name": "AE. 执行前不核对窗口指纹",
         "file": UA,
+        # 同 AC：这组三行在 4 个 execute 里都有。find_text_on_screen 独有的是
+        # `_scan_window(fp["hwnd"])` 收尾，靠它锚死。
         "old": ('    fp = _check_fingerprint(value)\n'
-                '    if _WIN and win32gui.GetForegroundWindow() != fp["hwnd"]:\n'),
+                '    if _WIN and win32gui.GetForegroundWindow() != fp["hwnd"]:\n'
+                '        # 截图截的是屏幕上实际显示的像素；目标不在前台时截到的是挡在上面的窗口。\n'
+                '        _ensure_foreground(fp["hwnd"])\n'
+                '    scan = _scan_window(fp["hwnd"])\n'),
         "new": ('    fp = dict(value)  # MUTATION\n'
-                '    if _WIN and win32gui.GetForegroundWindow() != fp["hwnd"]:\n'),
+                '    if _WIN and win32gui.GetForegroundWindow() != fp["hwnd"]:\n'
+                '        # 截图截的是屏幕上实际显示的像素；目标不在前台时截到的是挡在上面的窗口。\n'
+                '        _ensure_foreground(fp["hwnd"])\n'
+                '    scan = _scan_window(fp["hwnd"])\n'),
         "tests": [f"{EX}.test_fingerprint_checked_before_scanning"],
     },
     {
@@ -367,12 +423,13 @@ MUTATIONS = [
     {
         "name": "AN. 软件操作整体关闭时仍然放行",
         "file": CP,
-        "old": ('    "send_hotkey", "read_ui_tree", "diagnose_uia", "find_text_on_screen", "ui_read_control",\n'
-                '    "ui_click", "ui_select", "ui_fill", "mouse_click",\n'
-                '})\n'),
-        "new": ('    "send_hotkey", "read_ui_tree", "diagnose_uia", "ui_read_control",\n'
-                '    "ui_click", "ui_select", "ui_fill", "mouse_click",\n'
-                '})\n'),
+        # _UI_ACTIONS 从 v0.50 的 9 项长到 16 项。这条变异是把
+        # find_text_on_screen 从 UI 闸门集合里摘掉 —— 那样 ui_mode=off 就拦不住它。
+        # 锚整段集合，替换时去掉这个动作，其余原样保留。
+        "old": ('_UI_ACTIONS = frozenset({\n'
+                '    "send_hotkey", "read_ui_tree", "diagnose_uia", "find_text_on_screen", "ui_read_control",\n'),
+        "new": ('_UI_ACTIONS = frozenset({  # MUTATION：find_text_on_screen 移出闸门\n'
+                '    "send_hotkey", "read_ui_tree", "diagnose_uia", "ui_read_control",\n'),
         "tests": [f"{TG}.test_ui_mode_off_rejects"],
     },
 ]

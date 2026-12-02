@@ -93,11 +93,19 @@ class VoiceProviderTests(unittest.TestCase):
             self.assertTrue(bar.listening_mode)
             self.assertEqual(bar.api_key, "")
             from unittest.mock import patch
-            with patch("app.voice.cfg.load", return_value={"system": {"asr_engine": "cloud"}}):
+            # AsrWorker 必须打桩。这不是"顺手加个 mock"——它本身就是判据的一半：
+            # 缺 Key 时绝不能走到构造云端 worker 那一步（那会发出必然 401 的请求）。
+            # 不打桩时，变异版本会真的 new 一个 QThread 去联网，于是这条用例
+            # 时而报 F、时而全绿（线程时序不定），最后解释器退出还常被 QThread
+            # 未回收拖成 abort（Windows 下 0xC0000409），把"变异被抓住"伪装成
+            # "环境不可用"。打桩后既稳定，又直接把"不许构造 worker"钉成断言。
+            with patch("app.voice.cfg.load", return_value={"system": {"asr_engine": "cloud"}}), \
+                 patch("app.voice.AsrWorker") as cloud_worker:
                 with patch.object(bar, "_on_asr_failed") as failed:
                     bar._send_to_asr(b"fake-wav")
             failed.assert_called_once()
             self.assertIn("DeepSeek Key", failed.call_args[0][0])
+            cloud_worker.assert_not_called()
         finally:
             bar.close()
 

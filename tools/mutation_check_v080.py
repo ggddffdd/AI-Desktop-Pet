@@ -17,10 +17,16 @@ MUTATIONS = [
     ("app/web_tools.py", ".bak-v080a1",
      "    if literal is not None:\n"
      "        if not _is_public_ip(literal):\n"
-     '            raise ValueError("拒绝访问内网或本机地址")\n',
+     '            raise ValueError("拒绝访问内网或本机地址")\n'
+     "    elif not all(_is_public_ip(ip) for ip in addresses):\n"
+     '        raise ValueError("拒绝访问内网或本机地址")\n'
+     '    return text\n',
      "    if literal is not None:\n"
      "        if False:\n"
-     '            raise ValueError("拒绝访问内网或本机地址")\n',
+     '            raise ValueError("拒绝访问内网或本机地址")\n'
+     "    elif not all(_is_public_ip(ip) for ip in addresses):\n"
+     '        raise ValueError("拒绝访问内网或本机地址")\n'
+     '    return text\n',
      "tests.test_web_tools",
      "A1 字面量内网 IP 拦截失效（127.0.0.1 被放行）"),
     ("app/web_tools.py", ".bak-v080a2",
@@ -38,10 +44,14 @@ MUTATIONS = [
      "tests.test_web_tools",
      "A3 URL 账号密码拦截失效"),
     ("app/web_tools.py", ".bak-v080a4",
-     "    if not addresses or not all(_is_public_ip(ip) for ip in addresses):\n"
-     '        raise ValueError("拒绝访问内网或本机地址")\n',
-     "    if False:\n"
-     '        raise ValueError("拒绝访问内网或本机地址")\n',
+     # web_tools 里有两个函数（_assert_public_url / _pin_resolved）都做 DNS 结果校验，
+     # 原文不唯一。带上下面的 pinned_ip 行钉在 _pin_resolved 那一处。
+     "    if not all(_is_public_ip(ip) for ip in addresses):\n"
+     '        raise ValueError("拒绝访问内网或本机地址")\n'
+     "    pinned_ip = addresses[0]\n",
+     "    if False:  # MUTATION\n"
+     '        raise ValueError("拒绝访问内网或本机地址")\n'
+     "    pinned_ip = addresses[0]\n",
      "tests.test_web_tools",
      "A4 域名解析 IP 校验失效（DNS 指向内网被放行）"),
     # ---- 解析与正文提取 ----

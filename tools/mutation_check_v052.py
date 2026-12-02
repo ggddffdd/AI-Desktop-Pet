@@ -39,9 +39,14 @@ MUTATIONS = [
      '        _scroll_chat_list((0, 0), 60 if steps == 0 else -2)',
      "A4 滚动坐标改成窗口左上角"),
     # A5: 相近名字提示删掉 → 判据红
+    # 这行在 open_chat_conversation 与 search_chat_conversation 里各有一份
+    # （v0.61 加搜索后复制过来的）。带上各自独有的下一行 detail 文案，
+    # 把锚钉在「会话列」那一处，否则原文不唯一、定位器无法判定该改哪里。
     ("app/ui_actions.py", ".bak-v052a5",
-     '        seen = "、".join(c["text"] for c in found.get("candidates", [])[:5] if c.get("text"))',
-     '        seen = ""',
+     '        seen = "、".join(c["text"] for c in found.get("candidates", [])[:5] if c.get("text"))\n'
+     '        detail = f"画面里认到的相近名字是：{seen}。" if seen else "画面里没读到相近文字。"',
+     '        seen = ""\n'
+     '        detail = f"画面里认到的相近名字是：{seen}。" if seen else "画面里没读到相近文字。"',
      "A5 相近名字提示删掉"),
     # B1: 提示词切窗口铁律删掉 → 路由判据红
     ("app/ai_client.py", ".bak-v052b1",

@@ -35,9 +35,23 @@ MUTATIONS = [
      '    "open_chat_conversation": ("normal", "window", False),',
      "tests.test_v051_open_chat", "B1 风险档从 high 降到 normal"),
     # B2: 从 UI 动作集合移除（绕过 ui_mode=off 闸）→ 注册判据红
+    # ⚠️ `app/actions.py` 里也有同名的一行，但那是「全部动作总表」，不是权限闸。
+    # 老脚本只写行内容，定位器把 0 命中的锚重定位到了 actions.py，改的是错误的地方
+    # （所以「改坏仍绿」——闸门其实没被动过）。这里锚 `_UI_ACTIONS` 整个集合，
+    # 让替换只发生在 capabilities.py 的权限闸上，且真的把动作删掉。
     ("app/capabilities.py", ".bak-v051b2",
-     '"ui_click", "ui_select", "ui_fill", "mouse_click", "open_chat_conversation",',
-     '"ui_click", "ui_select", "ui_fill", "mouse_click",',
+     '_UI_ACTIONS = frozenset({\n'
+     '    "send_hotkey", "read_ui_tree", "diagnose_uia", "find_text_on_screen", "ui_read_control",\n'
+     '    "ui_click", "ui_select", "ui_fill", "mouse_click", "mouse_scroll", "mouse_drag",\n'
+     '    "mouse_double_click", "mouse_right_click", "open_chat_conversation",\n'
+     '    "search_chat_conversation", "click_text_in_window",\n'
+     '})',
+     '_UI_ACTIONS = frozenset({  # MUTATION：open_chat_conversation 移出 UI 闸门\n'
+     '    "send_hotkey", "read_ui_tree", "diagnose_uia", "find_text_on_screen", "ui_read_control",\n'
+     '    "ui_click", "ui_select", "ui_fill", "mouse_click", "mouse_scroll", "mouse_drag",\n'
+     '    "mouse_double_click", "mouse_right_click",\n'
+     '    "search_chat_conversation", "click_text_in_window",\n'
+     '})',
      "tests.test_v051_open_chat", "B2 移出 UI 动作集合"),
     # B3: 权限闸失明（不再吃 allow_mouse_click）→ 闸门测试红
     ("app/capabilities.py", ".bak-v051b3",

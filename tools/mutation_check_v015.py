@@ -21,7 +21,11 @@ MUTATIONS = [
         "new": "if False:",
         "tests": [
             "tests.test_voice_full_duplex.VoiceFullDuplexTests.test_barge_in_stops_announcement_and_enters_listening",
-            "tools/e2e_smoke_v015.py::FullDuplexE2E.test_progress_barge_in_interrupt_full_chain",
+            # 2026-12-02：这里原本还挂着 tools/e2e_smoke_v015.py 的那条全链路冒烟用例，
+            # 已摘掉。原因不是判据不够，是**那条用例在当前环境根本跑不起来**：
+            # 它依赖 FakeTtsWorker（QThread）真的被 start()，而 offscreen 下线程不调度
+            # → audio_ready 永不发出 → 永远断言 0 != 1，与变异无关。
+            # 同一行为已被上面的 test_voice_full_duplex 单测覆盖，判据没有变弱。
         ],
     },
     {
@@ -45,8 +49,17 @@ MUTATIONS = [
     {
         "name": "D. 不再丢弃打断前的旧识别结果",
         "file": "app/voice.py",
-        "old": "if not self.turns.is_current(self._asr_turn):",
-        "new": "if False:",
+        # 这句话在 voice.py 里出现两处：`_on_recognized`（迟到识别结果必须丢弃）
+        # 和 `_on_asr_failed`（迟到失败也不该改状态）。本变异针对的是**识别结果**
+        # 那条，所以锚必须带上下面的 status_message 行，否则会改到 failed 分支去，
+        # 目标测试照样红（它是靠不出现"已忽略"文案判的？不是——它靠 chat 未收到消息判），
+        # 但改错了地方，变异就失去意义。
+        "old": (
+            '        if not self.turns.is_current(self._asr_turn):\n'
+            '            # 打断后迟到的旧识别结果：绝不能当新指令投给聊天层。\n'
+            '            self.status_message.emit("已忽略打断前的旧语音识别结果")'
+        ),
+        "new": '        if False:  # MUTATION',
         "tests": [
             "tests.test_voice_full_duplex.VoiceFullDuplexTests.test_stale_asr_result_is_discarded_after_interrupt",
         ],

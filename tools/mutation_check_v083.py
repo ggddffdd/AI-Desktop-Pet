@@ -33,8 +33,11 @@ MUTATIONS = [
      'return False  # MUTATION',
      "tests/test_mcp_client.py::McpBridgeTests::test_is_mcp_tool"),
     # 6. 默认 enabled 改成 True → 默认关闭判据红
-    ("app/config.py", '"mcp": {\n        "enabled": False,\n        "servers": {},\n    },',
-     '"mcp": {\n        "enabled": True,\n        "servers": {},\n    },',
+    # ⚠️ 别把锚写成 `"mcp": {\n "enabled": False,\n "servers": {},` 一整块：
+    # v0.86.0 在 `"servers": {}` 后面补了会话复用的一串注释，块状锚就对不上了
+    # （0 命中 → SKIP）。这里只锚 `enabled` 那一行 + 它的缩进，唯一且不随注释漂移。
+    ("app/config.py", '"mcp": {\n        "enabled": False,',
+     '"mcp": {\n        "enabled": True,',
      "tests/test_mcp_client.py::McpConfigTests::test_default_disabled"),
     # 7. 工具名前缀在 sanitize 里不加 → 工具 schema 判据红
     ("app/mcp_client.py", '"name": qualified_name(server, name),', '"name": name,  # MUTATION',

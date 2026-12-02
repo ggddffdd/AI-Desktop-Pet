@@ -71,6 +71,22 @@ class WebToolsSafetyTests(unittest.TestCase):
                     pin_raised = True
                 self.assertEqual(validate_raised, pin_raised)
 
+    def test_pin_first_ip_rejects_dns_resolved_internal(self):
+        """DNS 解析结果里出现内网 IP 时，_pin_first_ip 必须自己拦下来。
+
+        为什么单独补这条：`validate_url` 和 `_pin_first_ip` 用的是同一个
+        `_parsed_and_resolved`，所以把 `_pin_first_ip` 里那段
+        `if not all(_is_public_ip(ip) ...)` 删掉时，外层 `validate_url` 早就拦住了，
+        `test_pin_first_ip_and_validate_url_agree_on_rejection` 照样一致、照样绿——
+        变异打不中。这条直接把 DNS 打桩成返回内网地址，绕过外层，验证内层独立生效。
+        """
+        from unittest import mock
+
+        fake = [(2, 1, 6, "", ("10.0.0.5", 443))]
+        with mock.patch.object(web_tools.socket, "getaddrinfo", return_value=fake):
+            with self.assertRaises(ValueError):
+                web_tools._pin_first_ip("https://evil.example.com/")
+
     def test_pin_first_ip_uses_single_resolution(self):
         # v0.92.0 核心判据：_pin_first_ip 只调用一次 socket.getaddrinfo，不是
         # 自己独立解析一次再和 validate_url 的解析结果比对——两次独立解析之间

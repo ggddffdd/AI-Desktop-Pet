@@ -197,7 +197,11 @@ class RealPytestTests(unittest.TestCase):
         h._write = spy
         h.run([mh.Mutation("x", os.path.join(self.tmp, target), "assert True", "assert False")])
         self.assertEqual(ran, [], "基线不可用时不该写任何文件")
-        self.assertEqual(h.results, [])
+        # 这里曾断言 `h.results == []`，但实现的契约是**逐条记 unusable**：
+        # 报告要能说清"哪几条没验证、为什么"，空列表等于把结论丢掉了。
+        # 断言改成钉住真正要防的两件事：一条都不能记成红，退出码必须非 0。
+        self.assertEqual([s for _, s, _ in h.results], ["unusable"])
+        self.assertIn("基线不绿", h.results[0][2])
         self.assertEqual(h.counts()["red"], 0, "不可用不能被记成红")
         self.assertNotEqual(h.exit_code(), 0)
 

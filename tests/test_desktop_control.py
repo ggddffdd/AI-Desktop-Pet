@@ -228,6 +228,22 @@ class MousePrimitiveRevalidateTests(_CoordMixin, unittest.TestCase):
             with self.assertRaises(ValueError):
                 ui_actions.revalidate("mouse_scroll", value)
 
+    def test_mouse_click_revalidate_rejects_geometry_drift(self):
+        """`mouse_click` 的复核也必须拦窗口漂移。
+
+        为什么单独补这条：上面那条只测 `mouse_scroll`，而 `mouse_click` 走的是
+        **另一条**复核函数 `_revalidate_mouse_click`（坐标点击，不经过公共的
+        `_coord_revalidate_common`）。两条实现各写了一遍几何校验，
+        所以把 `_revalidate_mouse_click` 里那段 `if not still_valid(...)` 改坏时，
+        滚动那条照样红、这条路径却完全没人管 —— 变异打不中（判据盲区）。
+        """
+        _label, value = ui_actions.validate(
+            "mouse_click", {"title": _FP["title"], "x": 300, "y": 250})
+        drifted = dict(_GEO, window_rect=[200, 200, 600, 500])  # 窗口移动
+        with patch.object(ui_actions, "_coord_probe", lambda hwnd: dict(drifted)):
+            with self.assertRaises(ValueError):
+                ui_actions.revalidate("mouse_click", value)
+
     def test_revalidate_rejects_missing_baseline_on_real_machine(self):
         value = {**_FP, "point": {"x": 300, "y": 250}, "amount": 2}
         with self.assertRaises(ValueError):

@@ -21,7 +21,11 @@ MUTATIONS = [
         "new": '_BRAIN_DISABLED_ACTIONS = frozenset({"open_app", "ui_click", "mouse_click", "create_text_file", "open_website"})  # MUTATION',
         "tests": [
             "tests.test_brain_only_cut.BrainSubsetTests.test_disabled_set_is_empty",
-            "tests.test_brain_only_cut.BrainToolSurfaceTests.test_tools_count_is_65",
+            # 原来这里还挂着 test_tools_count_is_65，这个用例名早已随工具数增长改成了
+            # test_tools_count_is_70（每加一个工具就得改一次名字），pytest 收到不存在的
+            # 节点会直接 exit=4 —— 于是这条变异在很长时间里"看起来跑过了"，
+            # 实际一个用例都没执行。改用不随工具数漂移的判据：
+            "tests.test_brain_only_cut.BrainSubsetTests.test_brain_action_names_is_full_registry",
         ],
     },
     {
@@ -35,7 +39,8 @@ MUTATIONS = [
     },
     {
         "name": "C. 提示词退回纯大脑定位（模型又不敢动手）",
-        "file": "app/ai_client.py",
+        # 提示词 v0.56 拆到 app/brain/prompts.py，登记路径已过时
+        "file": "app/brain/prompts.py",
         "old": '"系统级 AI 定位（v0.33.0）：你就是这台电脑的大脑兼手脚，能直接控制电脑上的一切——"',
         "new": '"纯大脑定位（v0.27.0）：你只负责思考、点名派活、收执验收、反馈，以及系统维护（电脑管家本职）。"  # MUTATION',
         "tests": [
@@ -45,7 +50,8 @@ MUTATIONS = [
     },
     {
         "name": "D. 亲手干活优先铁律改回优先派单（定位回退）",
-        "file": "app/ai_client.py",
+        # 同上，提示词已搬到 app/brain/prompts.py
+        "file": "app/brain/prompts.py",
         "old": '"亲手干活优先铁律（v0.33.0 系统级 AI）：你是这台电脑的大脑兼手脚，普通电脑操作优先自己用工具直接做——"',
         "new": '"优先派单铁律（G1，v0.23.2）：你是整台电脑的大脑，只负责思考、派活、验收，"  # MUTATION',
         "tests": [

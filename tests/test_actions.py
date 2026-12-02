@@ -36,6 +36,23 @@ class ActionValidationTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     actions.validate("open_app", {"app": bad})
 
+    def test_open_app_rejects_path_like_name_even_if_discoverable(self):
+        """非法名字即使恰好能被发现层找到，也必须先被名称格式挡掉。
+
+        为什么单独补这条：`test_open_app_rejects_path_like_name` 用的那些非法样本
+        （带路径、带控制字符、超长串）**在发现层本来就查不到**，所以把格式校验
+        整段删掉它照样抛 ValueError——变异改坏后测试仍绿，判据等于没生效。
+        这里把发现层打桩成"什么都能找到"，格式校验才成为唯一的拦截点。
+        """
+        with patch("app.app_discovery.find_app",
+                   return_value=("evil", r"C:\evil\run.exe")):
+            for bad in ("C:/Windows/System32/cmd.exe", r"C:\evil\run.exe",
+                        "微信\nextra", "a" * 65):
+                with self.subTest(bad=bad):
+                    with self.assertRaises(ValueError):
+                        actions.validate("open_app", {"app": bad})
+        actions._DISCOVERED_APPS.clear()
+
     def test_open_app_resolves_discovered_app(self):
         # 点名「微信」：发现层命中即放行，value 为小写名字供 execute 复用。
         self.addCleanup(actions._DISCOVERED_APPS.pop, "微信", None)
