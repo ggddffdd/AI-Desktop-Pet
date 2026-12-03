@@ -370,9 +370,10 @@ class MaintenanceToolSurfaceTests(unittest.TestCase):
         # v0.82.0 加 list_windows 只读工具 + 4 个键鼠原语（scroll/drag/double/right）
         #        → 65 动作 + 38 只读 = 103。
         # v0.84.0 加 4 个新建文档动作（无新只读工具）→ 69 动作 + 38 只读 = 107。
+        # v1.0.7 加 confirm_fact（候选记忆升级为已确认）→ 69 动作 + 39 只读 = 108。
         names = {spec["function"]["name"] for spec in ai_client.TOOLS}
-        self.assertEqual(len(ai_client.TOOLS), 107)
-        self.assertEqual(len(names), 107)
+        self.assertEqual(len(ai_client.TOOLS), 108)
+        self.assertEqual(len(names), 108)
         self.assertIn("maintenance_checkup", names)
         self.assertIn("network_diagnose", names)
 

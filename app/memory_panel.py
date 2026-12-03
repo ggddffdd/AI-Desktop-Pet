@@ -5,6 +5,7 @@
 import time
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QDialog,
@@ -78,8 +79,10 @@ class MemoryPanel(QDialog):
         facts_label.setStyleSheet("font-weight: 600; margin-top: 4px;")
         root.addWidget(facts_label)
 
-        self.table = QTableWidget(0, 3)
-        self.table.setHorizontalHeaderLabels(["标签", "内容", "更新时间"])
+        # v1.0.7：加一列「状态」——模型主动记的偏好存成候选，用户得能看见
+        # 并在面板上直接确认，否则候选永远停在「未确认」，等于没放宽。
+        self.table = QTableWidget(0, 4)
+        self.table.setHorizontalHeaderLabels(["标签", "内容", "状态", "更新时间"])
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -88,6 +91,7 @@ class MemoryPanel(QDialog):
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
         root.addWidget(self.table, 1)
 
         form = QHBoxLayout()
@@ -109,6 +113,12 @@ class MemoryPanel(QDialog):
         self.status = QLabel("")
         self.status.setStyleSheet(ui_theme.muted_label_style())
         actions.addWidget(self.status, 1)
+        # v1.0.7：候选记忆必须有个「确认」出口，否则放宽写入只是把猜测
+        # 永久停在候选态——用户看见却没法采纳，等于没做。
+        self.confirm_button = QPushButton("确认选中")
+        self.confirm_button.setToolTip("把选中的候选记忆转为正式记忆")
+        self.confirm_button.clicked.connect(self._confirm_selected)
+        actions.addWidget(self.confirm_button)
         delete = QPushButton("删除选中")
         delete.clicked.connect(self._delete_selected)
         actions.addWidget(delete)
@@ -156,13 +166,33 @@ class MemoryPanel(QDialog):
             key_item.setData(Qt.ItemDataRole.UserRole, key)
             self.table.setItem(row_index, 0, key_item)
             self.table.setItem(row_index, 1, QTableWidgetItem(str(row.get("value", ""))))
+            # v1.0.7：候选记忆标出来——用户得知道哪条是自己让记的，
+            # 哪条是小伴自己猜着记的。不标就等于把猜测混进了事实。
+            candidate = str(row.get("confidence", "confirmed")) == "candidate"
+            mark_item = QTableWidgetItem("候选·待确认" if candidate else "已确认")
+            if candidate:
+                mark_item.setToolTip(
+                    "小伴从对话里自己总结的偏好，还没经你确认。"
+                    "选中后点「确认选中」转成正式记忆，或直接删除。"
+                )
+                mark_item.setForeground(QBrush(QColor(ui_theme.TEXT_MUTED)))
+            self.table.setItem(row_index, 2, mark_item)
             updated = float(row.get("updated_at", 0) or 0)
             stamp = time.strftime("%m-%d %H:%M", time.localtime(updated)) if updated else ""
-            self.table.setItem(row_index, 2, QTableWidgetItem(stamp))
+            self.table.setItem(row_index, 3, QTableWidgetItem(stamp))
         if not rows:
-            self.status.setText("暂无长期记忆。可以说“记住这个”，或在下方手动添加。")
+            self.status.setText("暂无长期记忆。随口说的稳定偏好小伴也会自己记下（存为候选），你在这里确认即可。")
         else:
-            self.status.setText(f"共 {len(rows)} 条长期记忆。")
+            pending = sum(
+                1 for row in rows
+                if str(row.get("confidence", "confirmed")) == "candidate"
+            )
+            if pending:
+                self.status.setText(
+                    f"共 {len(rows)} 条长期记忆，其中 {pending} 条是小伴自己记的候选，等你确认。"
+                )
+            else:
+                self.status.setText(f"共 {len(rows)} 条长期记忆。")
 
     def open_panel(self):
         self.refresh()
@@ -195,6 +225,24 @@ class MemoryPanel(QDialog):
         self.value_edit.clear()
         self.refresh()
         self.status.setText("已保存这条长期记忆。")
+
+    def _confirm_selected(self):
+        """v1.0.7：把选中的候选记忆升级为正式记忆。"""
+        store = self._store()
+        key = self._selected_key()
+        if store is None or not key:
+            self.status.setText("请先选中一条记忆。")
+            return
+        try:
+            changed = store.confirm_fact(key)
+        except Exception as exc:
+            QMessageBox.warning(self, "确认记忆", f"确认失败：{exc}")
+            return
+        self.refresh()
+        if changed:
+            self.status.setText(f"已确认「{key}」，以后按正式记忆参考。")
+        else:
+            self.status.setText(f"「{key}」已经是正式记忆，无需再确认。")
 
     def _delete_selected(self):
         store = self._store()

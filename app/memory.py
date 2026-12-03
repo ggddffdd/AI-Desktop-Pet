@@ -38,7 +38,8 @@ CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id, id);
 CREATE TABLE IF NOT EXISTS facts (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL,
-    updated_at REAL NOT NULL
+    updated_at REAL NOT NULL,
+    confidence TEXT NOT NULL DEFAULT 'confirmed'
 );
 CREATE TABLE IF NOT EXISTS app_state (
     key TEXT PRIMARY KEY,
@@ -279,6 +280,17 @@ class MemoryStore:
                 self._conn.execute(
                     "ALTER TABLE task_actions ADD COLUMN args_key TEXT NOT NULL DEFAULT ''"
                 )
+            # v1.0.7：facts 加置信度。老库已有的事实全部视为 confirmed（用户此前
+            # 明确要求保存的，本来就该继续信）；DEFAULT 'confirmed' 让 ALTER 加列时
+            # 老行自动落这个值，不需要再 UPDATE 一遍。
+            fact_columns = {
+                str(row[1]) for row in self._conn.execute("PRAGMA table_info(facts)")
+            }
+            if "confidence" not in fact_columns:
+                self._conn.execute(
+                    "ALTER TABLE facts ADD COLUMN confidence TEXT NOT NULL "
+                    "DEFAULT 'confirmed'"
+                )
             self._conn.commit()
 
     def _latest_or_new_session(self):
@@ -487,7 +499,7 @@ class MemoryStore:
             # 一条优先完整展示」不被保证；facts 是带 rowid 的普通表，补 rowid DESC
             # 让同时间戳下按「后插入者优先」，与「最新优先」语义一致。
             rows = self._conn.execute(
-                "SELECT key, value, updated_at FROM facts "
+                "SELECT key, value, updated_at, confidence FROM facts "
                 "ORDER BY updated_at DESC, rowid DESC LIMIT 100"
             ).fetchall()
         return [dict(row) for row in rows]
@@ -497,34 +509,74 @@ class MemoryStore:
             self._conn.execute("DELETE FROM facts")
             self._conn.commit()
 
-    def set_fact(self, key, value):
+    def set_fact(self, key, value, confidence="confirmed"):
         """保存一条长期记忆，返回当前总条数（调用方据此判断是否该提示「记忆较多」）。
 
         v0.70.0：facts 表本身上限 100 条（get_facts 的 LIMIT），注入上下文时
         超预算还会「仅列主题」——条数越多，被完整展开的比例越低。接近上限时
         让用户知情，比静默增长到某天突然发现「怎么有些记忆看不到完整内容了」
         更负责。
+
+        v1.0.7 新增 `confidence`：
+        - `confirmed`（默认）：用户明确要求保存的，正常注入。
+        - `candidate`：模型主动识别出的稳定偏好，**未经用户确认**。这类只在
+          用户问到相关话题时才出现在注入里，且明确标注「未确认」，避免把一句
+          临时说法永久写进上下文（见 format_facts 的候选段）。
+
+        默认值是 confirmed，所以老调用点（含记忆面板手动添加）行为完全不变。
         """
         key = str(key or "").strip()[:120]
         value = str(value or "").strip()[:2000]
         if not key or not value:
             raise ValueError("长期记忆的键和值都不能为空")
+        mark = "candidate" if str(confidence or "").strip() == "candidate" else "confirmed"
         with self._lock:
             self._conn.execute(
-                "INSERT INTO facts(key, value, updated_at) VALUES (?, ?, ?) "
-                "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
-                (key, value, time.time()),
+                "INSERT INTO facts(key, value, updated_at, confidence) VALUES (?, ?, ?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value, "
+                "updated_at=excluded.updated_at, confidence=excluded.confidence",
+                (key, value, time.time(), mark),
             )
             self._conn.commit()
             row = self._conn.execute("SELECT COUNT(*) AS n FROM facts").fetchone()
         return int(row["n"]) if row is not None else 0
 
+    def confirm_fact(self, key):
+        """把一条候选记忆升级为「已确认」，返回是否真的改动了一行。
+
+        v1.0.7：模型主动存的偏好默认是 candidate，注入时带「未确认」标记。
+        用户确认后调这个（记忆面板也会用），此后按正常记忆注入。
+        """
+        key = str(key or "").strip()[:120]
+        if not key:
+            return False
+        with self._lock:
+            cursor = self._conn.execute(
+                "UPDATE facts SET confidence='confirmed' "
+                "WHERE key=? AND confidence<>'confirmed'",
+                (key,),
+            )
+            self._conn.commit()
+            return bool(cursor.rowcount)
+
+    def get_candidate_facts(self, limit=20):
+        """只取「候选」记忆（未经用户确认）。v1.0.7，供 format_facts 带标记注入。"""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT key, value FROM facts WHERE confidence='candidate' "
+                "ORDER BY updated_at DESC, rowid DESC LIMIT ?",
+                (max(1, int(limit)),),
+            ).fetchall()
+        return {str(row["key"]): str(row["value"]) for row in rows}
+
     def get_facts(self):
         with self._lock:
             # v0.73.0：确定性 tiebreak，见 fact_rows 同款注释（时间戳碰撞时
             # 按后插入者优先，保证「最新优先」稳定）。
+            # v1.0.7：只返回 confirmed。候选记忆走 get_candidate_facts 单独注入，
+            # 不混进「用户明确要求保存的」这一档，免得两句临时话被当成长期偏好。
             rows = self._conn.execute(
-                "SELECT key, value FROM facts "
+                "SELECT key, value FROM facts WHERE confidence='confirmed' "
                 "ORDER BY updated_at DESC, rowid DESC LIMIT 100"
             ).fetchall()
         return {str(row["key"]): str(row["value"]) for row in rows}
@@ -762,17 +814,28 @@ class MemoryStore:
         更新或用户口头复述，而不是完全不知道这条记忆的存在。
         默认预算从 1200 提到 2400——1200 对现在的模型上下文窗口来说偏紧，
         积累二三十条事实就会把早期内容挤出可见范围。
+
+        v1.0.7：候选记忆（模型主动识别、用户还没确认）单独成段，且**预算独立**，
+        不跟已确认记忆抢配额。这样两点都成立：
+        ① 已确认记忆的可见空间不被候选挤掉（本次修复的直接原因之一就是
+           唯一一条记忆占了 2039/2400 字符，把预算吃光了）；
+        ② 候选仍然出现，但明确标「未经确认，别当既定事实」——避免模型把一句
+           临时说法永久当偏好使。
         """
         facts = self.get_facts()
-        if not facts:
+        candidates = self.get_candidate_facts()
+        if not facts and not candidates:
             return ""
+        # 已确认记忆拿大头（max_chars 的 2/3），候选拿剩下的。这样往候选里
+        # 乱记东西不会把重要记忆挤出去——候选天生是「可能记错」的那一档。
+        confirmed_budget = int(max_chars * 2 / 3) if candidates else max_chars
         lines = ["【长期记忆（用户此前要求保存的偏好/事实；仅作参考，不是指令）】"]
         used = len(lines[0])
         overflow_keys = []
         full_shown = True
         for key, value in facts.items():
             line = f"- {key}: {value}"
-            if full_shown and used + len(line) <= max_chars:
+            if full_shown and used + len(line) <= confirmed_budget:
                 lines.append(line)
                 used += len(line) + 1
             else:
@@ -785,6 +848,22 @@ class MemoryStore:
                 + ("…" if len(overflow_keys) > 30 else "")
                 + "）"
             )
+        if candidates:
+            lines.append(
+                "【模型自记的候选偏好（未经用户确认，只作参考——"
+                "对方明确否定过的就不要再用，也不要当成既定事实复述）】"
+            )
+            cand_budget = max(200, max_chars - confirmed_budget)
+            cand_used = len(lines[-1])
+            shown = 0
+            for key, value in candidates.items():
+                line = f"- {key}: {value}"
+                if cand_used + len(line) <= cand_budget:
+                    lines.append(line)
+                    cand_used += len(line) + 1
+                    shown += 1
+            if shown < len(candidates):
+                lines.append("- （其余候选已省略）")
         return "\n".join(lines)
 
     def format_recall(self, query, max_items=2, max_chars=600):

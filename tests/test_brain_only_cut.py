@@ -194,9 +194,11 @@ class BrainToolSurfaceTests(unittest.TestCase):
         # v0.81.0 加入 search_content 只读工具（文档正文全文检索）。
         # v0.82.0 加入 list_windows 只读工具 + 4 个键鼠原语动作。
         # v0.84.0 加入 4 个新建文档动作（无新只读工具）→ 69 动作 + 38 只读 = 107。
+        # v1.0.7 加入 confirm_fact 只读性写工具（把候选记忆升级为已确认，
+        # 无新只读诊断工具）→ 69 动作 + 39 只读 = 108。
         # 方法名保留旧名，避免变异脚本按名定位失效。
-        self.assertEqual(len(ai_client.TOOLS), 107)
-        self.assertEqual(len(_tool_names(ai_client.TOOLS)), 107)
+        self.assertEqual(len(ai_client.TOOLS), 108)
+        self.assertEqual(len(_tool_names(ai_client.TOOLS)), 108)
 
     def test_propose_plan_enum_is_full_actions(self):
         spec = next(

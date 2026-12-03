@@ -20,7 +20,7 @@ _CORE = frozenset({
     "propose_plan", "open_app", "focus_app", "start_menu_open",
     "open_file", "open_website", "site_lookup", "web_search", "fetch_page",
     "delegate_cli", "delegate_gui", "delegate_stop", "list_agents",
-    "agent_register", "agent_scan", "remember_fact", "recall_fact",
+    "agent_register", "agent_scan", "remember_fact", "recall_fact", "confirm_fact",
     # v0.95.0：项目记忆是通用能力（和事实记忆同类），不属于某个具体领域。
     "list_projects", "remember_project",
 })

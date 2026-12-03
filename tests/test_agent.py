@@ -309,7 +309,7 @@ class AgentLoopTests(unittest.TestCase):
             def __init__(self):
                 self.facts = {}
 
-            def set_fact(self, key, value):
+            def set_fact(self, key, value, confidence="confirmed"):
                 self.facts[key] = value
                 return len(self.facts)  # v0.70.0：真实实现返回总条数
 
@@ -328,10 +328,69 @@ class AgentLoopTests(unittest.TestCase):
         self.assertEqual(ok, ["记住了"])
         self.assertEqual(store.facts, {"称呼": "叫我老张"})
 
+    def test_remember_fact_defaults_to_candidate(self):
+        """v1.0.7：模型没传 confirmed 时必须存成候选，不能当既定事实。
+
+        这条是整个置信度机制的地基——默认值方向反了，模型随口猜的东西
+        就会变成永久注入的「事实」。宁可多一条待确认，不可多一条假事实。
+        """
+        captured = {}
+
+        class FakeMemory:
+            def set_fact(self, key, value, confidence="confirmed"):
+                captured["confidence"] = confidence
+                return 1
+
+        worker = self._worker(memory_store=FakeMemory())
+        result = worker._remember_fact({"key": "偏好", "value": "喜欢简短"})
+        self.assertTrue(result["ok"])
+        self.assertEqual(captured["confidence"], "candidate")
+        self.assertEqual(result["confidence"], "candidate")
+        self.assertIn("候选", result["note"])
+
+    def test_remember_fact_confirmed_true_writes_confirmed(self):
+        captured = {}
+
+        class FakeMemory:
+            def set_fact(self, key, value, confidence="confirmed"):
+                captured["confidence"] = confidence
+                return 1
+
+        worker = self._worker(memory_store=FakeMemory())
+        result = worker._remember_fact(
+            {"key": "称呼", "value": "叫我老张", "confirmed": True}
+        )
+        self.assertTrue(result["ok"])
+        self.assertEqual(captured["confidence"], "confirmed")
+        self.assertEqual(result["confidence"], "confirmed")
+        self.assertNotIn("候选", result["note"])
+
+    def test_confirm_fact_promotes_and_reports(self):
+        class FakeMemory:
+            def confirm_fact(self, key):
+                return key == "偏好"
+
+        worker = self._worker(memory_store=FakeMemory())
+        ok_result = worker._confirm_fact({"key": "偏好"})
+        self.assertTrue(ok_result["ok"])
+
+        miss = worker._confirm_fact({"key": "不存在"})
+        self.assertFalse(miss["ok"], "确认不到必须如实报错，不能假装成功")
+        self.assertIn("候选记忆", miss["error"])
+
+    def test_confirm_fact_rejects_empty_key(self):
+        class FakeMemory:
+            def confirm_fact(self, key):
+                raise AssertionError("空 key 不该走到存储层")
+
+        worker = self._worker(memory_store=FakeMemory())
+        result = worker._confirm_fact({"key": "   "})
+        self.assertFalse(result["ok"])
+
     def test_remember_fact_warns_when_approaching_limit(self):
         # v0.70.0：接近 100 条上限时（这里 set_fact 返回值模拟 80）提醒用户。
         class FakeMemoryNearLimit:
-            def set_fact(self, key, value):
+            def set_fact(self, key, value, confidence="confirmed"):
                 return 80
 
         worker = self._worker(memory_store=FakeMemoryNearLimit())
@@ -342,7 +401,7 @@ class AgentLoopTests(unittest.TestCase):
 
     def test_remember_fact_no_warning_below_threshold(self):
         class FakeMemoryFarFromLimit:
-            def set_fact(self, key, value):
+            def set_fact(self, key, value, confidence="confirmed"):
                 return 5
 
         worker = self._worker(memory_store=FakeMemoryFarFromLimit())
@@ -396,7 +455,7 @@ class AgentLoopTests(unittest.TestCase):
             def __init__(self):
                 self.facts = {}
 
-            def set_fact(self, key, value):
+            def set_fact(self, key, value, confidence="confirmed"):
                 self.facts[key] = value
                 return len(self.facts)  # v0.70.0：真实实现返回总条数
 

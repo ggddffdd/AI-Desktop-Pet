@@ -540,16 +540,48 @@ class ChatWorker(QThread):
         if any(marker in lowered for marker in sensitive):
             return {"ok": False, "error": "内容可能包含敏感信息，未保存。"}
         try:
-            total = self.memory_store.set_fact(key, value)
-            note = "已保存到本机长期记忆；可在“记忆”窗口查看或删除。"
+            # v1.0.7：confirmed 缺省视为 False —— 模型主动记的默认是候选，
+            # 只有用户明确要求保存时才该是已确认。这个默认值方向很重要：
+            # 猜错的代价是「多一条待确认的候选」（无害，会被标出来），
+            # 而反过来猜错的代价是「把猜的东西当既定事实永久注入」（有害）。
+            confirmed = bool(arguments.get("confirmed", False))
+            total = self.memory_store.set_fact(
+                key, value, confidence="confirmed" if confirmed else "candidate"
+            )
+            if confirmed:
+                note = "已保存到本机长期记忆；可在“记忆”窗口查看或删除。"
+            else:
+                note = (
+                    "已记为候选偏好（未经你确认，我只在相关话题里参考，不会当既定事实）。"
+                    "如果这条记对了，说一声「这条记住」我就转成正式记忆。"
+                )
             # v0.70.0：接近 100 条上限时提醒——越往后存的记忆，越容易因为
             # 注入预算不够被挤到「仅列主题」里，用户应该知道这件事正在发生，
             # 而不是某天突然发现某条记忆「好像看不到完整内容了」。
             if total >= 80:
                 note += f"（当前已保存 {total} 条，较早的记忆在对话里可能只显示主题，不显示完整内容，需要时可以直接问我）"
-            return {"ok": True, "key": key, "note": note}
+            return {"ok": True, "key": key, "confidence": "confirmed" if confirmed else "candidate", "note": note}
         except Exception as exc:
             return {"ok": False, "error": f"保存失败：{exc}"}
+
+    def _confirm_fact(self, arguments):
+        """v1.0.7：把一条候选记忆升级为已确认。"""
+        if self.memory_store is None:
+            return {"ok": False, "error": "本地记忆库当前不可用。"}
+        key = arguments.get("key")
+        if not isinstance(key, str) or not key.strip():
+            return {"ok": False, "error": "key 不能为空。"}
+        key = key.strip()[:120]
+        try:
+            changed = self.memory_store.confirm_fact(key)
+        except Exception as exc:
+            return {"ok": False, "error": f"确认失败：{exc}"}
+        if not changed:
+            return {
+                "ok": False,
+                "error": f"没有找到需要确认的候选记忆「{key}」（可能已经是正式记忆，或 key 记错了）。",
+            }
+        return {"ok": True, "key": key, "note": "已升级为正式记忆，以后按正常记忆参考。"}
 
     def _recall_fact(self, arguments):
         """v0.70.0：按 key 精确查回一条长期记忆的完整内容。
@@ -970,6 +1002,25 @@ class ChatWorker(QThread):
 
                     if name == "remember_fact":
                         result = self._remember_fact(arguments)
+                        if isinstance(result, dict):
+                            result = dict(result)
+                            result.update({
+                                "side_effect": True,
+                                "retryable": False,
+                                "status": "completed" if result.get("ok") else "failed",
+                            })
+                        messages.append({
+                            "role": "tool",
+                            "tool_call_id": call_id,
+                            "content": json.dumps(result, ensure_ascii=False),
+                        })
+                        continue
+
+                    if name == "confirm_fact":
+                        # v1.0.7：候选记忆升级为已确认。是写操作（side_effect），
+                        # 但只改置信度标记、不碰内容，失败也不该重试（key 打错
+                        # 重试还是打错）。
+                        result = self._confirm_fact(arguments)
                         if isinstance(result, dict):
                             result = dict(result)
                             result.update({
