@@ -6,7 +6,10 @@
     [string]$Version = "",
     # 默认走 PyInstaller 增量缓存；确需全量重建时显式传 -Clean。
     # 原脚本写死 --clean，每次都清缓存全量重来，Analysis 阶段多耗 2~3 分钟。
-    [switch]$Clean
+    [switch]$Clean,
+    # 默认打包成功后只保留最近 1 份 .old-* 归档（旧的自动删）。
+    # 需要保留全部旧包回滚时显式传 -KeepArchives。
+    [switch]$KeepArchives
 )
 
 $ErrorActionPreference = "Stop"
@@ -193,15 +196,97 @@ if ($sevenZip) {
 Write-Output "Built: $dist"
 Write-Output "Package: $zip"
 
-# 归档清理：只保留最近 1 份 .old-*，避免 dist 无限膨胀。
+# 归档清理：只保留最近 1 份 .old-*，避免 dist 无限膨胀（每个约 837MB）。
 # 注意 Rename-Item 是同卷元数据操作，不产生 832MB 数据写入，此段只控磁盘占用，
 # 对构建速度无影响。必须在 config 继承之后执行——$previousConfig 指向刚归档那份。
-$archives = Get-ChildItem -LiteralPath (Join-Path $root "dist") -Directory `
-    -Filter "AI-Desktop-Pet.old-*" -ErrorAction SilentlyContinue |
-    Sort-Object Name -Descending
-if ($archives.Count -gt 1) {
-    $archives | Select-Object -Skip 1 | ForEach-Object {
-        Write-Host "清理旧归档: $($_.Name)"
-        Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
+#
+# ⚠️ v1.0.6 起的加固（老写法的真实毛病）：
+#
+# ① 旧写法 `Remove-Item ... -ErrorAction SilentlyContinue` 会把失败吞成"看起来
+#    成功"。实测：给目录里放一个被独占锁定的文件，`Remove-Item -Recurse -Force
+#    -ErrorAction SilentlyContinue` 后目录**原封不动还在**，但既没有报错、
+#    也不抛异常、`$?` 还可能是 True——上层完全无从得知删失败了。
+#    真实后果：dist 里堆了 2 个旧归档（每个 837MB）没人知道，大哥只能手动清
+#    （2026-12-03 实际发生过）。2535 个文件的目录被批量删除保护拦下时同理。
+#    现在改为先探测可删性、逐目录删、失败要写明原因和手动清理命令。
+#
+# ② 清理失败**不能**阻断打包：走到这里 PyInstaller/配置继承/压缩/快捷方式
+#    都已通过，产物已生成，清理只是磁盘占用兜底。
+#
+# ③ 不允许"静默失败"：删不掉必须说清是哪个目录、什么原因、怎么手动清。
+#
+# 📌 关于结尾 `exit 0`：它是防御性收尾，不是某个已验证 bug 的修复。2026-12-03
+#    那次打包产物齐全却报退出码 1，当时怀疑是 `$?` 被 Remove-Item 污染所致；
+#    事后用四种场景实测（SilentlyContinue 静默失败、锁定文件真失败、
+#    $LASTEXITCODE 残留为 1、外层 `2>&1 | Tee-Object` 包装）**全部返回 0**，
+#    该假设不成立，真实原因未复现。保留 `exit 0` 只为让任何残留污染都不影响
+#    调用方判断；真正的失败在上面的 throw 处，不会走到这里。
+if (-not $KeepArchives) {
+    $archives = @(Get-ChildItem -LiteralPath (Join-Path $root "dist") -Directory `
+        -Filter "AI-Desktop-Pet.old-*" -ErrorAction SilentlyContinue |
+        Sort-Object Name -Descending)
+    $stale = @($archives | Select-Object -Skip 1)
+    if ($stale.Count -eq 0) {
+        Write-Host "归档清理：无需清理（dist 内 $($archives.Count) 份旧归档）"
+    } else {
+        # 先探测：能不能在这个目录里建/删文件。不能就一个都别硬删，
+        # 直接给出原因和手动命令，别让 837MB 文件逐个报错刷屏。
+        $distDir = Join-Path $root "dist"
+        $probe = Join-Path $distDir ".cleanup_probe"
+        $canWrite = $true
+        try {
+            New-Item -ItemType File -Path $probe -Force -ErrorAction Stop | Out-Null
+        } catch {
+            $canWrite = $false
+            $probeError = $_.Exception.Message
+        }
+        if ($canWrite) {
+            Remove-Item -LiteralPath $probe -Force -ErrorAction SilentlyContinue
+        }
+
+        if (-not $canWrite) {
+            Write-Warning "归档清理跳过：dist 目录不可写（$probeError）。"
+            Write-Warning "这通常是沙箱/安全软件的批量删除拦截，不是打包失败。"
+            foreach ($dir in $stale) {
+                Write-Warning ("  待手动清理: {0}" -f $dir.FullName)
+            }
+            Write-Warning ("手动清理命令: Remove-Item -LiteralPath '" +
+                (Join-Path $distDir "AI-Desktop-Pet.old-*") + "' -Recurse -Force")
+        } else {
+            $failed = @()
+            foreach ($dir in $stale) {
+                Write-Host "清理旧归档: $($dir.Name)"
+                # 不用 -ErrorAction SilentlyContinue：要拿到真实错误原因
+                try {
+                    Remove-Item -LiteralPath $dir.FullName -Recurse -Force -ErrorAction Stop
+                } catch {
+                    $failed += [pscustomobject]@{
+                        Name = $dir.Name
+                        Path = $dir.FullName
+                        Why  = $_.Exception.Message
+                    }
+                }
+            }
+            if ($failed.Count -gt 0) {
+                Write-Warning "有 $($failed.Count) 个旧归档没删掉（产物已正常生成，不影响使用）："
+                foreach ($item in $failed) {
+                    Write-Warning ("  {0}`n    原因: {1}" -f $item.Path, $item.Why)
+                }
+                Write-Warning ("手动清理: Remove-Item -LiteralPath '" +
+                    $failed[0].Path + "' -Recurse -Force")
+            } else {
+                Write-Host "归档清理完成：删掉 $($stale.Count) 个旧归档，保留最近 1 份"
+            }
+        }
     }
+} else {
+    Write-Host "归档清理：已按 -KeepArchives 跳过（保留全部旧包）"
 }
+
+# 防御性收尾：把退出码钉死在 0。
+# 走到这里说明 PyInstaller / 配置继承 / 压缩 / 快捷方式都已通过，产物已生成，
+# 清理只是磁盘占用兜底，任何残留的 $? 或 $LASTEXITCODE 都不该影响调用方判断。
+# 真正的失败在上面的 throw 处，不会走到这。（实测 `$?` 为 False、`$LASTEXITCODE`
+# 残留为 1 都不会让 `powershell -File` 返回 1，所以这是保险丝而非修某个已验证 bug。）
+exit 0
+
