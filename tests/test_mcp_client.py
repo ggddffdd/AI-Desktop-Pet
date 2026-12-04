@@ -217,6 +217,48 @@ class McpHttpTimeoutHintTests(unittest.TestCase):
         self.assertEqual(r["hint"], "http_timeout")
         self.assertIn("MCP server 调用超时（10s）", r["error"])
 
+    def test_timeout_wording_says_remote_may_have_committed(self):
+        """v1.0.9：超时只说明本地没等到回执，文案必须说清远端可能已完成。"""
+        r = mcp_client._timeout_result(10)
+        self.assertIs(r["timeout"], True)
+        self.assertIn("请求可能已提交", r["error"])
+        self.assertIn("远端仍可能完成", r["error"])
+        self.assertIn("不要直接重试", r["error"])
+        self.assertIn("先核对结果", r["error"])
+
+    def test_both_timeout_paths_share_same_wording(self):
+        """线程回退与常驻会话两条超时路径都不能退回旧含糊文案。"""
+        self.assertIn("请求可能已提交", mcp_client._timeout_result(20)["error"])
+        # _run_in_thread 是 reuse_sessions=false 的回退路径；用确定会超时的协程，
+        # 不用 0.001s 赌线程启动延迟（那样是 race，测试会 intermittently 绿）。
+        import anyio
+        def slow():
+            async def _wait():
+                await anyio.sleep(0.2)
+            return _wait()
+        r = mcp_client._run_in_thread(slow, 0.01)
+        self.assertTrue(r.get("timeout"))
+        self.assertIn("请求可能已提交", r["error"])
+
+    def test_pool_timeout_path_uses_same_wording(self):
+        """默认会话复用路径（_run_in_pool）也必须说清远端可能已提交。"""
+        from unittest.mock import patch
+        class _Future:
+            def result(self, timeout):
+                raise TimeoutError()
+            def done(self):
+                return False
+            def cancel(self):
+                return True
+        class _Portal:
+            def start_task_soon(self, coro_factory):
+                return _Future()
+        with patch.object(mcp_client._POOL, "_ensure_portal", return_value=_Portal()):
+            r = mcp_client._run_in_pool(lambda: None, 5)
+        self.assertTrue(r["timeout"])
+        self.assertIn("请求可能已提交", r["error"])
+        self.assertIn("不要直接重试", r["error"])
+
     def test_sse_timeout_annotated(self):
         r = self._call("sse", dict(_TIMEOUT_RESULT))
         self.assertIn("HTTP 传输", r["error"])

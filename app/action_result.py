@@ -160,6 +160,12 @@ def normalize_action_result(
     按执行结果落地：ui_fill 的 fill_verified、open_chat 的 opened、click_text 的
     点后复扫 verified。标志位必须对机器诚实——恢复逻辑按 verification=="verified"
     判 skip，误报成功会让没做完的步骤被跳过。
+
+    v1.0.9（审核报告 P2）：MCP 超时错误 dict 不再裸 json.dumps。text 改用 error
+    文案（已写明「请求可能已提交」），timeout/hint 进 observation，
+    verification_note 补「结果未知，先核对，不要直接重试」。状态仍是
+    unverifiable——不自动重试、不自动核对，外部工具没有统一核对接口。
+    风险分级不变（全部 high risk、逐项确认），本轮只动文案与状态传递。
     """
     text = ""
     observation: Dict[str, Any] = {}
@@ -226,6 +232,24 @@ def normalize_action_result(
                 if raw.get("stderr"):
                     parts.append("stderr:\n" + str(raw["stderr"]))
                 text = "\n\n".join(parts)
+        elif (str(name or "").startswith("mcp__")
+              and raw.get("ok") is False and "error" in raw):
+            # v1.0.9：MCP 错误回执。裸 json.dumps 会把「请求可能已提交」这句话
+            # 埋在 JSON 里，用户/Agent 只看到一串标点。这里把 error 提成正文，
+            # 超时标志单独留 observation，并在 note 里写明结果未知。
+            # verification 仍由 mcp_bridge 的固定 None 决定（unverifiable），
+            # 不在这里擅自升级成 verified 或 failed。
+            text = str(raw.get("error") or "")
+            observation = {
+                k: raw[k] for k in ("ok", "timeout", "hint", "isError") if k in raw
+            }
+            if raw.get("timeout") is True:
+                warning = (
+                    "结果未知：外部操作可能已生效，不要直接重试，"
+                    "先核对远端状态。"
+                )
+                text = text + "（" + warning + "）"
+                verification_note = (warning + verification_note).strip()
         else:
             text = json.dumps(raw, ensure_ascii=False, default=repr)
     else:

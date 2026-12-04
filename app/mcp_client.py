@@ -434,6 +434,25 @@ def _tail_server_stderr(server: str, limit: int = 900) -> str:
         return ""
 
 
+def _timeout_result(timeout: int) -> Dict[str, Any]:
+    """统一超时返回：请求可能已提交，远端仍可能完成——绝不谎报成「没执行」。
+
+    v1.0.9（审核报告 P2）：超时只说明**本地没等到回执**，不说明远端没做事。
+    cancel() 是尽力清理（anyio#1011 已知限制），外部写入可能仍会落地。
+    文案必须把这件事说透，否则用户看到「超时」会以为没生效、再点一次确认，
+    同一个外部操作就执行了两遍。这里只改文案与状态传递，不自动重试、不自动核对：
+    外部工具没有统一的只读核对接口，盲目核对同样可能触发副作用。
+    """
+    return {
+        "ok": False,
+        "error": (
+            f"MCP server 调用超时（{timeout}s）："
+            "请求可能已提交，远端仍可能完成；不要直接重试，先核对结果"
+        ),
+        "timeout": True,
+    }
+
+
 def _run_in_thread(coro_factory: Callable, timeout: int) -> Any:
     """独立线程里 anyio.run(coro_factory())，主线程 join 等待。绝不在 Qt 主线程跑 loop。
 
@@ -455,7 +474,7 @@ def _run_in_thread(coro_factory: Callable, timeout: int) -> Any:
     t.start()
     t.join(timeout)
     if t.is_alive():
-        return {"ok": False, "error": f"MCP server 调用超时（{timeout}s）", "timeout": True}
+        return _timeout_result(timeout)
     if "error" in box:
         return {"ok": False, "error": "MCP server 调用失败：" + box["error"]}
     return box.get("value")
@@ -746,7 +765,7 @@ def _run_in_pool(coro_factory: Callable, timeout: int) -> Any:
             future.cancel()
         except Exception:
             pass
-        return {"ok": False, "error": f"MCP server 调用超时（{timeout}s）", "timeout": True}
+        return _timeout_result(timeout)
     except BaseException as exc:  # noqa: BLE001 - 外部 server 什么都可能抛
         return {"ok": False, "error": "MCP server 调用失败：" + _describe_exception(exc)}
 

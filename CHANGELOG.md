@@ -1,5 +1,54 @@
 # 更新日志
 
+## v1.0.9 — 2026-12-04 — 审核报告 P2：MCP 超时不再只说「超时」
+
+同一份只读审核报告的 P2：MCP 调用超时后，取消协程只是尽力清理（anyio#1011
+已知限制），远端操作可能仍会完成。报告建议「把超时清楚标成请求可能已提交，
+正在确认结果」，并在界面和 Agent 上下文里持续保留「结果未知」。
+
+按项目纪律先实地核对，判断是：**事实准确，但状态机本来就是对的，缺的是文案与状态传递**。
+
+- `mcp_bridge.py:74-78` 的 verify 固定返回 `None` → MCP 调用从不记 `verified`，
+  不会触发恢复时的 `skip`；
+- 超时结果不自动重试（有副作用的外部调用绝不能重放），报告也承认这点是对的；
+- `agent_runtime.py:388` 把 `unverifiable` + `executed` 判为 `reobserve`，正确。
+
+真正缺口只有两处：文案只说「MCP server 调用超时（20s）」，没说清远端可能已完成；
+`timeout` 标志在 `normalize_action_result` 里被裸 `json.dumps` 埋进文本，机器读不到。
+后果是用户看到「超时」以为没生效、再点一次确认，同一个外部操作就执行两遍。
+
+### 改了什么（严格限定文案与状态传递）
+
+- `app/mcp_client.py`：新增 `_timeout_result()` 统一两条超时路径（线程回退
+  `_run_in_thread` / 默认会话复用 `_run_in_pool`）的返回，文案改为
+  「请求可能已提交，远端仍可能完成；不要直接重试，先核对结果」。
+  保留原「MCP server 调用超时（Ns）」前缀，HTTP 传输的附加说明不变。
+- `app/action_result.py`：MCP 工具的 `{ok:false, error, timeout}` 回执不再裸
+  `json.dumps`——`error` 提成正文，`timeout`/`hint`/`isError` 进 `observation`，
+  note 补「结果未知：外部操作可能已生效，不要直接重试，先核对远端状态」。
+  `verification` 仍是 `unverifiable`，不擅自升级成 `verified`/`failed`。
+  错误回执按工具名限定（`mcp__` 前缀），不误伤 `delegate_gui` 等同名字段。
+
+### 没动什么（大哥拍板）
+
+「全部高风险逐项确认不变」：MCP 工具仍全部 `risk=high`、auto 档不豁免、
+`undoable=False`、verify 固定 `None`。审核报告提的「逐工具元数据分级、给只读
+查询降风险」这条路正式关掉。P2 的服务端幂等键/只读状态核对属元数据范畴，本轮不做。
+
+### 判据
+
+- 改判据不删判据：`test_mcp_client.py` 的 HTTP 超时用例加「请求可能已提交」断言；
+  新增 3 条（统一文案、线程回退路径、默认 pool 路径）。
+- `test_action_result.py` 新增 `McpTimeoutStateTests` 4 条：三处状态传递、
+  普通错误不误报、非 MCP 工具不改写、恢复时 `reobserve` 不 `skip`。
+- `test_v089_mcp_plan.py` 新增 1 条钉住安全规矩未被松动。
+- 变异 `tools/mutation_check_v109.py` **9/9 精准全红且逐字节还原复绿**。
+  9 条分别覆盖：统一文案回退、线程回退路径、默认 pool 路径、错误回执退回裸 JSON、
+  timeout 不进 observation、note 不补警告、普通错误误报结果未知、动作名不限定、
+  以及**松动大哥拍板的安全规矩**（risk 降级）。最后一条专门钉住「只改文案与状态
+  传递」这个边界，防止下一轮拿 P2 当借口动分级。
+- 全量：**2807 passed / 4 skipped / 722 subtests**（新增 8 条判据）。
+
 ## v1.0.8 — 2026-12-04 — 审核报告 P1：窗口还在 ≠ 操作成功
 
 收到一份只读静态审核报告。按项目纪律先拿行号实地核对，**不照单全收**——

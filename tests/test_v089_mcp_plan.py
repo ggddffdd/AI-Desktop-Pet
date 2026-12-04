@@ -122,6 +122,21 @@ class MCPPlanTests(unittest.TestCase):
         self.assertIn("外部工具进计划铁律", prompts.SYSTEM_PROMPT)
         self.assertIn("mcp__ 外部工具", prompts.SYSTEM_PROMPT)
 
+    def test_v109_timeout_change_did_not_relax_mcp_safety(self):
+        """大哥拍板「全部高风险逐项确认不变」——v1.0.9 只改文案和状态传递。"""
+        mcp_bridge.unregister_mcp_tools()
+        mcp_bridge.enable_mcp(_cfg(), transport_factory=_factory())
+        self.assertTrue(capabilities.is_high_risk("mcp__srv__ping"))
+        try:
+            cap = capabilities.registry().get("mcp__srv__ping")
+            self.assertEqual(cap.risk, "high")
+            self.assertFalse(cap.undoable)  # 外部无统一撤销语义，绝不谎报
+            verified, note = cap.verify("mcp__srv__ping", {})
+            self.assertIsNone(verified)    # 没有本地验证器，不谎报 verified
+            self.assertIn("无本地验证手段", note)
+        finally:
+            mcp_bridge.unregister_mcp_tools()
+
 
 if __name__ == "__main__":
     unittest.main()

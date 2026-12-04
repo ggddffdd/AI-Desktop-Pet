@@ -224,5 +224,67 @@ class ContractIntegrityTests(unittest.TestCase):
             ActionResult("x", "y", verification="perhaps")
 
 
+class McpTimeoutStateTests(unittest.TestCase):
+    """v1.0.9：MCP 超时的「结果未知」必须进 UI 文本、observation 与 Agent note。
+
+    审核报告 P2：超时后远端可能仍完成。状态机本来就对（unverifiable → reobserve、
+    不自动重放），缺的是把这件事说清楚、且让机器也能读到。
+    """
+
+    def _err(self, name="mcp__srv__delete_file", **kw):
+        raw = {
+            "ok": False,
+            "error": (
+                "MCP server 调用超时（20s）：请求可能已提交，远端仍可能完成；"
+                "不要直接重试，先核对结果"
+            ),
+            "timeout": True,
+        }
+        raw.update(kw)
+        return normalize_action_result(
+            name, raw, verified=None,
+            verification_note="外部 MCP 工具无本地验证手段，以调用返回为准",
+        )
+
+    def test_timeout_carries_unknown_state_into_text_observation_and_note(self):
+        ar = self._err(hint="http_timeout")
+        self.assertEqual(ar.verification, "unverifiable")
+        self.assertEqual(ar.to_legacy()[1], "unknown")  # 绝不报 completed
+        self.assertIn("请求可能已提交", ar.text)
+        self.assertIn("结果未知", ar.text)
+        self.assertIn("不要直接重试", ar.text)
+        self.assertIs(ar.observation["timeout"], True)
+        self.assertIs(ar.observation["ok"], False)
+        self.assertEqual(ar.observation["hint"], "http_timeout")
+        self.assertIn("结果未知", ar.verification_note)
+        self.assertIs(ar.to_event()["observation"]["timeout"], True)
+
+    def test_non_timeout_mcp_error_has_no_unknown_warning(self):
+        """普通错误（参数错等）不该喊「结果未知」——没发起请求就别吓人。"""
+        ar = normalize_action_result(
+            "mcp__srv__x", {"ok": False, "error": "参数错误"}, verified=None)
+        self.assertEqual(ar.text, "参数错误")
+        self.assertNotIn("结果未知", ar.text)
+        self.assertEqual(ar.verification, "unverifiable")
+        self.assertNotIn("timeout", ar.observation)
+
+    def test_non_mcp_dict_still_json_dumped(self):
+        """限定动作名：别的工具返回的 ok/error 字段不能被改写成 MCP 文案。"""
+        ar = self._err(name="delegate_cli")
+        self.assertTrue(ar.text.startswith("{"))
+        self.assertNotIn("结果未知", ar.text)
+
+    def test_unverifiable_mcp_result_not_skipped_on_recovery(self):
+        """超时步骤恢复时只能 reobserve，绝不能当成功跳过。"""
+        from app.agent_runtime import _advice_from_state
+        advice = _advice_from_state(
+            [{"source_index": 0, "tool": "mcp__srv__delete_file"}],
+            {0: "idem-key"},
+            {0: {"execution_status": "executed", "verification": "unverifiable"}},
+            {},
+        )
+        self.assertEqual(advice[0]["action"], "reobserve")
+
+
 if __name__ == "__main__":
     unittest.main()
