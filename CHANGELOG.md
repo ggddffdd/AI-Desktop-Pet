@@ -1,5 +1,78 @@
 # 更新日志
 
+## v1.0.8 — 2026-12-04 — 审核报告 P1：窗口还在 ≠ 操作成功
+
+收到一份只读静态审核报告。按项目纪律先拿行号实地核对，**不照单全收**——
+报告抓到了一个真漏洞，也有两处说过了头。
+
+### 报告说对了什么
+
+P1 的链路是真的，行号都对得上：
+
+- `app/ui_actions.py:1874` 的 `_verify_window_still_there()` 只核对窗口指纹就返回
+  `True`；`ui_click`、`ui_select`、鼠标五动作、`send_hotkey` 都复用它；
+- `main.py:1192` 拿到 `verified=True` → `action_result.py:208` 映射成
+  `verification="verified"`；
+- `agent_runtime.py:388` 把 `verified` 判为 `skip`。
+
+**「点击没生效，但窗口还在 → 记为成功 → 恢复时跳过」这条链成立。**
+
+### 报告说过头的两处
+
+1. **`ui_fill` 那条只说对一半**。报告说「读回失败时只追加提示、不降级」。实际
+   `fill_verified=False`（读回不一致）**早就**降级成 `failed`，有判据钉着
+   （`test_action_result.py:76`）；真正漏的只有 `fill_verified=None`（读回失败）这一支。
+   两种边界被混着说了。
+2. **「截图本身不要自动等同于成功」在代码里不成立**。`_capture_evidence()` 只把截图
+   放进 `evidence` 留证，没有任何地方读图片判成功。报告把截图当成了隐含判据。
+
+真正的病根不是验证器不知道，而是：**note 对人诚实（「控件内部状态变化无法自动断言」），
+`verified=True` 对机器不诚实**。人看到了警告，恢复逻辑只看标志位。
+
+### 修法（严格限定在 P1，MCP 那部分单独一轮）
+
+**验证器层（`app/ui_actions.py`）**：`verify` 只拿得到输入参数，拿不到执行结果。
+所以「窗口还在」只能证明只读动作确实读到了东西：
+
+- 有副作用的动作（`ui_click` / `ui_select` / 鼠标五动作 / `send_hotkey` / `ui_fill` /
+  `open_chat_conversation` / `click_text_in_window`）统一返回 `None`（unverifiable），
+  并把「窗口还在不代表动作生效」写进 note；
+- **只读动作**（`read_ui_tree` / `diagnose_uia` / `find_text_on_screen` /
+  `ui_read_control`）保留 `verified=True`——没副作用、窗口在就是读到了，不一刀切；
+- 窗口指纹核对失败仍是明确失败 `False`，不混成「无法断言」。
+
+**归一化层（`app/action_result.py`）**：真正的后置证据都在执行结果里，这里落地三态：
+
+- `fill_verified=None` → `unverifiable`（原来只加提示不改标志位）；
+- `fill_verified=True` → `verified`（读回一致是实测证据，别误伤真成功的填写）；
+- `click_text_in_window` 点后复扫：`True` → `verified`，`False` / `"partial"` →
+  `unverifiable`（没认出期望文字、或画面变了但没指定期望，都只是未确认）；
+- `open_chat_conversation` / `search_chat_conversation`：`opened=True` → `verified`，
+  否则 `unverifiable`。证据字段限定动作名，不误伤 `delegate_gui` 等带同名字段的结果。
+
+### 为什么 P2 本轮不动
+
+报告的 P2（MCP 超时后远端仍可能完成）事实准确，但已有正确处置：`mcp_bridge.py` 的
+验证器固定返回 `None`，MCP 调用从来不会被记为 `verified`，不会触发恢复时的 `skip`；
+超时也不自动重试。实际影响是「用户可能重复下令」，是 UX 和信息传递问题，
+不是状态机正确性 bug。另外「全部高风险逐项确认」是大哥拍板的规矩，
+要改得先动规矩，不在本轮顺手改。
+
+### 验证
+
+- 新增判据 10 条：`test_action_result.py` 7 条（**改判据不删判据**——
+  `test_fill_verified_none_note` 保留 note 断言、加状态断言）、
+  `test_ui_actions.py` 新增 `VerifyPostconditionTests` 3 条。
+- **两条旧判据按语义变更改写，不删**：`test_action_evidence.py` 的
+  `test_ui_fill_without_expected_value_is_unknown_not_false` 测试名一直写着
+  unknown、旧断言却是 `True`，改成断言 `None`（名副其实）；
+  `test_desktop_control.py` 的 `test_verify_still_there` 从 `assertTrue` 改成
+  `assertIsNone`，并补「不代表动作生效」的 note 断言，测试名保留。
+- 变异 `tools/mutation_check_v108.py` **8/8 精准全红且逐字节还原复绿**。
+  8 条分别覆盖：验证器回退、只读动作误伤、读回失败/成功两向、点后复扫未确认、
+  会话未打开、证据字段不限定动作名。
+- 全量：**2799 passed / 4 skipped / 722 subtests**。
+
 ## v1.0.7 — 2026-12-03 — 小伴记不住以前说过的事：写入几乎从不触发
 
 大哥的原话是「小伴记不住以前说过的事」。查下来不是架构不够，是**三层都在漏**，

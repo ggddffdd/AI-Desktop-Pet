@@ -252,7 +252,10 @@ class VerifyContractTests(unittest.TestCase):
              patch.object(ui_actions, "psutil", _fake_psutil()):
             verified, _note = ui_actions.verify(
                 "ui_fill", {**_fake_fp_value(), "locator": {"name": "x"}})
-        self.assertIs(verified, True)  # 窗口级复核（读回已在 execute 完成）
+        # v1.0.8（改判据不删判据）：测试名一直写着 unknown，旧断言却是 True。
+        # verify 拿不到执行时的读回结论，窗口还在不能算填写成功——归一化层按
+        # fill_verified 落地三态。这里钉住「verify 如实说无法断言」。
+        self.assertIsNone(verified)
 
     def test_ui_fill_document_control_gets_unsaved_flag_caveat(self):
         """v0.94.0：Document 类型控件（典型如 Win11 记事本主编辑区）直写后，

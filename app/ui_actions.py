@@ -1870,77 +1870,88 @@ _EXECUTORS = {
 # ---- verify 各动作 -------------------------------------------------------
 # 约定与其他能力模块一致：返回 (verified, note)。
 # verified: True = 后验条件确认达成；False = 确认未达成；None = 无法自动断言。
+#
+# v1.0.8（审核报告 P1）：verify 只拿得到**输入参数 value**，看不到执行结果。
+# 所以「目标窗口还在」只能证明只读动作确实读到了东西，不能证明有副作用的动作
+# （点击 / 快捷键 / 填写 / 鼠标）真的生效——窗口没关 ≠ 操作成功。这类动作一律
+# 返回 None（unverifiable）；真正的后置证据在执行结果里，由
+# app.action_result.normalize_action_result 按 fill_verified / opened /
+# 点后复扫结论落地。标志位必须对机器诚实，不能只靠 note 对人诚实。
 
 def _verify_window_still_there(value):
-    """复核目标窗口仍在；控件动作只做到"没把窗口弄丢"这一层。"""
+    """只读动作的后验：目标窗口仍在 = 确实读到了。有副作用的动作不用这个。"""
     try:
         fp = _check_fingerprint(value)
-        return True, f"目标窗口【{fp['title']}】仍在（控件内部状态变化无法自动断言）"
+        return True, f"目标窗口【{fp['title']}】仍在（只读动作，读取成功）"
     except Exception as exc:
         return False, f"复核失败：{exc}"
+
+
+def _verify_no_postcondition(value):
+    """有副作用但拿不到后置证据：如实返回无法自动断言，不把窗口还在当成功。
+
+    窗口指纹核对失败是明确失败（目标已变化，动作不可能作用在预期对象上）；
+    窗口仍在则只说明没弄丢目标，动作是否生效无从断言 → None。
+    """
+    try:
+        fp = _check_fingerprint(value)
+    except Exception as exc:
+        return False, f"复核失败（目标窗口已变化）：{exc}"
+    return None, (
+        f"目标窗口【{fp['title']}】仍在，但这不代表动作生效；"
+        "没有后置条件证据，不自动判定为完成"
+    )
 
 
 def _verify_hotkey(value):
-    try:
-        fp = _check_fingerprint(value)
-        return True, f"快捷键已发送，目标窗口【{fp['title']}】仍在"
-    except Exception as exc:
-        return False, f"复核失败：{exc}"
+    """快捷键是否生效无法自动断言——窗口还在不代表应用接受了它。"""
+    return _verify_no_postcondition(value)
 
 
 def _verify_ui_fill(value):
-    """ui_fill 复核：窗口指纹核对。
+    """填写是否生效由执行时的读回比对（fill_verified）判定，不看窗口。
 
-    控件级读回比对已在 execute 阶段完成（fill_verified），这里不再按
-    locator 重新定位——填写后 Edit 控件的 UIA name 会变成新文本，旧
-    locator 大概率找不到控件，硬找只会制造假失败。
+    控件级读回比对已在 execute 阶段完成；填写后 Edit 控件的 UIA name 会变成
+    新文本，旧 locator 大概率找不到控件，硬找只会制造假失败。这里返回 None，
+    归一化层按执行结果里的 fill_verified 落地 True/False/None 三态。
     """
-    try:
-        fp = _check_fingerprint(value)
-        return True, f"目标窗口【{fp['title']}】仍在；写入结果以执行时读回验证为准"
-    except Exception as exc:
-        return False, f"复核失败：{exc}"
+    return _verify_no_postcondition(value)
 
 
 def _verify_open_chat_conversation(value):
-    """后验：窗口仍在 + 执行时记下的标题栏验收结论（现场读回，不重扫）。
+    """会话是否真打开由执行时标题栏读回（opened/title_note）判定，不看窗口。
 
-    执行阶段已把点击后的标题带识别结果写进返回的 opened/title_note。这里只复核
-    窗口没丢，并如实转述那次读回——不重扫画面，避免"验收时又被别的操作切走"造成假失败。
+    执行阶段已把点击后的标题带识别结果写进返回值。verify 拿不到那份执行结果，
+    所以这里返回 None，由归一化层按 opened 落地——不能因窗口没关就记成功。
     """
-    try:
-        fp = _check_fingerprint(value)
-    except Exception as exc:
-        return False, f"复核失败：{exc}"
-    return True, f"目标窗口【{fp['title']}】仍在；会话打开状态以执行时标题栏读回为准"
+    return _verify_no_postcondition(value)
 
 
 def _verify_click_text_in_window(value):
-    """后验：窗口仍在 + 执行时记下的点后核对结论（现场读回，不重扫）。"""
-    try:
-        fp = _check_fingerprint(value)
-    except Exception as exc:
-        return False, f"复核失败：{exc}"
-    return True, f"目标窗口【{fp['title']}】仍在；点击效果以执行时复扫核对结论为准"
+    """点击效果由执行时点后复扫（verified/verify_note）判定，不看窗口。"""
+    return _verify_no_postcondition(value)
 
 
 _VERIFIERS = {
     "send_hotkey": _verify_hotkey,
+    # 只读动作：没有副作用，窗口还在 = 确实读到了，保留 verified
     "read_ui_tree": _verify_window_still_there,
     "diagnose_uia": _verify_window_still_there,
     "find_text_on_screen": _verify_window_still_there,
+    "ui_read_control": _verify_window_still_there,
+    # 有副作用：窗口还在 ≠ 操作生效。verify 看不到执行结果，一律先落 None，
+    # 由归一化层读执行证据（fill_verified / opened / 点后 verified）定三态。
     "open_chat_conversation": _verify_open_chat_conversation,
     "search_chat_conversation": _verify_open_chat_conversation,
     "click_text_in_window": _verify_click_text_in_window,
-    "ui_read_control": _verify_window_still_there,
-    "ui_click": _verify_window_still_there,
-    "ui_select": _verify_window_still_there,
+    "ui_click": _verify_no_postcondition,
+    "ui_select": _verify_no_postcondition,
     "ui_fill": _verify_ui_fill,
-    "mouse_click": _verify_window_still_there,
-    "mouse_scroll": _verify_window_still_there,
-    "mouse_drag": _verify_window_still_there,
-    "mouse_double_click": _verify_window_still_there,
-    "mouse_right_click": _verify_window_still_there,
+    "mouse_click": _verify_no_postcondition,
+    "mouse_scroll": _verify_no_postcondition,
+    "mouse_drag": _verify_no_postcondition,
+    "mouse_double_click": _verify_no_postcondition,
+    "mouse_right_click": _verify_no_postcondition,
 }
 
 

@@ -281,6 +281,62 @@ class CapabilityRegistrationTests(unittest.TestCase):
             self.assertIn(name, specs)
 
 
+class VerifyPostconditionTests(unittest.TestCase):
+    """v1.0.8 审核报告 P1：verify 只拿输入参数，窗口还在不等于动作生效。
+
+    改坏必红：有副作用的动作必须返回 None（unverifiable），只读动作保留 True。
+    真正的后置证据由归一化层按执行结果落地（见 test_action_result.py）。
+    """
+
+    def _value(self, **overrides):
+        base = {"hwnd": 12345, "pid": 4321, "process": "notepad.exe",
+                "title": "记事本 - 测试.txt"}
+        base.update(overrides)
+        return base
+
+    def _verify(self, name, value=None):
+        gui, proc = _fake_win32()
+        with patch.object(ui_actions, "win32gui", gui), \
+             patch.object(ui_actions, "win32process", proc), \
+             patch.object(ui_actions, "psutil", _fake_psutil()):
+            return ui_actions.verify(name, value or self._value())
+
+    def test_side_effect_actions_are_unverifiable_even_when_window_alive(self):
+        for name in (
+            "ui_click", "ui_select", "ui_fill", "send_hotkey",
+            "mouse_click", "mouse_scroll", "mouse_drag",
+            "mouse_double_click", "mouse_right_click",
+            "click_text_in_window", "open_chat_conversation",
+            "search_chat_conversation",
+        ):
+            with self.subTest(name=name):
+                verified, note = self._verify(name)
+                self.assertIsNone(
+                    verified,
+                    f"{name} 窗口还在就被记 verified —— 正是审核报告 P1 的误报",
+                )
+                self.assertIn("不代表动作生效", note)
+
+    def test_readonly_actions_keep_verified_when_window_alive(self):
+        for name in ("read_ui_tree", "diagnose_uia",
+                     "find_text_on_screen", "ui_read_control"):
+            with self.subTest(name=name):
+                verified, note = self._verify(name)
+                self.assertIs(verified, True,
+                              f"{name} 是只读动作，读到东西就该 verified")
+
+    def test_window_gone_is_explicit_failure(self):
+        """目标窗口变化是明确失败（False），不是"无法断言"（None）。"""
+        gui, proc = _fake_win32()
+        with patch.object(ui_actions, "win32gui", gui), \
+             patch.object(ui_actions, "win32process", proc), \
+             patch.object(ui_actions, "psutil", _fake_psutil()):
+            verified, note = ui_actions.verify(
+                "ui_click", self._value(title="另一个窗口"))
+        self.assertIs(verified, False)
+        self.assertIn("复核失败", note)
+
+
 class UiaFallbackTests(unittest.TestCase):
     """UIA 失败不静默降级到坐标：必须抛错，且错误信息提示手动操作。"""
 

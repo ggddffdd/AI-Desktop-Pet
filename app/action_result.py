@@ -152,7 +152,14 @@ def normalize_action_result(
     reobserve。已执行但验证失败仍保持 "executed"（副作用可能已发生，禁止重放）。
 
     ``fill_verified``（ui_actions 读回结论）在 observation 里单独保留：
-    False 时 verification 降级为 failed——读回不一致就是验证失败，不能再算通过。
+    False 时 verification 降级为 failed——读回不一致就是验证失败，不能再算通过；
+    None（读回失败）同样降级为 unverifiable——验证不了不等于成功（v1.0.8）。
+
+    v1.0.8（审核报告 P1）：capabilities.verify 只拿得到**输入参数**，看不到执行
+    结果，所以有副作用的动作不再凭「窗口还在」记 verified。真正的后置证据在这里
+    按执行结果落地：ui_fill 的 fill_verified、open_chat 的 opened、click_text 的
+    点后复扫 verified。标志位必须对机器诚实——恢复逻辑按 verification=="verified"
+    判 skip，误报成功会让没做完的步骤被跳过。
     """
     text = ""
     observation: Dict[str, Any] = {}
@@ -180,9 +187,28 @@ def normalize_action_result(
                     text = warning + text  # v0.12.0 行为：警告必须进结果文本
                     verification_note = warning + verification_note
                 elif fill is None:
+                    # v1.0.8：原来只追加提示不改标志位——人看到警告，机器仍拿到
+                    # verified=True，恢复时会把没验证的填写判成 skip。这里补降级。
+                    verified = None
                     warning = "读回验证无法自动完成，请目视核对。"
                     text = text + "（" + warning + "）"
                     verification_note = verification_note or warning
+                elif fill is True:
+                    # 读回一致是执行阶段的实测证据（读回文本 == 写入文本）。
+                    # verify 看不到它，这里按证据保留 verified，别误伤真成功的填写。
+                    verified = True
+            # v1.0.8：点后复扫 / 标题栏读回的结论也只在执行结果里，verify 看不到。
+            # 只有观察到预期文本/状态变化才记 verified；"画面变了但没指定期望"、
+            # "没认出期望文字" 都只是未确认，不能算成功。
+            if name == "click_text_in_window" and "verified" in raw:
+                post = raw.get("verified")
+                if post is True:
+                    verified = True
+                elif post is False or post == "partial":
+                    verified = None
+            if (name in ("open_chat_conversation", "search_chat_conversation")
+                    and "opened" in raw):
+                verified = True if raw.get("opened") is True else None
         elif "message" in raw:
             text = str(raw.get("message") or "")
             # 派单回执（delegate_cli）：真实 stdout/stderr 与状态字段必须带回，

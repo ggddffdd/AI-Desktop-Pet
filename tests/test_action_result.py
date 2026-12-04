@@ -87,6 +87,71 @@ class NormalizeTests(unittest.TestCase):
         ar = normalize_action_result(
             "ui_fill", {"summary": "已填写", "fill_verified": None}, verified=True)
         self.assertIn("目视核对", ar.verification_note)
+        # v1.0.8（改判据不删判据）：原来这条只钉住 note，机器仍拿到 verified=True。
+        # 读回失败就是没验证，必须降级——否则恢复时会把没验证的填写判成 skip。
+        self.assertEqual(ar.verification, "unverifiable")
+        self.assertFalse(ar.ok)
+
+    def test_fill_verified_true_stays_verified_without_verify_flag(self):
+        """改坏必红：读回一致是实测证据，verify 拿不到它也不能误降级真成功的填写。"""
+        ar = normalize_action_result(
+            "ui_fill", {"summary": "已填写", "fill_verified": True}, verified=None)
+        self.assertEqual(ar.verification, "verified")
+        self.assertTrue(ar.ok)
+
+    def test_click_text_post_verify_false_is_unverifiable(self):
+        """改坏必红：点后没认出期望文字 = 未确认，不能算成功。"""
+        ar = normalize_action_result(
+            "click_text_in_window",
+            {"summary": "已点击", "verified": False, "verify_note": "画面没有变化"},
+            verified=True,
+        )
+        self.assertEqual(ar.verification, "unverifiable")
+        self.assertFalse(ar.ok)
+
+    def test_click_text_post_verify_partial_is_unverifiable(self):
+        """改坏必红：画面变了但没指定期望文字 = 弱核对，效果未定，不算成功。"""
+        ar = normalize_action_result(
+            "click_text_in_window",
+            {"summary": "已点击", "verified": "partial", "verify_note": "文字有变化"},
+            verified=True,
+        )
+        self.assertEqual(ar.verification, "unverifiable")
+
+    def test_click_text_post_verify_true_is_verified(self):
+        """点后复扫唯一命中期望文字 = 强核对，可以记 verified。"""
+        ar = normalize_action_result(
+            "click_text_in_window",
+            {"summary": "已点击", "verified": True, "verify_note": "出现目标文字"},
+            verified=None,
+        )
+        self.assertEqual(ar.verification, "verified")
+
+    def test_other_action_opened_field_not_treated_as_chat_evidence(self):
+        """改坏必红：opened 证据只属于会话动作，别误伤派单等带同名字段的结果。"""
+        ar = normalize_action_result(
+            "delegate_gui", {"summary": "已派单", "opened": False}, verified=True)
+        self.assertEqual(ar.verification, "verified",
+                         "非会话动作的 opened 字段不该被当成打开失败")
+
+    def test_chat_not_opened_is_unverifiable(self):
+        """改坏必红：标题栏没读到会话名 = 没确认打开，窗口还在也不算成功。"""
+        ar = normalize_action_result(
+            "open_chat_conversation",
+            {"summary": "已点击会话", "opened": False, "title_note": "标题栏复核失败"},
+            verified=True,
+        )
+        self.assertEqual(ar.verification, "unverifiable")
+        self.assertFalse(ar.ok)
+
+    def test_chat_opened_is_verified(self):
+        """标题栏读回确认会话名 = 强证据，可以记 verified。"""
+        ar = normalize_action_result(
+            "open_chat_conversation",
+            {"summary": "已打开会话", "opened": True, "title_note": "读到会话标题"},
+            verified=None,
+        )
+        self.assertEqual(ar.verification, "verified")
 
     def test_delegate_receipt_carries_stdout_and_status(self):
         """P0-1：派单回执的真实 stdout/退出码必须进文本与 observation，不能只剩一句话。"""

@@ -294,8 +294,11 @@ class MousePrimitiveExecuteTests(_CoordMixin, unittest.TestCase):
     def test_verify_still_there(self):
         with patch.object(ui_actions, "_check_fingerprint", return_value=dict(_FP)):
             verified, note = ui_actions.verify("mouse_scroll", dict(_FP))
-        self.assertTrue(verified)
+        # v1.0.8（改判据不删判据）：窗口还在只说明没弄丢目标，滚动是否生效
+        # 无法自动断言，必须是 unverifiable，不能记成功。note 仍要报出窗口名。
+        self.assertIsNone(verified)
         self.assertIn("记事本", note)
+        self.assertIn("不代表动作生效", note)
 
 
 class WiringTests(unittest.TestCase):
