@@ -27,6 +27,9 @@ def _tree(source, prefix):
 datas = [
     (os.path.join(ROOT, "config.example.json"), "."),
     (os.path.join(ROOT, "README.md"), "."),
+    # v1.0.11 补漏：CHANGELOG 在仓库根目录、不在 docs/ 下，原来只收 _tree("docs")
+    # 导致包内无版本文件；load_version() 读它取版本号，补进来让包可自证版本。
+    (os.path.join(ROOT, "CHANGELOG.md"), "."),
 ]
 datas += _tree("pets", "pets")
 datas += _tree("models", "models")

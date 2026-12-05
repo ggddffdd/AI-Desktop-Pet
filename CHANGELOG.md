@@ -1,5 +1,20 @@
 # 更新日志
 
+## v1.0.11 打包补漏 — 2026-12-06 — CHANGELOG 进包，包可自证版本
+
+打包复盘时发现 `packaging/AI-Desktop-Pet.spec` 的 `datas` 只收 `_tree("docs")`，
+而 `CHANGELOG.md` 在**仓库根目录**——1.0.11 zip 全包 2928 条目里搜
+`changelog` 零命中。`load_version()` 从 CHANGELOG 顶部读版本号，包内没有
+就返回 `unknown`。此前「包内验证过版本号 1.0.11」其实是在源码目录跑的
+（`load_version('.')`），是假验证；包内字节码真验证（`_pyz_loader`）覆盖不到
+data 文件，所以没抓到。
+
+修法：`datas` 补一行 `(os.path.join(ROOT, "CHANGELOG.md"), ".")`，让打包物
+自带版本文件。判据 `tests/test_changelog_in_pack.py` 从 spec 源码**实时抽取**
+声明（不另抄），断言放包根、源文件存在、顶部版本可解析；变异
+`tools/mutation_check_v1112.py` 两条（删声明 / 目标改 docs）改坏必红、还原复绿。
+不改产品行为，沿用 v1.0.11 版本号。
+
 ## v1.0.11 — 2026-12-06 — 本机应用库：co / Coze / 扣子 都能打开
 
 大哥反馈「有必要做个软件库，不然直接没办法用」，附真机对话：说「打开 co」，
