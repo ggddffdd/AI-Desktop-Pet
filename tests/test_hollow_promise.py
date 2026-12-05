@@ -582,5 +582,49 @@ class HollowV1100OpenAppRegressionTests(unittest.TestCase):
         self.assertIn("_HOLLOW_CLAIM_WORDS + _HOLLOW_CLAIM_WORDS_V1100", src)
 
 
+class HollowV1111AppCatalogRegressionTests(unittest.TestCase):
+    """v1.0.11：2026-12-06 真机实录——大哥说「打开 co」，模型又冒出
+    「现在补调打开应用工具」「我现在真正执行打开」「按你给的准确应用名
+    再试一次」三个新说法，绕过 v1.0.10 词表。本组钉住真机原句，并防
+    如实承认/正常澄清被误伤。
+    """
+
+    REAL_STALL_PATCH = (
+        "我先按你点名的“Coze.exe”查本机 Agent/应用候选；如果确实存在，再走"
+        "打开确认，不会先凭空启动。我没有发起任何操作。现在补调打开应用工具。"
+    )
+    REAL_STALL_EXEC = "我现在真正执行打开：\n操作请求未通过安全检查：没有在本机找到叫「Coze」的应用"
+    REAL_STALL_RETRY = "我直接按你给的准确应用名再试一次。"
+
+    def test_real_v1111_stalls_detected(self):
+        for text in (self.REAL_STALL_PATCH, self.REAL_STALL_EXEC, self.REAL_STALL_RETRY):
+            self.assertTrue(ai_client._looks_like_hollow_promise(text), text)
+
+    def test_new_variants_detected(self):
+        for text in ("这就补调打开应用工具。", "马上补调工具。",
+                     "我现在真正发起。", "这就真正执行打开扣子。",
+                     "我按你给的准确应用名操作。"):
+            self.assertTrue(ai_client._looks_like_hollow_promise(text), text)
+
+    def test_honest_admission_and_clarification_not_flagged(self):
+        """「没有发起」「没有调用工具」是如实承认，不带新 claim 词就放行。"""
+        for text in (
+            "我没有发起任何操作。现在需要你在候选里点一个准确名字：扣子还是豆包？",
+            "抱歉刚才只是口头说了，实际没有调用工具。",
+            "本机没找到叫 Coze 的应用，请确认应用名或给我准确路径。",
+            "确认一下：要打开的是扣子吗？",
+            "我再试一次打开，先查一下本机有没有装。",  # 正常「再试」不带 claim 词
+        ):
+            self.assertFalse(ai_client._looks_like_hollow_promise(text), text)
+
+    def test_word_table_declared_and_wired_v1111(self):
+        from app.brain import hollow_promise as hp
+        self.assertIn("现在补调", hp._HOLLOW_CLAIM_WORDS_V1111)
+        self.assertIn("现在真正执行", hp._HOLLOW_CLAIM_WORDS_V1111)
+        self.assertIn("按你给的准确", hp._HOLLOW_CLAIM_WORDS_V1111)
+        src = open(hp.__file__, encoding="utf-8").read()
+        self.assertIn("_HOLLOW_CLAIM_WORDS_V1100 + _HOLLOW_CLAIM_WORDS_V1111", src)
+
+
 if __name__ == "__main__":
     unittest.main()

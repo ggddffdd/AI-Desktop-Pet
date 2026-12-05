@@ -274,6 +274,18 @@ def list_start_menu_apps(query="", limit=40):
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 50:
         raise ValueError("应用数量必须在 1 到 50 之间")
     folded = query.strip().casefold()
+    # v1.0.11：别名反查——用户说 coze，本机快捷方式叫「扣子」，纯子串匹配
+    # 查不到。只在「查询词完整等于某个别名」时展开整组；且查询词本身至少 3
+    # 字符——否则 co 这种短别名会把 AgnesCode/Copilot 全部匹配出来（误伤）。
+    from . import app_catalog
+    match_terms = {folded} if folded else set()
+    if folded and len(folded) >= 3:
+        for group in app_catalog.APP_ALIASES.values():
+            stems = {app_catalog._strip_exe(term).casefold() for term in group}
+            if folded in stems:
+                # 展开时也丢弃 ≤2 字符的短别名（co/qq 之类），否则会
+                # 连带匹配出一堆无关应用；长别名（coze/doubao）才展开。
+                match_terms.update(t for t in stems if len(t) >= 3)
     items = [
         {
             "id": item["id"],
@@ -282,7 +294,10 @@ def list_start_menu_apps(query="", limit=40):
             "source": item["source"],
         }
         for item in _scan_start_menu()
-        if not folded or folded in item["name"].casefold() or folded in item["target"].casefold()
+        if not folded or any(
+            term in item["name"].casefold() or term in item["target"].casefold()
+            for term in match_terms
+        )
     ]
     return {
         "apps": items[:limit],

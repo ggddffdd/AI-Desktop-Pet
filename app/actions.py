@@ -108,14 +108,20 @@ def _validate_open_app(key):
     for akey, (atitle, _exe) in APPS.items():
         if name == atitle:
             return f"打开应用：{atitle}", akey
-    from . import app_discovery
-    hit = app_discovery.find_app(name)
+    from . import app_catalog
+    hit = app_catalog.resolve(name)
     if hit is None:
+        # v1.0.11：查不到时把候选列出来，让模型照着让用户点名，
+        # 不再空抛「没找到」逼它自己嘴炮补台。候选只有可读名，不含路径。
+        candidates = app_catalog.suggest_candidates(name)
+        hint = ("；本机相似应用：" + "、".join(candidates)) if candidates else ""
         raise ValueError(
             f"没有在本机找到叫「{name}」的应用（已查开始菜单、桌面快捷方式、"
-            "系统应用注册表和 PATH）；请确认应用名称，或先安装它"
+            "系统应用注册表和 PATH）" + hint +
+            "；请从候选里点一个准确名字，或确认已安装该应用"
         )
     title, _launcher = hit
+    # 别名（coze/扣子）解析到的真实名字回写缓存键，执行阶段按同一键复核。
     _DISCOVERED_APPS[lower] = hit
     return f"打开应用：{title}", lower
 
@@ -127,7 +133,9 @@ def _resolve_open_app(key):
     from . import app_discovery
     hit = _DISCOVERED_APPS.get(key)
     if hit is None:
-        hit = app_discovery.find_app(key)
+        # v1.0.11：与校验阶段同源，别名（coze/扣子）在执行阶段同样能解析。
+        from . import app_catalog
+        hit = app_catalog.resolve(key)
         if hit is None:
             raise ValueError("找不到这个应用，启动已取消")
     # v0.53.0（B9）：执行前再复核一次启动目标，缓存/注册表被改也不能
