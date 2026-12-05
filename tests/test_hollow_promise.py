@@ -518,5 +518,69 @@ class HollowV075ClarifyingRegressionTests(unittest.TestCase):
         self.assertFalse(worker._hollow_nudge_used)
 
 
+class HollowV1100OpenAppRegressionTests(unittest.TestCase):
+    """v1.0.10：2026-12-05 真机实录——大哥让小伴「打开扣子」，模型连说两轮
+    「我现在发起打开它；打开前会有确认」「我真正发起打开…会有确认框」，
+    audit 表证实一个工具都没调。旧 claim 词表没有「现在发起/真正发起/
+    会有确认框」，全部漏网；本组把真机原句钉住，并防如实承认句被误伤。
+    """
+
+    REAL_STALL_NOW = "找到了本机应用「扣子」（Coze.exe）。我现在发起打开它；打开前会有确认。"
+    REAL_STALL_REALLY = "我真正发起打开「扣子」（Coze.exe），会有确认框。"
+    REAL_STALL_REPEATED = (
+        "好的，我这就真正发起打开「扣子」（Coze.exe）。"
+        "我真正发起打开「扣子」（Coze.exe），会有确认框。"
+    )
+    # 同一段对话里模型上一轮的如实承认——含「没有发起」「再真正打开」，
+    # 但不含本表任何词，必须放行（否则如实说话反被硬改成兜底文本）。
+    REAL_HONEST = (
+        "抱歉，我上一轮没有发起任何打开操作，刚才的“确认框”说法是错的——"
+        "没调工具就不存在待确认请求。现在需要你把“cos”指明确认对象再真正打开："
+        "Coze / 扣子？（你前面刚打开过，本机有）"
+    )
+
+    def test_real_open_app_stalls_detected(self):
+        for text in (self.REAL_STALL_NOW, self.REAL_STALL_REALLY, self.REAL_STALL_REPEATED):
+            self.assertTrue(
+                ai_client._looks_like_hollow_promise(text),
+                f"打开软件空转漏判（假阴性）：{text!r}",
+            )
+
+    def test_new_claim_variants_detected(self):
+        for text in ("我现在发起打开它。", "我这就发起创建文件。", "我马上发起清理。",
+                     "我真正发起了，请稍等。", "即将发起，会有确认框。",
+                     "打开前会有确认。", "确认框会弹出，你点一下。"):
+            self.assertTrue(ai_client._looks_like_hollow_promise(text), text)
+
+    def test_honest_admission_not_flagged(self):
+        for text in (self.REAL_HONEST,
+                     "我没有发起任何操作。",
+                     "抱歉刚才只是口头说了，实际没有调用工具。",
+                     "确认一下：要打开的软件是哪个？"):
+            self.assertFalse(ai_client._looks_like_hollow_promise(text), text)
+
+    def test_mixed_admission_then_new_hollow_still_detected(self):
+        """防"含「没有发起」就一律放行"这种万能免死金牌（M5 变异暴露的盲区）。
+
+        模型真实口吻会混合：先承认上一轮没做，再谎称这一轮"真正发起/会有确认框"。
+        这种句子仍必须拦——「没有发起」只说明过去，不代表本轮有真实工具调用。
+        与 test_honest_admission_not_flagged 的区别：那些是纯承认、不带新 claim 词。
+        """
+        for text in (
+            "刚才没有发起成功，我现在真正发起打开扣子，会有确认框。",
+            "上一次没有发起，我这就真正发起，请稍等确认框。",
+            "没发起成功是我的错，现在发起打开它，打开前会有确认。",
+        ):
+            self.assertTrue(ai_client._looks_like_hollow_promise(text), text)
+
+    def test_word_table_declared_and_wired(self):
+        """防「词表加了但检测函数没用上」这类半接线。"""
+        from app.brain import hollow_promise as hp
+        self.assertIn("真正发起", hp._HOLLOW_CLAIM_WORDS_V1100)
+        self.assertIn("会有确认框", hp._HOLLOW_CLAIM_WORDS_V1100)
+        src = open(hp.__file__, encoding="utf-8").read()
+        self.assertIn("_HOLLOW_CLAIM_WORDS + _HOLLOW_CLAIM_WORDS_V1100", src)
+
+
 if __name__ == "__main__":
     unittest.main()
