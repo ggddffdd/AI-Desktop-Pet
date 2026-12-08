@@ -192,12 +192,14 @@ MUTATIONS = [
     # ---- B11：嘴炮检测顺序 ----
     {
         "name": "V. 谎称「请在确认框确认」不再优先判空转",
-        "file": "app/ai_client.py",
-        # 函数 v0.48 之后从 ai_client.py 搬到 app/brain/hollow_promise.py，
-        # 且中间插进了 v0.75 的「澄清句放行」分支。锚原文里紧跟的
-        # `if len(t) > 400:` 已不挨着，必须换成现在真正接在后面的那段注释+分支。
+        "file": "app/brain/hollow_promise.py",
+        # v1.0.18 修锚：判定函数早已从 ai_client.py 搬到 app/brain/hollow_promise.py，
+        # 且词表扩成三段拼接（_HOLLOW_CLAIM_WORDS + _V1100 + _V1111），
+        # 原单行锚 0 命中 → 变异失效。锚换成现在真实的多行形态，意图不变。
         "old": (
-            '    if any(c in t for c in _HOLLOW_CLAIM_WORDS):\n'
+            '    if any(c in t for c in (\n'
+            '        _HOLLOW_CLAIM_WORDS + _HOLLOW_CLAIM_WORDS_V1100 + _HOLLOW_CLAIM_WORDS_V1111\n'
+            '    )):\n'
             '        return True\n'
             '    # v0.75.0 误伤收窄：向用户提问/请用户决定的澄清句不是空转（它在等用户回答），\n'
             '    # 即便含未来时态计划句也放行。放在「谎称已发起」之后——那是真谎言，先拦。\n'
@@ -212,11 +214,13 @@ MUTATIONS = [
     },
     {
         "name": "W. 谎称待确认先过篇幅关（长文本放行）",
-        "file": "app/ai_client.py",
+        "file": "app/brain/hollow_promise.py",
         # 同 V：函数已搬到 app/brain/hollow_promise.py。本条要把「篇幅关」挪到
         # 「谎称判定」之前，等于让长文本先被放行。
         "old": (
-            '    if any(c in t for c in _HOLLOW_CLAIM_WORDS):\n'
+            '    if any(c in t for c in (\n'
+            '        _HOLLOW_CLAIM_WORDS + _HOLLOW_CLAIM_WORDS_V1100 + _HOLLOW_CLAIM_WORDS_V1111\n'
+            '    )):\n'
             '        return True\n'
             '    # v0.75.0 误伤收窄：向用户提问/请用户决定的澄清句不是空转（它在等用户回答），\n'
             '    # 即便含未来时态计划句也放行。放在「谎称已发起」之后——那是真谎言，先拦。\n'
@@ -228,7 +232,9 @@ MUTATIONS = [
         "new": (
             '    if len(t) > 400:  # MUTATION：篇幅关提到谎称判定之前\n'
             '        return False\n'
-            '    if any(c in t for c in _HOLLOW_CLAIM_WORDS):\n'
+            '    if any(c in t for c in (\n'
+            '        _HOLLOW_CLAIM_WORDS + _HOLLOW_CLAIM_WORDS_V1100 + _HOLLOW_CLAIM_WORDS_V1111\n'
+            '    )):\n'
             '        return True\n'
             '    if _defers_to_user(t):\n'
             '        return False\n'

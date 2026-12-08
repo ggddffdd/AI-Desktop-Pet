@@ -20,17 +20,26 @@ MUTATIONS = [
         "old": '    if len(name) > 64 or _APP_NAME_FORBIDDEN_RE.search(name):',
         "new": '    if False:\n        pass  # MUTATION',
         "tests": [
-            "tests.test_actions.ActionValidationTests.test_open_app_rejects_path_like_name",
-            # 上面那条用例的非法样本在发现层原本就查不到，删掉格式校验它照样抛
-            # ValueError（变异改坏仍绿）。补的这条把发现层打桩成"什么都能找到"，
-            # 格式校验才成为唯一拦截点，改坏必红。
+            # v1.0.18 修判据登记（不是删判据）：
+            # `test_open_app_rejects_path_like_name` 用的非法样本（带路径/控制字符/
+            # 超长串）**在发现层本来就查不到**，所以把格式校验整段删掉它照样抛
+            # ValueError——它天生抓不住这条变异，登记在这里只会让本脚本恒 FAIL。
+            # 脚本注释当年就论证过这件事，但没落实到 tests 列表；v1.0.18 真跑
+            # v022 才发现「这个脚本在当前代码下从来没 PASS 过」。
+            # 该用例本身保留在 tests/test_actions.py 里（它仍独立验证「查不到的应用
+            # 如实拒绝」），只是不再充当本条变异的判据。真正盯住格式校验的是下面这条。
             "tests.test_actions.ActionValidationTests.test_open_app_rejects_path_like_name_even_if_discoverable",
         ],
     },
     {
         "name": "B. 找到应用也报找不到（发现层被无视）",
         "file": "app/actions.py",
-        "old": '    hit = app_discovery.find_app(name)\n    if hit is None:',
+        # v1.0.18 修锚：v1.0.11 引入本机应用库后，actions.py 的发现层从
+        # `app_discovery.find_app(name)` 换成 `app_catalog.resolve(name)`
+        # （app_catalog 内部仍 `find = finder or app_discovery.find_app`，
+        # 所以原两条 tests 的 patch 依旧生效、不是靠本机装了微信）。
+        # 原锚 0 命中 → 变异意图不变，锚换成现在真正的发现层调用。
+        "old": '    hit = app_catalog.resolve(name)\n    if hit is None:',
         "new": '    hit = None  # MUTATION: 发现结果被丢弃\n    if hit is None:',
         "tests": [
             "tests.test_actions.ActionValidationTests.test_open_app_resolves_discovered_app",

@@ -22,8 +22,14 @@ MUTATIONS = [
         "id": "M1",
         "desc": "归因写入 _cleanup_preview（武装清理清单）——最该被抓住的违规",
         "file": "app/environment.py",
-        "old": '        "armed_cleanup": False,\n',
-        "new": '        "armed_cleanup": True,\n',
+        # v1.0.18 修锚：v1.0.17 抽出 recycle_bin_usage() 后，environment.py 里
+        # 出现第二处 8 空格缩进的 `"armed_cleanup": False,`（212 行回收站 / 307 行归因），
+        # 原锚命中 2 次 → 定位器判不唯一、该变异直接失效（等于 v1.0.14 最硬的护栏
+        # 闸门被自己人拆了）。锚必须带上归因独有的下一行 `sections` 才能唯一。
+        "old": '        "armed_cleanup": False,\n'
+               '        "sections": sections,\n',
+        "new": '        "armed_cleanup": True,\n'
+               '        "sections": sections,\n',
     },
     {
         "id": "M2",

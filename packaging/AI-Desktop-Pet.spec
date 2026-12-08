@@ -58,6 +58,10 @@ hiddenimports = [
     "edge_tts",
     # send2trash 由 actions._trash_file 延迟导入，静态扫描扫不到，显式收录
     "send2trash",
+    # v1.0.18：app.proc_snapshot 由 environment._snapshot_cpu_percent 在函数内
+    # 延迟导入（失败要能静默回退 psutil，所以不能提到模块顶层），显式收录，
+    # 否则包内体检会悄悄退回慢路径。同 send2trash 的教训。
+    "app.proc_snapshot",
     # v0.54.0 network_diag.listening_ports 内延迟导入，显式收录确保进包
     "psutil",
     # v0.79.0 精确音量：system_volume 内延迟导入 pycaw，静态扫描扫不到，

@@ -50,8 +50,14 @@ MUTATIONS = [
     {
         "name": "D. 发送前不再校验目标窗口在前台",
         "file": "app/ui_actions.py",
-        "old": '    _ensure_foreground(fp["hwnd"])\n    send_keys(sequence)\n',
-        "new": '    send_keys(sequence)  # MUTATION\n',
+        # v1.0.18 修锚：v1.0.15 在 _ensure_foreground 与 send_keys 之间插进了
+        # `frame_baseline = _capture_baseline(fp["hwnd"])`（动作前抓基线），
+        # 原两行连排的锚不再连续 → 0 命中失效。锚必须覆盖现在真实的三行。
+        "old": ('    _ensure_foreground(fp["hwnd"])\n'
+                '    frame_baseline = _capture_baseline(fp["hwnd"])\n'
+                '    send_keys(sequence)\n'),
+        "new": ('    frame_baseline = _capture_baseline(fp["hwnd"])\n'
+                '    send_keys(sequence)  # MUTATION：不再校验前台\n'),
         "tests": [f"{T_HOTKEY}.HotkeyGateTests.test_execute_refuses_when_another_window_is_foreground"],
     },
     {
