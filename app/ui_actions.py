@@ -67,7 +67,7 @@ try:
 except ImportError:  # pragma: no cover
     psutil = None
 
-from . import environment, ocr, screen_text, uia_guidance, coord_guard
+from . import environment, frame_stability, ocr, screen_text, uia_guidance, coord_guard
 
 # 可注入几何探针：测试用它替换真实 ctypes 采集；真机保持 None 走 coord_guard.win32_probe。
 _coord_probe = None
@@ -597,12 +597,80 @@ def _is_password_control(control):
 
 # ---- 截图留证 ------------------------------------------------------------
 
-def _capture_evidence(hwnd):
-    """动作后截目标窗口，返回内存 data URL；失败不阻断动作，只记录原因。"""
+def _capture_baseline(hwnd):
+    """动作前基线（只读、不落盘）。失败返回 None，绝不阻断动作。
+
+    连抓两帧：如果**动作前**两帧就已经不同，说明窗口本身在动（视频播放、
+    加载动画、轮播图）。这类窗口动作后等"画面静下来"必然超时，实测抖音
+    播放时 1.2 秒抓了 8 帧仍不稳定——所以记下 ``dynamic``，动作后不再白等。
+
+    返回 ``{"frame": str, "dynamic": bool}``。
+    """
     try:
-        return {"ok": True, "image": environment._capture_window_data_url(hwnd)}
+        first = environment._capture_window_data_url(hwnd)
+        second = environment._capture_window_data_url(hwnd)
+    except Exception:
+        return None
+    return {
+        "frame": first,
+        "dynamic": not frame_stability.frames_identical(first, second),
+    }
+
+
+def _capture_evidence(hwnd, baseline=None):
+    """动作后截目标窗口，返回内存 data URL；失败不阻断动作，只记录原因。
+
+    v1.0.15：不再「点完立刻拍」——先等画面稳定（连续两帧像素一致）再取帧，
+    避免拍到界面还没刷新的中间态。超时也照常返回最后一帧并如实标
+    ``stable=False``，**绝不卡死动作**。
+
+    ``baseline`` 是 ``_capture_baseline()`` 的返回值（dict）或 None：
+    - 有基线 → 顺带报 ``screen_changed`` / ``changed_ratio``；
+    - 基线标了 ``dynamic`` → 窗口本身在动，**不再白等稳定**，只抓一帧；
+    - ``screen_changed_reliable`` 如实说明这个信号能不能用来判断动作生效：
+      画面没静下来时前后差异没有信息量（动态画面恒为 True），绝不假装可靠。
+    """
+    baseline_frame = None
+    dynamic = False
+    if isinstance(baseline, dict):
+        baseline_frame = baseline.get("frame")
+        dynamic = bool(baseline.get("dynamic"))
+    try:
+        if dynamic:
+            waited = {
+                "ok": True,
+                "frame": environment._capture_window_data_url(hwnd),
+                "stable": False,
+                "frames": 1,
+                "waited_ms": 0,
+                "error": None,
+            }
+        else:
+            waited = frame_stability.wait_for_stable(
+                lambda: environment._capture_window_data_url(hwnd))
     except Exception as exc:
         return {"ok": False, "reason": f"{type(exc).__name__}: {exc}"}
+    if not waited.get("ok"):
+        return {"ok": False, "reason": str(waited.get("error") or "截图失败")}
+    evidence = {
+        "ok": True,
+        "image": waited["frame"],
+        "stable": bool(waited.get("stable")),
+        "frames": int(waited.get("frames") or 0),
+        "waited_ms": int(waited.get("waited_ms") or 0),
+    }
+    if dynamic:
+        evidence["dynamic_window"] = True
+    if baseline_frame:
+        diff = frame_stability.compare_frames(baseline_frame, waited["frame"])
+        evidence["screen_changed"] = diff["screen_changed"]
+        evidence["changed_ratio"] = diff["changed_ratio"]
+        # 画面没静下来（或尺寸变了算不出占比）时，这个差异不能用来判动作生效。
+        evidence["screen_changed_reliable"] = bool(
+            evidence["stable"] and diff["changed_ratio"] is not None)
+        if diff.get("reason"):
+            evidence["diff_note"] = diff["reason"]
+    return evidence
 
 
 # ---- validate 各动作 -----------------------------------------------------
@@ -985,13 +1053,14 @@ def _coord_execute_common(value, action_label, do_action):
                 raise ValueError(f"执行前 {key} 坐标复核失败：{reason}")
     elif _geometry_available():
         raise ValueError("缺少屏幕几何基线，拒绝裸坐标动作")
+    frame_baseline = _capture_baseline(fp["hwnd"])
     do_action()
     return {
         "summary": action_label.format(points="、".join(
             f"{k} ({pt['x']}, {pt['y']})" for k, pt in _coord_points_in_value(value)
         ), title=fp["title"]),
         "window": fp,
-        "evidence": _capture_evidence(fp["hwnd"]),
+        "evidence": _capture_evidence(fp["hwnd"], baseline=frame_baseline),
     }
 
 
@@ -1200,11 +1269,12 @@ def _execute_send_hotkey(value):
         raise ValueError("快捷键与确认时不一致，已取消")
     # 按键只发给前台窗口：目标不在前台就不发，绝不打到用户正在用的别的窗口。
     _ensure_foreground(fp["hwnd"])
+    frame_baseline = _capture_baseline(fp["hwnd"])
     send_keys(sequence)
     return {
         "summary": f"已发送快捷键 {value.get('keys')} 到【{fp['title']}】",
         "window": fp,
-        "evidence": _capture_evidence(fp["hwnd"]),
+        "evidence": _capture_evidence(fp["hwnd"], baseline=frame_baseline),
     }
 
 
@@ -1280,6 +1350,7 @@ def _execute_ui_read_control(value):
 
 def _execute_ui_click(value):
     fp = _check_fingerprint(value)
+    frame_baseline = _capture_baseline(fp["hwnd"])
     with _uia_context():
         control, summary = _find_control(
             fp["hwnd"], value.get("locator") or {}, "ui_click", fp.get("process")
@@ -1295,13 +1366,14 @@ def _execute_ui_click(value):
         "window": fp,
         "control": summary,
         "activate_method": method,
-        "evidence": _capture_evidence(fp["hwnd"]),
+        "evidence": _capture_evidence(fp["hwnd"], baseline=frame_baseline),
     }
 
 
 def _execute_ui_select(value):
     """选择菜单项/树节点/表格行：执行时再核一次类型白名单，防定位漂移。"""
     fp = _check_fingerprint(value)
+    frame_baseline = _capture_baseline(fp["hwnd"])
     with _uia_context():
         control, summary = _find_control(
             fp["hwnd"], value.get("locator") or {}, "ui_select", fp.get("process")
@@ -1322,7 +1394,7 @@ def _execute_ui_select(value):
         "window": fp,
         "control": summary,
         "activate_method": method,
-        "evidence": _capture_evidence(fp["hwnd"]),
+        "evidence": _capture_evidence(fp["hwnd"], baseline=frame_baseline),
     }
 
 
@@ -1340,6 +1412,7 @@ def _same_edit_text(readback, written):
 
 def _execute_ui_fill(value):
     fp = _check_fingerprint(value)
+    frame_baseline = _capture_baseline(fp["hwnd"])
     with _uia_context():
         control, summary = _find_control(
             fp["hwnd"], value.get("locator") or {}, "ui_fill", fp.get("process")
@@ -1393,7 +1466,7 @@ def _execute_ui_fill(value):
         "control": summary,
         "value_written": text,
         "fill_verified": fill_verified,
-        "evidence": _capture_evidence(fp["hwnd"]),
+        "evidence": _capture_evidence(fp["hwnd"], baseline=frame_baseline),
         "unsaved_flag_caveat": unsaved_flag_caveat,
     }
 
@@ -1465,11 +1538,12 @@ def _execute_mouse_click(value):
         raise ValueError("缺少屏幕几何基线，拒绝裸坐标点击")
     from pywinauto.mouse import click
 
+    frame_baseline = _capture_baseline(fp["hwnd"])
     click(coords=(int(value["x"]), int(value["y"])))
     return {
         "summary": f"已在 ({value['x']}, {value['y']}) 点击【{fp['title']}】",
         "window": fp,
-        "evidence": _capture_evidence(fp["hwnd"]),
+        "evidence": _capture_evidence(fp["hwnd"], baseline=frame_baseline),
     }
 
 
@@ -1650,6 +1724,8 @@ def _execute_click_text_in_window(value):
 
     # 3) 下发左键单击（只读观察类步骤一律不走到这里）
     from pywinauto.mouse import click
+
+    frame_baseline = _capture_baseline(fp["hwnd"])
     click(coords=(x, y))
 
     # 4) 复扫核对（最多 3 次，间隔 0.5s；认不出就如实未确认，不无限重试、不谎报）
@@ -1684,7 +1760,7 @@ def _execute_click_text_in_window(value):
         "votes": found["votes"],
         "expect_text": value.get("expect_text") or "",
         "window": fp,
-        "evidence": _capture_evidence(fp["hwnd"]),
+        "evidence": _capture_evidence(fp["hwnd"], baseline=frame_baseline),
     }
 
 
@@ -1763,6 +1839,7 @@ def _execute_open_chat_conversation(value):
         raise ValueError(f"会话位置被几何护栏拒绝：{reason}；没有点击任何东西")
     from pywinauto.mouse import click
 
+    frame_baseline = _capture_baseline(fp["hwnd"])
     click(coords=(x, y))
 
     # 点开后复扫「画面顶部会话标题带」（客户区上 18% 全宽）：微信把当前会话名显示在
@@ -1799,7 +1876,7 @@ def _execute_open_chat_conversation(value):
         "seen_text": best["text"],
         "center": {"x": x, "y": y},
         "window": fp,
-        "evidence": _capture_evidence(fp["hwnd"]),
+        "evidence": _capture_evidence(fp["hwnd"], baseline=frame_baseline),
         "title_note": title_note,
     }
 
@@ -1840,6 +1917,7 @@ def _execute_search_chat_conversation(value):
     from pywinauto.keyboard import send_keys
     from . import system_actions
 
+    frame_baseline = _capture_baseline(fp["hwnd"])
     click(coords=(bx, by))
     time.sleep(0.3)
 
@@ -1909,7 +1987,7 @@ def _execute_search_chat_conversation(value):
         "seen_text": best["text"],
         "center": {"x": x, "y": y},
         "window": fp,
-        "evidence": _capture_evidence(fp["hwnd"]),
+        "evidence": _capture_evidence(fp["hwnd"], baseline=frame_baseline),
         "title_note": title_note,
     }
 
