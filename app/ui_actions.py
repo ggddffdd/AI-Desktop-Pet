@@ -501,6 +501,67 @@ def _value_pattern(control):
         return None
 
 
+def _invoke_pattern(control):
+    """兼容 pywinauto 两代接口：iface_invoke 可能是属性，也可能是方法。
+
+    控件不支持 InvokePattern 时返回 None（调用方据此回退 click_input）。
+
+    注意：不能只靠 ``getattr(control, "iface_invoke", None)``——getattr 的默认值
+    只吸收 AttributeError，而 pywinauto 对不支持该 pattern 的控件抛的是
+    ``NoPatternInterfaceError``（真机实测计算器 37 个可点控件里有 1 个如此）。
+    不吸收这个异常会让不支持 Invoke 的控件直接报错崩溃，而不是回退 click_input。
+    """
+    try:
+        raw = getattr(control, "iface_invoke", None)
+    except Exception:
+        return None
+    if raw is None:
+        return None
+    try:
+        pattern = raw() if callable(raw) else raw
+    except Exception:
+        return None
+    if pattern is None:
+        return None
+    try:
+        if not hasattr(pattern, "Invoke"):
+            return None
+    except Exception:
+        return None
+    return pattern
+
+
+def _activate_control(control, action_label):
+    """激活一个已定位的控件，返回实际使用的方式。
+
+    v1.0.13 无感化：优先 InvokePattern.Invoke()——它直接触发控件默认动作，
+    **不移动真实鼠标光标**，用户正在用的鼠标不会被拉走（真机实测：click_input
+    会把光标从 (873,1173) 拉到 (406,601)，Invoke 光标不动）。
+
+    控件不支持 Invoke、或 Invoke 调用失败时，回退 click_input()（真实点击），
+    并把回退原因记进 _swallow_log，便于排查为何走了回退路径。
+
+    注意：Invoke 不能消除焦点抢占——目标应用被触发时通常会自己激活到前台，
+    这是 Windows 应用自身行为（真机实测绕过 pywinauto 直接调
+    iface_invoke.Invoke() 仍会自激活），不是本项目能修的。
+    """
+    pattern = _invoke_pattern(control)
+    if pattern is not None:
+        try:
+            pattern.Invoke()
+            return "invoke"
+        except Exception:
+            _swallow_log.warning(
+                "ui_actions._activate_control: InvokePattern.Invoke failed, "
+                "falling back to click_input (action=%s)", action_label, exc_info=True,
+            )
+    try:
+        control.click_input()
+    except Exception as exc:
+        raise RuntimeError(f"{action_label}控件失败：{exc}") from exc
+    return "click_input"
+
+
 def _read_control_text(control):
     """读控件当前文字：Edit/地址栏的 name 常是标签，真实值在 ValuePattern。"""
     text = ""
@@ -1224,13 +1285,16 @@ def _execute_ui_click(value):
             fp["hwnd"], value.get("locator") or {}, "ui_click", fp.get("process")
         )
         try:
-            control.click_input()
+            method = _activate_control(control, "点击")
+        except RuntimeError:
+            raise
         except Exception as exc:
             raise RuntimeError(f"点击控件失败：{exc}") from exc
     return {
         "summary": f"已点击控件 {summary['name'] or summary['auto_id'] or '#' + str(summary['index'])}",
         "window": fp,
         "control": summary,
+        "activate_method": method,
         "evidence": _capture_evidence(fp["hwnd"]),
     }
 
@@ -1245,7 +1309,9 @@ def _execute_ui_select(value):
         if _is_password_control(control):
             raise ValueError("拒绝选择密码/验证码/支付类控件")
         try:
-            control.click_input()
+            method = _activate_control(control, "选择")
+        except RuntimeError:
+            raise
         except Exception as exc:
             raise RuntimeError(f"选择控件失败：{exc}") from exc
     return {
@@ -1255,6 +1321,7 @@ def _execute_ui_select(value):
         ),
         "window": fp,
         "control": summary,
+        "activate_method": method,
         "evidence": _capture_evidence(fp["hwnd"]),
     }
 
