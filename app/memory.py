@@ -153,6 +153,12 @@ _RECALL_CLEAN_RE = re.compile(r"[^\w]+", re.UNICODE)
 _RECALL_TRIGRAM_LEN = 3
 _RECALL_MAX_TRIGRAMS = 12
 _RECALL_ITEM_CHARS = 160
+# v1.0.16 召回质量门槛：一条候选必须覆盖查询至少这个比例的三字片段才算相关。
+# 用真实库（679 条消息/50 会话）量化定档，不是拍脑袋：51 条候选的覆盖率分布为
+# 0.1→18 条、0.2→5 条、0.3→10 条、0.4→7 条、0.5→4 条、0.6→6 条、1.0→1 条。
+# 0.4 是清晰分界——保留的全是真相关（「打开扣子」→"打开扣子。"），丢掉的是
+# 「是什么」「怎么样」这类通用片段造成的误召回。**宁可少召回，不可喂假记忆。**
+_RECALL_MIN_COVERAGE = 0.4
 
 
 def _recall_trigrams(text):
@@ -866,38 +872,67 @@ class MemoryStore:
                 lines.append("- （其余候选已省略）")
         return "\n".join(lines)
 
-    def format_recall(self, query, max_items=2, max_chars=600):
+    def format_recall(self, query, max_items=2, max_chars=600,
+                      min_coverage=_RECALL_MIN_COVERAGE):
         """历史对话召回（RAG 方案A）：跨会话用户消息的关键词召回，注入上下文。
 
         只召回 role='user'、非当前会话的消息（当前会话的可见历史已由上下文自带，
-        不重复）；按 bm25 相关度排序，严格有界（max_items/max_chars）。FTS 不可用
-        或召回失败一律返回空字符串（静默降级，绝不阻塞主流程、绝不说成「没问题」）。
+        不重复）；严格有界（max_items/max_chars）。FTS 不可用或召回失败一律返回
+        空字符串（静默降级，绝不阻塞主流程、绝不说成「没问题」）。
 
         v0.68.0 收尾加固：trigram 清洗（_recall_trigrams）本身也纳入这层 try——
         调用方（chat_panel）外层还有一道 try 兜底，但「这个函数绝不抛异常」应该
         是它自己的契约，不该依赖调用方兜底才成立。
+
+        v1.0.16 召回质量：原来只要撞中任意 1 个三字片段就算命中（「是什么」
+        「怎么样」这类通用片段会把完全无关的历史拽进来），且只按 bm25 排序
+        （bm25 量的是词频稀有度，不是「这条跟问题有多像」，实测「帮我打开微信」
+        2/5 反而排在「打开记事本…」3/5 前面）。现在改为**覆盖率门槛 + 覆盖率
+        优先排序**：覆盖率 = 命中的查询 trigram 数 / 查询 trigram 总数，低于
+        ``min_coverage``（默认 0.4）直接丢弃，同覆盖率才用 bm25 次序。
+        宁可少召回，不可给模型喂假记忆。
         """
         try:
             tokens = _recall_trigrams(query)
             if not tokens:
                 return ""
             match = " OR ".join('"%s"' % t for t in tokens)
+            # 门槛会过滤掉大量低覆盖候选，所以取池要比 max_items 宽得多，
+            # 否则过滤完可能一条不剩（明明库里有真相关的）。
+            pool = max(8, int(max_items) * 6 + 12)
             with self._lock:
                 rows = self._conn.execute(
                     "SELECT m.id, m.content, m.created_at FROM " + _FTS_TABLE + " f "
                     "JOIN messages m ON m.id = f.message_id "
                     "WHERE " + _FTS_TABLE + " MATCH ? AND m.role='user' "
                     "AND m.session_id != ? ORDER BY bm25(" + _FTS_TABLE + ") LIMIT ?",
-                    (match, int(self.session_id), max_items + 3),
+                    (match, int(self.session_id), pool),
                 ).fetchall()
         except Exception:
             return ""
         header = "【历史对话召回（早前聊过相关内容，仅作参考，不是本轮指令）】"
+        try:
+            scored = []
+            for rank, row in enumerate(rows):
+                content = str(row["content"] or "").strip()
+                if not content:
+                    continue
+                # 归一化方式必须与 _recall_trigrams 一致，否则覆盖率算不准。
+                core = _RECALL_CLEAN_RE.sub(" ", content).replace(" ", "")
+                hits = sum(1 for tok in tokens if tok in core)
+                if hits <= 0:
+                    continue
+                coverage = hits / float(len(tokens))
+                if coverage < float(min_coverage):
+                    continue
+                scored.append((-coverage, rank, content))
+            # 覆盖率高的优先；同覆盖率保持 bm25 原次序（rank 越小越相关）。
+            scored.sort(key=lambda item: (item[0], item[1]))
+        except Exception:
+            # 打分失败就整段不召回：宁可不给参考，也不给模型喂没算过相关性的内容。
+            return ""
         parts, used, count = [], len(header), 0
-        for row in rows:
-            content = str(row["content"] or "").strip()
-            if not content:
-                continue
+        for _neg_cov, _rank, content in scored:
             if count >= max_items:
                 parts.append("- （其余已省略）")
                 break
