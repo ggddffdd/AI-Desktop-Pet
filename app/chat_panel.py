@@ -1386,6 +1386,15 @@ class ChatPanel(QWidget):
             refused = int(getattr(self.worker, "last_refused_actions", 0) or 0)
             self._finish_task("incomplete", f"用户拒绝了 {refused} 项操作，本次没有执行任何动作")
             self.append_status(f"⚠ {refused} 项操作被拒绝，本次没有执行任何动作，任务记为「未完成」")
+        elif bool(getattr(self.worker, "last_hollow_blocked", False)):
+            # v1.0.12：嘴炮被硬拦——整轮零工具调用，催办过一次仍空转，收尾文本已被
+            # 强制改成「我没有发起任何操作」。台账不能因为「有文字收尾」就记已完成。
+            self._finish_task("incomplete", "模型口头承诺要操作但整轮没有调用任何工具")
+            self.append_status("⚠ 模型没有调用任何工具，任务记为「未完成」")
+        elif bool(getattr(self.worker, "last_actionless_claim", False)):
+            # v1.0.12：整轮零工具调用、零动作，却说「已创建/已打开/搞定」。
+            self._finish_task("incomplete", "模型声称已完成，但整轮没有调用任何工具")
+            self.append_status("⚠ 模型声称已完成却没有调用任何工具，任务记为「未完成」")
         else:
             self._finish_task("completed")
         self._set_busy(False)

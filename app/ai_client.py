@@ -131,6 +131,14 @@ class ChatWorker(QThread):
         self.last_remaining_plan_steps = 0
         # v0.12.0：收尾时工作流是否有失败/被中止步骤（供任务完成判定）。
         self.last_workflow_has_failure = False
+        # v1.0.12：嘴炮硬拦 + 零调用谎报完成，两个信号要喂给任务台账。
+        # 病灶：hollow_blocked 原来只是 run() 里的局部变量，只喂了 agent_runtime.finish，
+        # 从没暴露给 chat_panel._finish_task——台账走的是另一条链，于是嘴炮被硬拦、
+        # 文本改成「我没有发起任何操作」之后，任务面板照样记 completed。真库 task 385/387
+        # 实证：零工具调用 → executed=0/refused=0 → 落 else 记「已完成」。
+        # 只在「整轮零工具调用」时置位，纯问答闲聊零动作不置位（那本来就该零动作）。
+        self.last_hollow_blocked = False
+        self.last_actionless_claim = False
         # v0.12.0：收尾催办提示每轮只发一次，防模型反复宣告完成→催办死循环。
         self._plan_nudge_used = False
         # v0.14.0：阶段 2 观察闭环每轮只跑一次，防"再观察→宣告完成"死循环。
@@ -936,6 +944,16 @@ class ChatWorker(QThread):
                     self.last_remaining_plan_steps = len(self._approved_plan_steps)
                     self.last_refused_actions = self._run_counts["refused"]
                     self.last_executed_actions = self._run_counts["executed"] + self._run_counts["unverified"]
+                    # v1.0.12：嘴炮/谎报信号上抛给任务台账（见 __init__ 注释的病灶）。
+                    self.last_hollow_blocked = bool(hollow_blocked)
+                    # 零调用谎报完成：整轮一个工具都没调、四类动作计数全 0，却说「已创建/搞定」。
+                    # 复述前几轮真实成果也会命中这条（v0.56.1 注释里的顾虑）——这里有意
+                    # 取「宁可记未完成」：台账把谎报记成已完成，用户会以为电脑被动过。
+                    self.last_actionless_claim = bool(
+                        self._run_tool_calls == 0
+                        and not any(self._run_counts.values())
+                        and _looks_like_false_completion(content)
+                    )
                     # v0.12.0：工作流有失败步骤（或被 abort）时如实上报，
                     # 任务面板不再把有失败的流水线标成"已完成"。
                     if self._workflow_runtime is not None:
