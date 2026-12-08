@@ -120,6 +120,138 @@ def confirmed_temp_cleanup_manifest():
     return {"root": preview["root"], "files": list(preview["files"])}
 
 
+# v1.0.14：磁盘占用归因（只读、零副作用）。
+# 与 scan_temp_cleanup 的本质区别：那个会写 _cleanup_preview 全局、武装清理清单，
+# 体检调用它等于"体检顺手把删除清单备好"，违反"体检只读"的判据。
+# 这里只做体积统计，绝不写任何全局状态、绝不返回可执行路径清单、绝不删除。
+_DISK_ATTRIBUTION_MAX_DEPTH = 2
+_DISK_ATTRIBUTION_TIME_BUDGET = 3.0
+_DISK_ATTRIBUTION_TOP_N = 5
+
+
+def _dir_size_limited(root, *, max_depth, deadline, max_entries=200000):
+    """统计目录体积（字节）。限深度、限时间、限条目数；不跟随链接、不写任何状态。"""
+    total = 0
+    entries = 0
+    truncated = False
+    root_depth = root.rstrip(os.sep).count(os.sep)
+    for current, dirs, files in os.walk(root, topdown=True, followlinks=False):
+        if time.monotonic() > deadline:
+            truncated = True
+            break
+        if current.rstrip(os.sep).count(os.sep) - root_depth >= max_depth:
+            dirs[:] = []
+        for name in files:
+            entries += 1
+            if entries > max_entries:
+                truncated = True
+                break
+            try:
+                info = os.lstat(os.path.join(current, name))
+            except OSError:
+                continue
+            if stat.S_ISREG(info.st_mode):
+                total += info.st_size
+        if truncated:
+            break
+    return total, truncated
+
+
+def disk_usage_attribution(drive=None, *, top_n=_DISK_ATTRIBUTION_TOP_N,
+                           time_budget=_DISK_ATTRIBUTION_TIME_BUDGET,
+                           max_depth=_DISK_ATTRIBUTION_MAX_DEPTH):
+    """磁盘占用归因：谁占了多少空间。只读统计，不清理、不武装清单。
+
+    返回各一级目录体积 Top N + 用户临时目录容量 + 回收站容量。
+    任何一段失败都降级为 None 并记进 errors，绝不让归因拖垮体检。
+    """
+    errors: list[str] = []
+    sections: list[dict] = []
+    deadline = time.monotonic() + max(0.2, float(time_budget))
+
+    if drive:
+        candidates = [os.path.abspath(drive + os.sep)]
+    else:
+        candidates = []
+        try:
+            for part in psutil.disk_partitions():
+                if "fixed" in part.opts.lower():
+                    candidates.append(part.mountpoint)
+        except Exception:
+            errors.append("partitions")
+
+    for base in candidates:
+        if time.monotonic() > deadline:
+            errors.append("time_budget")
+            break
+        try:
+            children = []
+            for name in os.listdir(base):
+                path = os.path.join(base, name)
+                try:
+                    info = os.lstat(path)
+                except OSError:
+                    continue
+                if not stat.S_ISDIR(info.st_mode) or os.path.islink(path):
+                    continue
+                size, truncated = _dir_size_limited(
+                    path, max_depth=max_depth, deadline=deadline)
+                children.append({
+                    "name": name,
+                    "path": path,
+                    "size_gb": round(size / (1024 ** 3), 2),
+                    "truncated": truncated,
+                })
+            children.sort(key=lambda item: item["size_gb"], reverse=True)
+            sections.append({
+                "drive": base.rstrip(os.sep),
+                "top_dirs": children[:max(1, int(top_n))],
+                "scanned_depth": max_depth,
+            })
+        except Exception:
+            errors.append("dirs:" + str(base))
+
+    temp_mb = None
+    try:
+        local_app_data = os.environ.get("LOCALAPPDATA")
+        if local_app_data:
+            temp_root = os.path.join(local_app_data, "Temp")
+            if os.path.isdir(temp_root) and not os.path.islink(temp_root):
+                size, truncated = _dir_size_limited(
+                    temp_root, max_depth=max_depth, deadline=deadline)
+                temp_mb = {
+                    "size_mb": round(size / (1024 ** 2), 1),
+                    "truncated": truncated,
+                }
+    except Exception:
+        errors.append("temp")
+
+    recycle_gb = None
+    try:
+        total = 0
+        for base in candidates:
+            rb = os.path.join(base, "$Recycle.Bin")
+            if os.path.isdir(rb):
+                size, _truncated = _dir_size_limited(
+                    rb, max_depth=max_depth, deadline=deadline)
+                total += size
+        recycle_gb = round(total / (1024 ** 3), 2)
+    except Exception:
+        errors.append("recycle_bin")
+
+    return {
+        "read_only": True,
+        "deleted": False,
+        "armed_cleanup": False,
+        "sections": sections,
+        "user_temp": temp_mb,
+        "recycle_bin_gb": recycle_gb,
+        "errors": sorted(set(errors)),
+        "note": "只统计体积，未删除任何文件、未生成可执行清理清单；扫描受限深度/时间，"
+                "数值是近似值，不等于可释放空间。",
+    }
+
+
 def foreground_info():
     """返回 (窗口标题, 进程名)。只读取公开信息，不抓屏、不记录输入。"""
     if not _WIN:

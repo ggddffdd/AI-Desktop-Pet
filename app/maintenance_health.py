@@ -148,6 +148,19 @@ def collect() -> tuple[Dict[str, Any], list[str]]:
     disks_raw = _collect("disks", environment.disk_info, errors)
     disks = _normalize_disks(disks_raw)
 
+    # v1.0.14：仅当磁盘真的吃紧时才采占用归因（限时扫描，平时不白花时间）。
+    attribution = None
+    needs_attribution = any(
+        isinstance(disk, dict)
+        and ((_finite_number(disk.get("free_gb")) or 0) < 25
+             or (_finite_number(disk.get("used_percent")) or 0) >= 90)
+        for disk in disks
+    )
+    if needs_attribution:
+        attribution = _collect("disk_attribution", environment.disk_usage_attribution, errors)
+        if not isinstance(attribution, dict):
+            attribution = None
+
     process_count = _collect("processes", environment.process_count, errors)
     top_raw = _collect("top_processes", lambda: environment.top_processes(5, interval=0.25), errors)
     processes = {
@@ -170,6 +183,7 @@ def collect() -> tuple[Dict[str, Any], list[str]]:
         "cpu": cpu,
         "memory": memory,
         "disks": disks,
+        "disk_attribution": attribution,
         "processes": processes,
         "startup_entry_count": int(startup) if isinstance(startup, int) and not isinstance(startup, bool) else None,
         "network": network,
@@ -189,6 +203,36 @@ def _finding(code: str, severity: str, title: str, evidence: str,
         "next_tool": next_tool,
         "auto_fix": False,
     }
+
+
+def _has_attribution(signals: Dict[str, Any]) -> bool:
+    """是否真的带回了占用归因（失败降级为 None 时不能谎称已扫）。"""
+    attribution = signals.get("disk_attribution")
+    return isinstance(attribution, dict) and bool(attribution.get("sections"))
+
+
+def _attribution_text(attribution: Dict[str, Any]) -> str:
+    """把归因压成一句人话；只说事实，不承诺可释放空间。"""
+    parts: list[str] = []
+    for section in attribution.get("sections") or []:
+        if not isinstance(section, dict):
+            continue
+        top_dirs = [item for item in (section.get("top_dirs") or []) if isinstance(item, dict)]
+        if not top_dirs:
+            continue
+        listed = "、".join(
+            f"{item.get('name') or '?'} {item.get('size_gb')}GB" for item in top_dirs[:3]
+        )
+        parts.append(f"{section.get('drive') or '未知盘'} 占用靠前：{listed}")
+    temp = attribution.get("user_temp")
+    if isinstance(temp, dict) and temp.get("size_mb") is not None:
+        parts.append(f"用户临时目录 {temp.get('size_mb')}MB")
+    recycle = attribution.get("recycle_bin_gb")
+    if recycle is not None:
+        parts.append(f"回收站 {recycle}GB")
+    if not parts:
+        return ""
+    return "占用归因（只读近似值，未删除）：" + "；".join(parts) + "。"
 
 
 def evaluate(signals: Dict[str, Any], *, now: Optional[float] = None,
@@ -240,11 +284,16 @@ def evaluate(signals: Dict[str, Any], *, now: Optional[float] = None,
             f"剩余 {disk.get('free_gb')} GB"
             for disk, _critical in risky_disks
         )
-        findings.append(_finding(
+        disk_finding = _finding(
             "disk_low", severity, "磁盘剩余空间偏低", evidence + "。",
             "先扫描当前用户临时目录并报告数量/容量；只有用户明确同意后才清理，且不把移入回收站当成已释放空间。",
             "scan_temp_cleanup",
-        ))
+        )
+        attribution = signals.get("disk_attribution")
+        if isinstance(attribution, dict) and attribution.get("sections"):
+            disk_finding["attribution"] = attribution
+            disk_finding["evidence"] = evidence + "。" + _attribution_text(attribution)
+        findings.append(disk_finding)
 
     network = signals.get("network") if isinstance(signals.get("network"), dict) else {}
     active_nics = network.get("active_nics") if isinstance(network.get("active_nics"), list) else []
@@ -314,13 +363,14 @@ def evaluate(signals: Dict[str, Any], *, now: Optional[float] = None,
         "read_only": True,
         "auto_fix": False,
         "coverage": {
-            "temp_cleanup": "not_scanned",
+            "temp_cleanup": "sized_only" if _has_attribution(signals) else "not_scanned",
             "file_index": "not_inspected",
             "internet_reachability": "not_tested",
-            "recycle_bin": "not_inspected",
+            "recycle_bin": "sized_only" if _has_attribution(signals) else "not_inspected",
             "unavailable_sections": missing,
         },
-        "note": "只读体检，未执行修复、未清空回收站、未测试因特网可达性；阈值是启发式建议，不是故障诊断。",
+        "note": "只读体检，未执行修复、未清空回收站、未测试因特网可达性；阈值是启发式建议，不是故障诊断。"
+                "磁盘吃紧时附带的占用归因只统计体积近似值，不等于可释放空间，也没有生成清理清单。",
     }
 
 
