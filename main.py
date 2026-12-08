@@ -51,15 +51,35 @@ threading.excepthook = _log_uncaught_thread
 import logging as _logging
 
 _swallow_logger = _logging.getLogger("ai_desktop_pet.swallowed")
-if not _swallow_logger.handlers:
+# 处理器**只在真正启动时挂载**（见 _install_swallow_log_handler）。
+# 早先挂在模块级：任何 `import main`（测试、e2e 脚本）都会打开生产日志文件，
+# 把几百条测试桩告警（server=srv / tool=x / simulated）灌进大哥真机要翻的那份
+# app.log —— 实测 667 行里 602 行是测试写的，真实生产告警 0 条。
+# 现在 import 阶段只留 logger 本体（无 handler 时 logging 静默丢弃），
+# 真启动才装文件处理器。
+_swallow_logger.setLevel(_logging.WARNING)
+_swallow_logger.propagate = False
+
+
+def _install_swallow_log_handler():
+    """给吞异常 logger 装上 app.log 文件处理器。**只在真正启动时调用。**
+
+    幂等：重复调用不会叠第二个处理器（日志会写两遍）。
+    自身绝不抛出——日志装不上不能挡住启动。
+    """
+    if _swallow_logger.handlers:
+        return False
     try:
-        _handler = _logging.FileHandler(os.path.join(_BASE, "app.log"), encoding="utf-8", delay=True)
-        _handler.setFormatter(_logging.Formatter("%(asctime)s %(levelname)s [%(threadName)s] %(message)s"))
-        _swallow_logger.addHandler(_handler)
+        handler = _logging.FileHandler(
+            os.path.join(_BASE, "app.log"), encoding="utf-8", delay=True
+        )
+        handler.setFormatter(
+            _logging.Formatter("%(asctime)s %(levelname)s [%(threadName)s] %(message)s")
+        )
+        _swallow_logger.addHandler(handler)
+        return True
     except Exception:
-        pass  # 日志本身失败不能影响启动
-    _swallow_logger.setLevel(_logging.WARNING)
-    _swallow_logger.propagate = False
+        return False  # 日志本身失败不能影响启动
 
 
 def _log_swallowed(where):
@@ -321,6 +341,8 @@ def _apply_ui_font(app):
 
 
 def main():
+    # 真启动才装 app.log 处理器：测试/e2e 只 import main，绝不能往生产日志里灌桩告警。
+    _install_swallow_log_handler()
     created_config = cfg.ensure_config()
     conf = cfg.load()
 
