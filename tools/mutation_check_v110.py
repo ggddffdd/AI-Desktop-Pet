@@ -76,7 +76,11 @@ MUTATIONS = [
     (
         "M3 新词表加了但检测函数没用上（半接线）",
         HOLLOW,
-        '    if any(c in t for c in _HOLLOW_CLAIM_WORDS + _HOLLOW_CLAIM_WORDS_V1100):\n',
+        # v1.1.11 又加了 _HOLLOW_CLAIM_WORDS_V1111，源码改成三个词表相加 + 括号换行。
+        # 锚必须跟上，否则这条变异测不到任何东西（v1.0.20 锚体检查出来的）。
+        '    if any(c in t for c in (\n'
+        '        _HOLLOW_CLAIM_WORDS + _HOLLOW_CLAIM_WORDS_V1100 + _HOLLOW_CLAIM_WORDS_V1111\n'
+        '    )):\n',
         '    if any(c in t for c in _HOLLOW_CLAIM_WORDS):\n',
         TEST,
     ),
@@ -93,10 +97,14 @@ MUTATIONS = [
     (
         "M5 放宽放行条件：含「没有发起」就一律放行（如实承认句变万能免死金牌）",
         HOLLOW,
-        '    if any(c in t for c in _HOLLOW_CLAIM_WORDS + _HOLLOW_CLAIM_WORDS_V1100):\n'
+        '    if any(c in t for c in (\n'
+        '        _HOLLOW_CLAIM_WORDS + _HOLLOW_CLAIM_WORDS_V1100 + _HOLLOW_CLAIM_WORDS_V1111\n'
+        '    )):\n'
         '        return True\n'
         '    # v0.75.0 误伤收窄：',
-        '    if any(c in t for c in _HOLLOW_CLAIM_WORDS + _HOLLOW_CLAIM_WORDS_V1100):\n'
+        '    if any(c in t for c in (\n'
+        '        _HOLLOW_CLAIM_WORDS + _HOLLOW_CLAIM_WORDS_V1100 + _HOLLOW_CLAIM_WORDS_V1111\n'
+        '    )):\n'
         '        if "没有发起" in t:\n'
         '            return False\n'
         '        return True\n'
