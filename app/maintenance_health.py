@@ -1,8 +1,12 @@
 """只读电脑维护体检与维护动作的定向验收指引。
 
 体检把分散的系统采样整理成「证据 + 启发式建议 + 下一步只读工具」，
-不执行修复、不武装临时文件清理清单、不测试因特网可达性，也不代替
-用户的确认。验收指引只告诉大脑下一步该读什么，不在代码里自动回读或重放。
+不执行修复、不武装临时文件清理清单，也不代替用户的确认。
+验收指引只告诉大脑下一步该读什么，不在代码里自动回读或重放。
+
+v1.0.17 起补齐三项原来恒标「没查」的 coverage（文件索引现状 / 联网可达性 /
+回收站体积），全部仍只读：索引只读库计数不触发扫描，可达性只测域名解析
+不 ping（ICMP 常被封禁），回收站只统计体积不清空。
 """
 from __future__ import annotations
 
@@ -78,6 +82,70 @@ def _normalize_network(raw: Any) -> Optional[Dict[str, Any]]:
         "upload_kb_per_s": _finite_number(raw.get("upload_kb_per_s")),
         "download_kb_per_s": _finite_number(raw.get("download_kb_per_s")),
         "sample_seconds": _finite_number(raw.get("sample_seconds")),
+    }
+
+
+def _collect_file_index_status() -> Any:
+    """只读取文件索引现状；**绝不触发建索引扫描**（那会全盘走目录）。
+
+    体检是只读的：这里只开库读计数，不调 ``ensure_indexed`` / ``index_roots``。
+    库打不开/不存在一律抛出去，由 ``_collect`` 统一降级成 errors。
+    """
+    from . import file_index as file_index_module
+
+    index = file_index_module.FileIndex()
+    try:
+        return index.status()
+    finally:
+        try:
+            index.close()
+        except Exception:
+            pass
+
+
+def _normalize_file_index(raw: Any) -> Optional[Dict[str, Any]]:
+    """文件索引现状：只留体检用得上的字段，不回数据库路径等实现细节。"""
+    if not isinstance(raw, dict):
+        return None
+    indexed = raw.get("indexed_count")
+    if isinstance(indexed, bool) or not isinstance(indexed, int):
+        return None
+    return {
+        "indexed_count": indexed,
+        "last_scan": _finite_number(raw.get("last_scan")),
+        "roots_count": len(raw.get("roots") or []) if isinstance(raw.get("roots"), list) else 0,
+        "fts5": bool(raw.get("fts5")),
+        "content_files": int(raw.get("content_files") or 0),
+        "content_chunks": int(raw.get("content_chunks") or 0),
+    }
+
+
+def _normalize_reachability(raw: Any) -> Optional[Dict[str, Any]]:
+    """联网可达性：只有真解析成功才算 reachable，测不到就如实标不可用。"""
+    if not isinstance(raw, dict):
+        return None
+    available = bool(raw.get("available"))
+    return {
+        "available": available,
+        "reachable": bool(raw.get("reachable")) if available else False,
+        "domain": str(raw.get("domain") or "")[:80],
+        "elapsed_ms": _finite_number(raw.get("elapsed_ms")),
+        "reason": str(raw.get("reason") or "")[:160],
+    }
+
+
+def _normalize_recycle_bin(raw: Any) -> Optional[Dict[str, Any]]:
+    """回收站体积：只统计，不清空。数值是近似值，不等于可释放空间。"""
+    if not isinstance(raw, dict):
+        return None
+    size_gb = _finite_number(raw.get("size_gb"))
+    if size_gb is None:
+        return None
+    return {
+        "size_gb": size_gb,
+        "truncated": bool(raw.get("truncated")),
+        "drive_count": len(raw.get("drives") or []) if isinstance(raw.get("drives"), list) else 0,
+        "emptied": False,
     }
 
 
@@ -179,6 +247,19 @@ def collect() -> tuple[Dict[str, Any], list[str]]:
         "recent_faults", lambda: environment.recent_fault_events(hours=24, limit=15), errors
     )
 
+    # v1.0.17：补齐三项原来恒标「没查」的 coverage。全部只读、失败降级。
+    # file_index 只读 status()（查库计数），**绝不触发建索引扫描**。
+    file_index_raw = _collect("file_index", _collect_file_index_status, errors)
+    file_index = _normalize_file_index(file_index_raw)
+
+    # 联网可达性只测 DNS（不 ping：ICMP 常被封禁，通了也会误报不可达）。
+    reach_raw = _collect("internet_reachability", environment.internet_reachability, errors)
+    reachability = _normalize_reachability(reach_raw)
+
+    # 回收站只统计体积，不清空、不删除、不武装清单。
+    recycle_raw = _collect("recycle_bin", environment.recycle_bin_usage, errors)
+    recycle_bin = _normalize_recycle_bin(recycle_raw)
+
     return {
         "cpu": cpu,
         "memory": memory,
@@ -189,6 +270,9 @@ def collect() -> tuple[Dict[str, Any], list[str]]:
         "network": network,
         "recent_faults": _normalize_faults(faults_raw),
         "uptime": str(uptime) if uptime else None,
+        "file_index": file_index,
+        "internet_reachability": reachability,
+        "recycle_bin": recycle_bin,
     }, sorted(set(errors))
 
 
@@ -209,6 +293,26 @@ def _has_attribution(signals: Dict[str, Any]) -> bool:
     """是否真的带回了占用归因（失败降级为 None 时不能谎称已扫）。"""
     attribution = signals.get("disk_attribution")
     return isinstance(attribution, dict) and bool(attribution.get("sections"))
+
+
+def _coverage_file_index(signals: Dict[str, Any]) -> str:
+    """文件索引 coverage：真读到库才算 inspected，读不到仍如实标未查。"""
+    return "status_read" if isinstance(signals.get("file_index"), dict) else "not_inspected"
+
+
+def _coverage_reachability(signals: Dict[str, Any]) -> str:
+    """联网可达性 coverage：只有真完成探测才标 tested，测不到不等于已测。"""
+    reach = signals.get("internet_reachability")
+    if not isinstance(reach, dict):
+        return "not_tested"
+    return "tested" if reach.get("available") else "test_failed"
+
+
+def _coverage_recycle_bin(signals: Dict[str, Any]) -> str:
+    """回收站 coverage：独立统计到了就标 sized_only；归因顺带算过也算。"""
+    if isinstance(signals.get("recycle_bin"), dict):
+        return "sized_only"
+    return "sized_only" if _has_attribution(signals) else "not_inspected"
 
 
 def _attribution_text(attribution: Dict[str, Any]) -> str:
@@ -364,13 +468,15 @@ def evaluate(signals: Dict[str, Any], *, now: Optional[float] = None,
         "auto_fix": False,
         "coverage": {
             "temp_cleanup": "sized_only" if _has_attribution(signals) else "not_scanned",
-            "file_index": "not_inspected",
-            "internet_reachability": "not_tested",
-            "recycle_bin": "sized_only" if _has_attribution(signals) else "not_inspected",
+            "file_index": _coverage_file_index(signals),
+            "internet_reachability": _coverage_reachability(signals),
+            "recycle_bin": _coverage_recycle_bin(signals),
             "unavailable_sections": missing,
         },
-        "note": "只读体检，未执行修复、未清空回收站、未测试因特网可达性；阈值是启发式建议，不是故障诊断。"
-                "磁盘吃紧时附带的占用归因只统计体积近似值，不等于可释放空间，也没有生成清理清单。",
+        "note": "只读体检，未执行修复、未清空回收站、未修改任何网络设置；阈值是启发式建议，不是故障诊断。"
+                "磁盘吃紧时附带的占用归因只统计体积近似值，不等于可释放空间，也没有生成清理清单。"
+                "联网可达性只测域名解析（不 ping：ICMP 常被封禁，通了也会误报不可达）；"
+                "文件索引只读库计数，不触发建索引扫描。",
     }
 
 

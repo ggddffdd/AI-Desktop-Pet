@@ -57,6 +57,12 @@ class MaintenanceCheckupEvaluationTests(unittest.TestCase):
         self.assertNotIn("保证", report["note"])
 
     def test_report_is_read_only_and_marks_unchecked_areas(self):
+        """没采到的项必须如实标「没查」，不能谎称已查。
+
+        v1.0.17 语义变更：这三项现在会真采集，所以这条判据覆盖的是
+        **采集失败/未提供数据**时仍如实标未查（真行为由
+        test_coverage_v117.py 钉住）。判据保留、表达随语义更新，不删。
+        """
         report = maintenance_health.evaluate(_healthy_signals())
         self.assertTrue(report["read_only"])
         self.assertFalse(report["auto_fix"])

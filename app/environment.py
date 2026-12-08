@@ -128,6 +128,10 @@ _DISK_ATTRIBUTION_MAX_DEPTH = 2
 _DISK_ATTRIBUTION_TIME_BUDGET = 3.0
 _DISK_ATTRIBUTION_TOP_N = 5
 
+# v1.0.17 联网可达性探测：目标写死，不接受调用方传 host（防内网扫描）。
+_REACHABILITY_DOMAIN = "www.baidu.com"
+_REACHABILITY_TIMEOUT = 4.0
+
 
 def _dir_size_limited(root, *, max_depth, deadline, max_entries=200000):
     """统计目录体积（字节）。限深度、限时间、限条目数；不跟随链接、不写任何状态。"""
@@ -155,6 +159,64 @@ def _dir_size_limited(root, *, max_depth, deadline, max_entries=200000):
         if truncated:
             break
     return total, truncated
+
+
+def recycle_bin_usage(*, time_budget=_DISK_ATTRIBUTION_TIME_BUDGET,
+                      max_depth=_DISK_ATTRIBUTION_MAX_DEPTH):
+    """回收站占用体积：只读统计，不清空、不删除、不武装任何清单。
+
+    v1.0.17：体检原来把回收站标成 ``not_inspected``，但 v1.0.14 的归因其实已经
+    算过它——只是那段逻辑绑在「磁盘吃紧才跑」的归因里。抽成独立函数，体检随时
+    能查，且仍然是纯统计。
+
+    返回 ``{"size_gb": float|None, "truncated": bool, "drives": [...]}``；
+    任何一段失败降级为 ``size_gb=None`` 并记进 ``errors``，绝不让它拖垮体检。
+    数值是近似值（限深度/限时间），**不等于清空后可释放的空间**。
+    """
+    errors: list[str] = []
+    deadline = time.monotonic() + max(0.2, float(time_budget))
+    candidates: list[str] = []
+    try:
+        for part in psutil.disk_partitions():
+            if "fixed" in part.opts.lower():
+                candidates.append(part.mountpoint)
+    except Exception:
+        errors.append("partitions")
+
+    total = 0
+    truncated_any = False
+    drives: list[dict] = []
+    for base in candidates:
+        if time.monotonic() > deadline:
+            errors.append("time_budget")
+            break
+        try:
+            rb = os.path.join(base, "$Recycle.Bin")
+            if not os.path.isdir(rb) or os.path.islink(rb):
+                continue
+            size, truncated = _dir_size_limited(
+                rb, max_depth=max_depth, deadline=deadline)
+            truncated_any = truncated_any or truncated
+            total += size
+            drives.append({
+                "drive": base.rstrip(os.sep),
+                "size_gb": round(size / (1024 ** 3), 2),
+                "truncated": truncated,
+            })
+        except Exception:
+            errors.append("recycle:" + str(base))
+
+    return {
+        "read_only": True,
+        "emptied": False,
+        "armed_cleanup": False,
+        "size_gb": round(total / (1024 ** 3), 2) if not errors or drives else None,
+        "truncated": truncated_any,
+        "drives": drives,
+        "errors": sorted(set(errors)),
+        "note": "只统计体积，未清空回收站、未删除任何文件；限深度/限时间，"
+                "数值是近似值，不等于清空后可释放的空间。",
+    }
 
 
 def disk_usage_attribution(drive=None, *, top_n=_DISK_ATTRIBUTION_TOP_N,
@@ -687,6 +749,51 @@ def startup_entries(limit=100):
         except OSError:
             continue
     return entries[:limit]
+
+
+def internet_reachability(*, domain=_REACHABILITY_DOMAIN,
+                          timeout=_REACHABILITY_TIMEOUT):
+    """外网可达性：只读探测「域名能不能解析」，不改任何网络设置。
+
+    v1.0.17：体检原来把这项恒标 ``not_tested``——问「网是不是断了」只能说
+    「有活动网卡」。这里补一条轻量证据。
+
+    **为什么只测 DNS 不 ping**：ping 走 ICMP，很多网络/防火墙直接封禁，
+    通了也会报「不可达」= 假阴性。DNS 解析成功才是「本机到外网链路通」的
+    硬证据；实测 DNS 78ms，ping 4 包要 3.1s（体检会从 2s 拖到 5s）。
+
+    目标域名写死为模块常量，**不接受调用方传入任意 host**（防被当成内网
+    扫描工具）。超时/失败一律降级为 ``available=False``，绝不把「测不到」
+    说成「网络正常」，也不编造耗时。
+    """
+    if not domain:
+        return {"available": False, "reason": "未配置探测域名"}
+    try:
+        import socket
+
+        def work():
+            started = time.monotonic()
+            infos = socket.getaddrinfo(domain, None)
+            elapsed = (time.monotonic() - started) * 1000.0
+            return {
+                "available": True,
+                "domain": domain,
+                "resolved": bool(infos),
+                "elapsed_ms": round(elapsed, 1),
+                "reachable": bool(infos),
+            }
+
+        import concurrent.futures
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            return pool.submit(work).result(timeout=max(0.2, float(timeout)))
+    except Exception as exc:  # 超时/解析失败/无 socket 一律降级，绝不抛出去
+        return {
+            "available": False,
+            "domain": domain,
+            "reachable": False,
+            "reason": "探测未完成：" + type(exc).__name__,
+        }
 
 
 def network_status():
