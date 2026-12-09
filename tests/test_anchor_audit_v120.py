@@ -1,4 +1,4 @@
-"""v1.0.20 判据：锚体检必须覆盖全部变异脚本，且认出的 old 必须是真锚文本。
+"""v1.0.19 之后的工具轮 · 判据：锚体检必须覆盖全部变异脚本，且认出的 old 必须是真锚文本。
 
 背景（实测）：`audit_mutation_anchors.py` 早先只认 `ast.Dict` 与 `Mutation()` 两种
 写法，而项目里 76 个脚本中有 42 个用**元组**、2 个用**变量**写 file 字段 ——
@@ -15,7 +15,9 @@
 判据抓真行为：真跑 collect() + 真读源码核对，不靠源码字符串。
 """
 import os
+import subprocess
 import sys
+import tempfile
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -79,11 +81,17 @@ class OldMustBeTheRealAnchorTests(unittest.TestCase):
         )
 
     def test_old_is_not_the_mutated_text(self):
-        """带 `# MUTATION` 标记的是 new，绝不能被当成 old。"""
+        """带 `# MUTATION` 标记的是 new，绝不能被当成 old。
+
+        ⚠️ 判据必须认 `# MUTATION`（带井号）而不是裸 `MUTATION`：
+        v120 的 M1 锚原文里就有注释「只认 MUTATIONS 列表里的元组」，
+        那是**正常源码**不是变异标记。裸 `MUTATION` 会把它误判成 new。
+        （实测：现有 76 个脚本的 old 里零条含 `# MUTATION`，改动不影响它们。）
+        """
         bad = []
         for n in _scripts():
             for it in A.collect(os.path.join(A.TOOLS, n), ROOT):
-                if "MUTATION" in it["old"]:
+                if "# MUTATION" in it["old"]:
                     bad.append((n, it["old"][:60]))
         self.assertEqual(bad, [], f"把变异后文本当成了 old：{bad[:5]}")
 
@@ -133,7 +141,7 @@ class StaleCountIsHonestTests(unittest.TestCase):
         self.assertEqual(bad, [], f"报 hit 但实际不是恰好 1 次：{bad[:5]}")
 
     def test_v110_anchors_all_resolve(self):
-        """v1.0.20 修好的 v110 M3/M5 锚必须真命中（三词表写法）。"""
+        """v1.0.19 之后的工具轮修好的 v110 M3/M5 锚必须真命中（三词表写法）。"""
         items = A.collect(os.path.join(A.TOOLS, "mutation_check_v110.py"), ROOT)
         self.assertGreater(len(items), 0)
         stale = []
@@ -142,6 +150,86 @@ class StaleCountIsHonestTests(unittest.TestCase):
             if kind == "stale":
                 stale.append(it["old"][:60])
         self.assertEqual(stale, [], f"v110 锚仍然失效：{stale}")
+
+
+class ZeroAnchorScriptsMustBeReportedTests(unittest.TestCase):
+    """零锚脚本必须让体检**报警并失败**，绝不能静默跳过。
+
+    实测教训：`mutation_check_v120.py` 的变异定义没写 `file` 字段，
+    被 `collect()` 的收尾条件丢弃，体检照报「76 脚本 / stale=0」——
+    少扫一个脚本却看起来完全健康。这条闸门就是防它再犯。
+    """
+
+    def test_v120_itself_is_covered(self):
+        """v120 必须能被抽出锚，且 file 解析成 tools/audit_mutation_anchors.py。"""
+        items = A.collect(os.path.join(A.TOOLS, "mutation_check_v120.py"), ROOT)
+        self.assertGreater(len(items), 0, "v120 抽不出锚（体检等于没覆盖它）")
+        for it in items:
+            self.assertEqual(
+                it["file"], "tools/audit_mutation_anchors.py",
+                f"v120 的 file 字段没解析对：{it['file']}",
+            )
+
+    def test_real_repo_has_no_zero_anchor_script(self):
+        """真仓库里必须一个零锚脚本都没有。"""
+        _counts, _stale, _per, empty = A.scan(ROOT)
+        self.assertEqual(empty, [], f"这些脚本体检完全没覆盖：{empty}")
+
+    def test_scan_reports_scripts_without_anchors(self):
+        """真造一个零锚脚本目录，scan() 必须把它放进 empty。"""
+        with tempfile.TemporaryDirectory() as td:
+            tools = os.path.join(td, "tools")
+            os.makedirs(tools)
+            with open(os.path.join(tools, "mutation_check_v999.py"), "w", encoding="utf-8") as f:
+                f.write("MUTATIONS = []\n")
+            _counts, _stale, per_script, empty = A.scan(td)
+            self.assertIn("mutation_check_v999.py", empty)
+            self.assertNotIn("mutation_check_v999.py", per_script)
+
+    def test_main_exits_nonzero_when_a_script_has_no_anchors(self):
+        """真跑 main()：有零锚脚本时退出码必须非 0。"""
+        with tempfile.TemporaryDirectory() as td:
+            tools = os.path.join(td, "tools")
+            os.makedirs(tools)
+            with open(os.path.join(tools, "mutation_check_v999.py"), "w", encoding="utf-8") as f:
+                f.write("MUTATIONS = []\n")
+            proc = subprocess.run(
+                [sys.executable, os.path.join(A.TOOLS, "audit_mutation_anchors.py"),
+                 "--root", td],
+                capture_output=True, text=True, timeout=300,
+            )
+            self.assertNotEqual(
+                proc.returncode, 0,
+                f"零锚脚本存在却退出码 0（体检假装健康）：\n{proc.stdout[-800:]}",
+            )
+
+    def test_main_output_names_the_uncovered_script(self):
+        """报警必须点名是哪个脚本没被覆盖，不能只给个数字。"""
+        with tempfile.TemporaryDirectory() as td:
+            tools = os.path.join(td, "tools")
+            os.makedirs(tools)
+            with open(os.path.join(tools, "mutation_check_v999.py"), "w", encoding="utf-8") as f:
+                f.write("MUTATIONS = []\n")
+            proc = subprocess.run(
+                [sys.executable, os.path.join(A.TOOLS, "audit_mutation_anchors.py"),
+                 "--root", td],
+                capture_output=True, text=True, timeout=300,
+            )
+            self.assertIn(
+                "mutation_check_v999.py", proc.stdout,
+                f"报警没点名具体脚本：\n{proc.stdout[-800:]}",
+            )
+
+    def test_main_exits_zero_when_every_script_is_covered(self):
+        """反向：全仓库零锚脚本为空时，退出码必须回 0（闸门不能一直红）。"""
+        proc = subprocess.run(
+            [sys.executable, os.path.join(A.TOOLS, "audit_mutation_anchors.py")],
+            capture_output=True, text=True, timeout=600,
+        )
+        self.assertEqual(
+            proc.returncode, 0,
+            f"体检本该全过却退出非 0：\n{proc.stdout[-1200:]}",
+        )
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-"""v1.0.20 变异验证：锚体检解析器的每条判据都必须能抓住对应改坏。
+"""v1.0.19 之后的工具轮 · 变异验证：锚体检解析器的每条判据都必须能抓住对应改坏。
 
 M1 把元组分支整个删掉 → 「每个脚本至少一条锚」「元组脚本被覆盖」必须红。
 M2 把 _mutation_tuple_nodes 改成扫全树 Tuple（回到误认普通元组的状态）
@@ -21,6 +21,7 @@ TESTS = "tests.test_anchor_audit_v120"
 MUTATIONS = [
     {
         "id": "M1",
+        "file": AUDIT,
         "desc": "删掉元组分支（回到只认 dict/Mutation 的状态）",
         "old": (
             "        elif isinstance(node, ast.Tuple):\n"
@@ -36,6 +37,7 @@ MUTATIONS = [
     },
     {
         "id": "M2",
+        "file": AUDIT,
         "desc": "_mutation_tuple_nodes 改成扫全树（误认普通代码元组）",
         "old": (
             "    out = []\n"
@@ -56,6 +58,7 @@ MUTATIONS = [
     },
     {
         "id": "M3",
+        "file": AUDIT,
         "desc": "去掉 resolver 裁决（old/new 认反）",
         "old": (
             "    if resolver is not None:\n"
@@ -72,6 +75,7 @@ MUTATIONS = [
     },
     {
         "id": "M4",
+        "file": AUDIT,
         "desc": "去掉 _looks_like_path 的空格/中文排除（变异名被当路径）",
         "old": (
             '    if " " in s:  # 变异名字里有空格，路径没有\n'
@@ -82,6 +86,24 @@ MUTATIONS = [
         "new": "    # MUTATION: 空格与中文排除被删\n",
         "tests": [
             f"{TESTS}.OrdinaryTuplesAreNotMutationsTests.test_no_anchor_points_at_nonexistent_file",
+        ],
+    },
+    {
+        "id": "M5",
+        "file": AUDIT,
+        "desc": "零锚脚本不再报警、退出码回 0（回到静默跳过的状态）",
+        "old": (
+            "    code = 1 if empty else 0\n"
+            "    if empty:\n"
+            '        print("⚠ 零锚脚本 %d 个 —— 体检对它们完全没覆盖，必须修：" % len(empty))\n'
+            "        for n in empty:\n"
+            '            print("    %s" % n)\n'
+            '        print("=" * 72)\n'
+        ),
+        "new": "    code = 0  # MUTATION: 零锚不再报警、退出码回 0\n",
+        "tests": [
+            f"{TESTS}.ZeroAnchorScriptsMustBeReportedTests.test_main_exits_nonzero_when_a_script_has_no_anchors",
+            f"{TESTS}.ZeroAnchorScriptsMustBeReportedTests.test_main_output_names_the_uncovered_script",
         ],
     },
 ]

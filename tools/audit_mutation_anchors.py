@@ -329,26 +329,31 @@ def classify(root, rel_file, old):
     return "stale", registered, reg_hits, hits
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--stale", action="store_true", help="只列出真失效的，带 old/new 原文")
-    ap.add_argument("--root", default=ROOT)
-    opts = ap.parse_args()
+def scan(root, tools=None):
+    """跑一遍全量体检，返回 (counts, stale_rows, per_script, empty)。
 
-    root = os.path.abspath(opts.root)
+    `empty` 是「一条锚都抽不出来」的脚本 —— 体检对它们**完全没覆盖**，
+    绝不能静默跳过。实测教训：上一轮新写的 `mutation_check_v120.py` 因为
+    变异定义里没写 `file` 字段，被 `collect()` 的收尾条件静默丢弃，
+    体检照样报「76 脚本 / stale=0」看着健康，实际少扫了一个脚本。
+    所以空脚本必须单独返回，交给调用方报警并让退出码非 0。
+    """
+    tools = tools or os.path.join(root, "tools")
     scripts = sorted(
-        os.path.join(TOOLS, n)
-        for n in os.listdir(TOOLS)
+        os.path.join(tools, n)
+        for n in os.listdir(tools)
         if n.startswith("mutation_check_") and n.endswith(".py")
     )
 
     counts = {"hit": 0, "relocatable": 0, "stale": 0}
     stale_rows = []
     per_script = {}
+    empty = []
 
     for sp in scripts:
         items = collect(sp, root)
         if not items:
+            empty.append(os.path.basename(sp))
             continue
         local = []
         for it in items:
@@ -358,6 +363,17 @@ def main():
             if kind == "stale":
                 stale_rows.append((os.path.basename(sp), it, where, reg_hits, hits))
         per_script[os.path.basename(sp)] = local
+    return counts, stale_rows, per_script, empty
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--stale", action="store_true", help="只列出真失效的，带 old/new 原文")
+    ap.add_argument("--root", default=ROOT)
+    opts = ap.parse_args()
+
+    root = os.path.abspath(opts.root)
+    counts, stale_rows, per_script, empty = scan(root)
 
     total = sum(counts.values())
     print("=" * 72)
@@ -366,6 +382,13 @@ def main():
     print("  relocatable %d  （登记路径过时，但定位器能唯一找回）" % counts["relocatable"])
     print("  stale       %d  （真失效，必须改锚）" % counts["stale"])
     print("=" * 72)
+
+    code = 1 if empty else 0
+    if empty:
+        print("⚠ 零锚脚本 %d 个 —— 体检对它们完全没覆盖，必须修：" % len(empty))
+        for n in empty:
+            print("    %s" % n)
+        print("=" * 72)
 
     if opts.stale:
         for script, it, where, reg_hits, hits in stale_rows:
@@ -382,7 +405,7 @@ def main():
                     print("     %s ×%d" % (os.path.relpath(p, root), c))
             print("  OLD : %r" % it["old"])
             print("  NEW : %r" % it.get("new"))
-        return 0
+        return code
 
     # 默认视图：只报有 stale 的脚本，其余给一行状态
     for name, local in per_script.items():
@@ -396,7 +419,7 @@ def main():
         if moved:
             flags.append("moved=%d" % len(moved))
         print("%-34s %s" % (name, " ".join(flags)))
-    return 0
+    return code
 
 
 if __name__ == "__main__":
