@@ -77,7 +77,7 @@ MUTATIONS = [
     (
         "M3 候选里不剥路径（本机路径泄进上下文）",
         CATALOG,
-        '        text = os.path.basename(_strip_exe(value).strip())\n',
+        '        text = _basename_any(_strip_exe(value).strip())\n',
         '        text = _strip_exe(value).strip()  # 变异：不剥路径\n',
         CATALOG_TEST,
     ),

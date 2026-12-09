@@ -23,7 +23,12 @@
 from __future__ import annotations
 
 import ctypes
-from ctypes import wintypes
+try:
+    from ctypes import wintypes
+except (ImportError, AttributeError):
+    # 非 Windows 没有 wintypes。本模块的契约是「不可用返回 None、绝不抛」，
+    # 导入阶段就不能炸——让 _build() 在缺 wintypes 时安静放弃走回退路径。
+    wintypes = None
 
 __all__ = ["snapshot", "available"]
 
@@ -45,7 +50,7 @@ def _build():
     if _tried:
         return _ntdll is not None
     _tried = True
-    if not _IS_64BIT:
+    if wintypes is None or not _IS_64BIT:
         return False
     try:
 

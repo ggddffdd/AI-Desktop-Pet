@@ -79,7 +79,7 @@ MUTATIONS = [
         "id": "M7",
         "desc": "放弃 64 位判断（32 位上按错误偏移读结构体）",
         "file": "app/proc_snapshot.py",
-        "old": ('    if not _IS_64BIT:\n'
+        "old": ('    if wintypes is None or not _IS_64BIT:\n'
                 '        return False\n'),
         "new": ('    if False:  # MUTATION\n'
                 '        return False\n'),

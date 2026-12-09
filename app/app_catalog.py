@@ -121,6 +121,18 @@ def _exact_only_exists(query, find):
         _strip_exe(hit[0])) == _normalize(query)
 
 
+def _basename_any(value):
+    """按两种分隔符取末段名——不随平台变。
+
+    ``os.path.basename`` 只认当前平台的 ``os.sep``：Windows 上切 ``\\``，
+    Linux 上只切 ``/``。候选名可能来自跨平台同步的应用清单（Windows 风格
+    路径出现在 Linux、或反过来），「不泄露路径」这条护栏不能随系统变。
+    两种分隔符都切，行为在任何平台一致。
+    """
+    text = str(value)
+    return re.split(r"[\\/]", text)[-1]
+
+
 def suggest_candidates(name, limit=5, entries=None):
     """查不到时给可读候选名（不含路径），供模型列给用户点名。
 
@@ -137,7 +149,8 @@ def suggest_candidates(name, limit=5, entries=None):
 
     def add(value):
         # 剥掉路径只留名字：候选是给人看的，绝不把本机路径泄进上下文。
-        text = os.path.basename(_strip_exe(value).strip())
+        # 用双分隔符版本，Linux 上也能剥掉 Windows 风格路径。
+        text = _basename_any(_strip_exe(value).strip())
         key = _normalize(text)
         if text and key and key not in seen:
             seen.add(key)
