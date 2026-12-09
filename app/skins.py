@@ -80,11 +80,17 @@ def resolve_pet_asset(name, *parts):
 
 
 def _looks_like_skin(folder):
-    """A folder qualifies when pet.png exists or a usable gif dir exists."""
+    """A folder qualifies when pet.svg / pet.png exists or a gif dir exists.
+
+    The built-in default ``xuegao`` ships ``pet.svg`` only (see PetArtwork's
+    resolution order) — without this check it silently disappears from the
+    skin combo and the user can never switch back to the default.
+    """
     if not os.path.isdir(folder):
         return False
-    if os.path.isfile(os.path.join(folder, "pet.png")):
-        return True
+    for base in ("pet.png", "pet.svg"):
+        if os.path.isfile(os.path.join(folder, base)):
+            return True
     gif_dir = os.path.join(folder, "gif")
     if not os.path.isdir(gif_dir):
         return False

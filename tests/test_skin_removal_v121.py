@@ -80,6 +80,15 @@ class AvailableTests(_IsolatedRoots):
         self.assertFalse(skins.available("no-such-pack"))
         self.assertFalse(skins.available(""))
 
+    def test_builtin_svg_only_skin_is_listed(self):
+        """内置默认雪糕只有 pet.svg，必须能在下拉里出现（否则切不回去）。"""
+        xuegao = os.path.join(self.builtin, "pets", "xuegao")
+        os.makedirs(xuegao, exist_ok=True)
+        with open(os.path.join(xuegao, "pet.svg"), "w", encoding="utf-8") as f:
+            f.write("<svg xmlns='http://www.w3.org/2000/svg'/>")
+        self.assertIn("xuegao", skins.list_skins())
+        self.assertTrue(skins.available("xuegao"))
+
     def test_available_matches_list_skins(self):
         """语义必须与下拉同源：list_skins 里有的才算可用。"""
         self._make_skin(self.user, "pack-a")

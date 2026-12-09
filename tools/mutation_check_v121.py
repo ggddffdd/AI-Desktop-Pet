@@ -6,6 +6,7 @@ M3 去掉内置形象拒绝 → 「拒绝内置包」必须红。
 M4 去掉「正在使用」拒绝 → 「拒绝当前使用」必须红。
 M5 去掉路径越界校验 → 「拒绝路径穿越」必须红。
 M6 回收站失败时静默吞掉（不抛）→ 「fail closed」必须红。
+M7 把 pet.svg 识别去掉（内置默认雪糕从下拉消失）→ 「svg-only 被收录」必须红。
 
 还原一律写回原文 + 字节级核对，绝不用 git restore。
 """
@@ -120,6 +121,24 @@ MUTATIONS = [
         ),
         "tests": [
             f"{TESTS}.UninstallRefusalTests.test_fail_closed_when_trash_unavailable",
+        ],
+    },
+    {
+        "id": "M7",
+        "desc": "去掉 pet.svg 识别（雪糕从下拉消失）",
+        "file": SKINS,
+        "old": (
+            "    for base in (\"pet.png\", \"pet.svg\"):\n"
+            "        if os.path.isfile(os.path.join(folder, base)):\n"
+            "            return True\n"
+        ),
+        "new": (
+            "    # MUTATION: 不再识别 pet.svg\n"
+            "    if os.path.isfile(os.path.join(folder, \"pet.png\")):\n"
+            "        return True\n"
+        ),
+        "tests": [
+            f"{TESTS}.AvailableTests.test_builtin_svg_only_skin_is_listed",
         ],
     },
 ]
