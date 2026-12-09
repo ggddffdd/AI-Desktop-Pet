@@ -119,6 +119,68 @@ def display_name(name):
     return DISPLAY_NAMES.get(name, name)
 
 
+def available(name):
+    """True when ``name`` is a skin the pet can actually switch to.
+
+    ``PetWindow.apply_skin`` asks the skins module (not ``pet_sprite``) — the
+    latter's ``available()`` needs Qt and a live artwork cache.  A name listed
+    by ``list_skins()`` has pet.png or gif/idle.gif, which is exactly what a
+    switch needs.  Mirroring that predicate keeps the two layers consistent.
+    """
+    return bool(name) and name in list_skins()
+
+
+def _user_skin_dir(name):
+    """Resolve ``name`` strictly inside the writable user root, or None.
+
+    A crafted name with separators / traversal must never reach a built-in
+    pack, a sibling folder or the root itself: ``commonpath`` is the hard
+    boundary after the cheap textual checks.
+    """
+    if not isinstance(name, str) or not name:
+        return None
+    if name in (".", "..") or "/" in name or "\\" in name or os.path.isabs(name):
+        return None
+    base = os.path.abspath(user_pets_root())
+    target = os.path.abspath(os.path.join(base, name))
+    try:
+        if os.path.commonpath([base, target]) != base:
+            return None
+    except ValueError:
+        return None
+    return target
+
+
+def uninstall_skin(name):
+    """Move a user-installed role pack to the recycle bin; returns its name.
+
+    Fail closed, never silently delete:
+    - built-in packs live in the read-only resource root — always refused;
+    - the pack currently selected in config is refused (switch away first);
+    - names with separators / traversal are refused;
+    - deletion goes through send2trash so a mistake is recoverable, and a
+      broken trash component aborts instead of falling back to a hard delete.
+    """
+    target = _user_skin_dir(name)
+    if target is None:
+        raise ValueError("非法形象名")
+    if not os.path.isdir(target):
+        if _find_pet_dir(name):
+            raise ValueError("内置形象不能删除")
+        raise ValueError("找不到这个角色包")
+    if not _looks_like_skin(target):
+        raise ValueError("这个目录不是可删除的角色包")
+
+    pet_cfg = dict(cfg.load().get("pet", {}))
+    if pet_cfg.get("current") == name:
+        raise ValueError("不能删除当前正在使用的形象，请先切换到别的形象")
+
+    import send2trash  # 延迟导入：打包已显式收录；失败即抛，绝不退回 os.remove
+
+    send2trash.send2trash(target)
+    return name
+
+
 def skin_info(name):
     """Best-effort description: which states exist, base image size."""
     folder = _find_pet_dir(name)

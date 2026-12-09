@@ -598,6 +598,10 @@ class SettingsPanel(QDialog):
         import_btn.setToolTip("支持 zip 角色包（pet.png + gif 五状态），导入后不会覆盖同名形象")
         import_btn.clicked.connect(self._on_import_skin)
         skin_buttons.addWidget(import_btn)
+        self.delete_skin_btn = QPushButton("删除角色包")
+        self.delete_skin_btn.setToolTip("删除当前选中的角色包，移入回收站可还原；内置形象和正在使用的形象不能删")
+        self.delete_skin_btn.clicked.connect(self._on_delete_skin)
+        skin_buttons.addWidget(self.delete_skin_btn)
         skin_buttons.addStretch(1)
         form.addRow("", skin_buttons)
 
@@ -683,6 +687,39 @@ class SettingsPanel(QDialog):
             self, "导入成功",
             f"形象「{skins.display_name(name)}」已导入。\n"
             "点「保存并应用」即可切换（或重启桌宠自动生效）。",
+        )
+
+    def _on_delete_skin(self):
+        name = self.skin_combo.currentData()
+        if not name:
+            QMessageBox.warning(self, "删除失败", "请先选中一个角色包。")
+            return
+        answer = QMessageBox.question(
+            self, "确认删除",
+            f"删除角色包「{skins.display_name(name)}」？\n"
+            "会移入回收站（可还原），内置形象和正在使用的形象不能删。",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            skins.uninstall_skin(name)
+        except ValueError as exc:
+            QMessageBox.warning(self, "删除失败", str(exc))
+            return
+        except Exception as exc:  # 回收站不可用等：如实报，不谎称删成功
+            QMessageBox.critical(self, "删除失败", f"未知错误：{exc}")
+            return
+
+        # 删掉的可能正是下拉里选中的项：重建列表并回退到当前在用的形象。
+        current = getattr(self.pet, "pet_name", "") or self.config.get("pet", {}).get("current", "")
+        self._refresh_skins()
+        self._select_skin(current)
+        QMessageBox.information(
+            self, "已删除",
+            f"角色包「{skins.display_name(name)}」已移入回收站。\n"
+            "如果想恢复，去回收站还原即可；如需彻底切换形象，点「保存并应用」。",
         )
 
     def _build_voice_tab(self):
