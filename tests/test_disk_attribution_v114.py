@@ -97,10 +97,23 @@ class AttributionBoundsTests(unittest.TestCase):
         self.assertLess(elapsed, 8.0, "归因超出时间预算过多")
 
     def test_depth_is_limited_not_full_scan(self):
-        result = environment.disk_usage_attribution(drive="D:")
-        for section in result["sections"]:
-            self.assertLessEqual(section["scanned_depth"], 2)
-            self.assertIn("scanned_depth", section)
+        # 不依赖真实 D 盘（非 Windows 没有 D 盘 → sections 为空 → 断言空转，
+        # M6「把默认深度 2 放开成 64」就抓不住）。用临时目录造夹具：
+        # 默认深度下 scanned_depth 报 2，改坏默认常量后报 64，稳定区分。
+        root = tempfile.mkdtemp(prefix="pet_depth_")
+        try:
+            for rel in ("a/b/c/d/e/f", "a/b/c/x", "top"):
+                os.makedirs(os.path.join(root, rel), exist_ok=True)
+            # 关键：不显式传 max_depth，否则测的是传入值而不是默认常量，M6 抓不到。
+            result = environment.disk_usage_attribution(drive=root)
+            self.assertTrue(result["sections"],
+                            "夹具目录应至少产生一个分区段（空 sections = 断言空转，不算数）")
+            for section in result["sections"]:
+                self.assertIn("scanned_depth", section)
+                self.assertLessEqual(section["scanned_depth"], 2)
+        finally:
+            import shutil
+            shutil.rmtree(root, ignore_errors=True)
 
     def test_top_n_is_capped(self):
         result = environment.disk_usage_attribution(drive="D:", top_n=3)

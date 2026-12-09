@@ -1,5 +1,60 @@
 # 更新日志
 
+## 工具轮（v1.0.21 之后）— 2026-12-09 — 测试可移植性残留补录三条（知微工单）
+
+基线 `3f21e7b`。**纯测试/工具层改动，不改产品行为、不 bump 版本号**。
+第一轮两条本体已修好（`3f21e7b`），复测时照出三条新残留，本轮一并清掉。
+
+### 三、守护判据在非 Windows 假红（AST 从函数对象反推源码）
+
+`tests/test_tool_residual_p3.py` 的 `_skip_decorator_names(method)` 用
+`method.__code__.co_filename` 定位源码。非 Windows 上 skip 条件成立时
+`unittest.skipUnless` 把函数包一层，`co_filename` 漂移到 `unittest/case.py`，
+AST 找不到同名函数 → 返回空 → `test_four_tests_have_skip_unless_available`
+4 个子测试全 FAILED（实测根因：Windows 下 co_filename 指向测试文件、
+非 Windows 下指向 case.py）。
+
+改为**按类所在模块取源码**：`sys.modules[cls.__module__].__file__`，
+不受函数包装影响，Windows/非 Windows 都能稳定读到装饰器。判据增加
+`test_skip_check_uses_module_source_not_co_filename`（AST 节点判定，
+不能用子串搜——docstring 里有 co_filename 会误伤）与
+`test_skip_check_survives_wrapped_function`。
+
+### 四、v114 的 M6 变异靠环境运气才能抓住
+
+`test_depth_is_limited_not_full_scan` 原来直接扫真实 `D:`：非 Windows 没有
+D 盘、`sections` 为空、循环体一次不执行 → M6「深度 2 放开成 64」空转漏网；
+Windows 上也取决于真实 D 盘是否有足够深的目录，不是设计保证。
+
+改为**临时目录夹具**：造 `a/b/c/d/e/f` 等子目录，不显式传 `max_depth`
+（否则测的是传入值而非默认常量），断言 `sections` 非空（`scanned_depth`
+是 `max_depth` 的直接回显，默认报 2、改坏报 64）。实测默认 depth=2、
+传 64 得 64，稳定区分；加 `test_depth_sections_assertion_guards_vacuous_pass`
+钉死非空断言存在，防止退回空转。
+
+### 五、v114/v118 基线不绿时没拒跑
+
+两处 `killed = code != 0` 在开局不检查基线，基线因环境病变红时每条变异
+都显示「抓住」= 假红。照抄 v117 给两者加开局基线闸门：
+`baseline_rc = run_tests()`，非 0 即打印「基线不绿，变异无意义」并 `return 2`，
+不计入任何变异结论。实测临时注入必失败用例后 v114/v118 均 rc=2、
+输出拒跑提示、零变异结论，临时用例已字节级还原。
+
+**v110–v125 开局基线闸门排查**（AST 判 main() 开头是否跑基线并检查 rc）：
+有闸门 4 个 = `v114/v115/v117/v118`；无闸门 13 个 =
+`v110/v111/v1112/v112/v113/v116/v119/v120/v121/v122/v123/v124/v125`。
+本轮按工单点名最小侵入只修 v114/v118；其余 13 个未在工单点名范围、
+其判定逻辑与本次三病无直接关联，如实列出不擅改（若后续要统一接闸门，
+需单独一轮逐个验证，避免一次动 13 个脚本引入新风险）。
+
+### 验证
+
+- `tests/test_tool_residual_p3.py` 12 条判据：Windows 12 passed / 10 subtests passed。
+- 模拟非 Windows（`available()` 恒 False）：第三条判据 fail=0（不再假红）。
+- `tools/mutation_check_v126.py` 4/4 真红（M1 退回 co_filename、M2 去空转防护、
+  M3/M4 去基线闸门），还原后全绿；test id 用 `::`，拒绝 rc=4/5。
+- v114 6/6、v118 8/8 重跑全红、还原校验 PASS。
+
 ## 工具轮（v1.0.21 之后）— 2026-12-09 — 测试可移植性残留两条（知微工单）
 
 基线 `dea0596`。**纯测试/工具层改动，不改产品行为、不 bump 版本号**；

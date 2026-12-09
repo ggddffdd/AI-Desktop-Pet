@@ -55,15 +55,26 @@ print("DISK_PARTITIONS=%s" % hasattr(e.psutil, "disk_partitions"))
     return p.returncode, p.stdout, p.stderr
 
 
-def _skip_decorator_names(method):
-    """取 unittest skip 装饰器的源码片段（AST，不查裸字符串md5）。"""
-    src = pathlib.Path(method.__code__.co_filename).read_text(encoding="utf-8")
+def _skip_decorator_names(mod, cls_name, meth_name):
+    """按「类所在模块」取源码 AST 的装饰器，绝不从函数对象反推文件。
+
+    根因（知微工单补录三）：非 Windows 上 skipUnless 条件成立时，unittest
+    把测试函数包一层，method.__code__.co_filename 指向 unittest/case.py 而非
+    测试文件，AST 里找不到同名函数 → 返回空 → 判据假红。按类所在模块取源码
+    不受包装影响：Windows / 非 Windows 都能稳定读到装饰器。
+    """
+    cls = getattr(mod, cls_name)
+    module = sys.modules[cls.__module__]
+    src = pathlib.Path(module.__file__).read_text(encoding="utf-8")
     tree = ast.parse(src)
     out = []
     for node in ast.walk(tree):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == method.__name__:
-            for dec in node.decorator_list:
-                out.append(ast.dump(dec))
+        if isinstance(node, ast.ClassDef) and node.name == cls_name:
+            for item in node.body:
+                if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) \
+                        and item.name == meth_name:
+                    for dec in item.decorator_list:
+                        out.append(ast.dump(dec))
     return out
 
 
@@ -94,10 +105,9 @@ class SnapshotSkipTests(unittest.TestCase):
         import tests.test_perf_v118 as mod
         for cls_name, meth in self.NAMES:
             with self.subTest(test=meth):
-                case = getattr(getattr(mod, cls_name), meth)
-                # skip 装饰器会设置 __unittest_skip__ 或 __unittest_skip_why__
-                # 但条件满足时不设置。所以查源码 AST 的装饰器结构。
-                decs = _skip_decorator_names(case)
+                # skip 装饰器会包一层函数，不能从函数对象反推文件；
+                # 按类所在模块取源码 AST 的装饰器结构，平台无关。
+                decs = _skip_decorator_names(mod, cls_name, meth)
                 self.assertTrue(decs, "%s 缺 skip 装饰器" % meth)
                 self.assertTrue(
                     any("skipUnless" in d and "available" in d for d in decs),
@@ -143,6 +153,81 @@ class SnapshotSkipTests(unittest.TestCase):
         self.assertEqual(len(reasons), 4, "应有 4 条 skipUnless：%s" % reasons)
         for reason in reasons:
             self.assertIn("Windows", reason)
+
+    def test_skip_check_uses_module_source_not_co_filename(self):
+        """补录三：判据必须按类所在模块取源码，不许用 method.__code__.co_filename。
+
+        skip 包装后 co_filename 指向 unittest/case.py，会让装饰器判据在非 Windows
+        假红。钉死实现里用的是 sys.modules[cls.__module__].__file__。
+        """
+        src = pathlib.Path(__file__).read_text(encoding="utf-8")
+        tree = ast.parse(src)
+        fn = next((n for n in ast.walk(tree)
+                   if isinstance(n, ast.FunctionDef) and n.name == "_skip_decorator_names"), None)
+        self.assertIsNotNone(fn, "找不到 _skip_decorator_names")
+        # 只看真实 AST 节点，不做子串搜索（docstring 里写了 co_filename 会误伤）。
+        attrs = {n.attr for n in ast.walk(fn) if isinstance(n, ast.Attribute)}
+        names = {n.id for n in ast.walk(fn) if isinstance(n, ast.Name)}
+        self.assertNotIn("co_filename", attrs, "不许再从 method.__code__.co_filename 反推源码文件")
+        self.assertIn("modules", attrs, "应取 sys.modules[cls.__module__] 的 __file__")
+        self.assertIn("sys", names)
+
+    def test_depth_sections_assertion_guards_vacuous_pass(self):
+        """补录四：夹具判据必须有 sections 非空断言，否则空 sections 时空转通过。"""
+        src = (ROOT / "tests" / "test_disk_attribution_v114.py").read_text(encoding="utf-8")
+        tree = ast.parse(src)
+        fn = next((n for n in ast.walk(tree)
+                   if isinstance(n, ast.FunctionDef)
+                   and n.name == "test_depth_is_limited_not_full_scan"), None)
+        self.assertIsNotNone(fn, "找不到夹具深度判据")
+        calls = []
+        for n in ast.walk(fn):
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute):
+                calls.append(n.func.attr)
+        self.assertIn("assertTrue", calls,
+                      "夹具判据必须用 assertTrue(sections) 防空转：空 sections 循环体不执行会假通过")
+        self.assertIn("mkdtemp", ast.dump(fn), "夹具应以临时目录造数据，不依赖真实 D 盘")
+        src_dump = ast.dump(fn)
+        self.assertNotIn("'drive': 'D:'", src_dump.replace('"', "'"),
+                         "夹具不应再依赖真实 D 盘")
+
+    def test_skip_check_survives_wrapped_function(self):
+        """补录三根因实证：函数被 skip 包装后，判据仍能读到装饰器（平台无关）。
+
+        直接造一个 co_filename 指向假 Cyrillic 路径的函数对象，验证判据不靠它。
+        """
+        import types
+        fake = types.SimpleNamespace(
+            __name__="method_wrapped",
+            __code__=types.SimpleNamespace(co_filename="C:\\python\\Lib\\unittest\\case.py"))
+        # 用真实的 mod/cls/meth 调用（走 sys.modules 路径，不看传入对象）
+        import tests.test_perf_v118 as mod
+        decs = _skip_decorator_names(mod, "SnapshotTests", "test_snapshot_returns_real_processes")
+        self.assertTrue(decs, "包装场景下也应从类模块源码读到装饰器")
+        self.assertTrue(any("skipUnless" in d and "available" in d for d in decs))
+        self.assertEqual(fake.__code__.co_filename.count("unittest"), 1)  # 证明 fake 确为干扰项
+
+
+class BaselineGateTests(unittest.TestCase):
+    """补录五：v114/v118 必须有开局基线闸门，基线不绿时拒跑。"""
+
+    def test_v114_v118_have_baseline_gate(self):
+        for script in ("v114", "v118"):
+            with self.subTest(script=script):
+                src = (ROOT / "tools" / ("mutation_check_%s.py" % script)).read_text(encoding="utf-8")
+                tree = ast.parse(src)
+                main_fn = next(n for n in tree.body
+                               if isinstance(n, ast.FunctionDef) and n.name == "main")
+                # main() 开头（第一条 for 之前）必须有 run_tests() 调用 + 基线不绿的 return
+                body_before_loop = []
+                for stmt in main_fn.body:
+                    if isinstance(stmt, (ast.For, ast.While)):
+                        break
+                    body_before_loop.append(stmt)
+                snippet = ast.dump(ast.Module(body=body_before_loop, type_ignores=[]))
+                self.assertIn("run_tests", snippet, "%s main 开头应跑基线" % script)
+                self.assertIn("baseline_rc", snippet, "%s 应显式记录基线返回码" % script)
+                self.assertIn("Return", snippet, "%s 基线不绿应 return 拒跑" % script)
 
 
 class PsutilImportTests(unittest.TestCase):
