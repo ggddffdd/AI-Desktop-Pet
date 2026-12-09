@@ -64,6 +64,15 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
 }
 Write-Host "打包版本: $Version"
 
+# 干净源码闸门：变异脚本若崩在还原之前（解释器路径错/超时/Ctrl+C），
+# 改坏的源码会留在工作区；此时打包会把它打进发布包。在任何耗时步骤之前
+# 先核验 app/ 与 main.py 无未提交的内容改动，脏就立刻中止。
+$cleanGate = Join-Path $root "tools\check_clean_source.py"
+& $Python $cleanGate
+if ($LASTEXITCODE -ne 0) {
+    throw "干净源码闸门未通过（退出码 $LASTEXITCODE），打包中止。请确认源码已提交干净；确需放行个别文件用 AI_DESKTOP_PET_ALLOW_DIRTY=app/xxx.py。"
+}
+
 # v0.78.0：SenseVoice 本地 ASR 模型（约 229MB）按约定不入 git，打包前按需下载。
 # 脚本幂等（已存在且大小匹配则跳过）+ 大小校验，网络失败即中止——绝不打出
 # 一个「打开话筒才发现没模型」的包。

@@ -14,7 +14,7 @@ import subprocess
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-PY = r"C:\Users\xyb\AppData\Local\Programs\Python\Python312\python.exe"
+PY = sys.executable  # 绝不写死某台机器的路径：换机器/沙箱里找不到解释器会崩在变异注入后
 TESTS = ["tests/test_disk_attribution_v114.py", "tests/test_maintenance_health.py"]
 
 MUTATIONS = [
@@ -97,33 +97,34 @@ def main():
             results.append((mut["id"], "ANCHOR_ERROR", hits))
             continue
 
-        # 注入变异
-        path.write_text(original.replace(mut["old"], mut["new"], 1), encoding="utf-8")
-        if not syntax_ok(path):
-            print(f"[{mut['id']}] 变异后语法坏了 → 还原并记为变异脚本缺陷")
-            path.write_text(original, encoding="utf-8")
-            results.append((mut["id"], "SYNTAX_ERROR", 0))
-            continue
+        # 注入和后续步骤全包进 try/finally：run_tests 抛异常（解释器路径错、
+        # 超时、Ctrl+C 中断）时 finally 必把原文写回，绝不把改坏的源码留在工作区。
+        try:
+            path.write_text(original.replace(mut["old"], mut["new"], 1), encoding="utf-8")
+            if not syntax_ok(path):
+                print(f"[{mut['id']}] 变异后语法坏了 → 记为变异脚本缺陷")
+                results.append((mut["id"], "SYNTAX_ERROR", 0))
+                continue
 
-        code, out = run_tests()
-        killed = code != 0
-        print(f"[{mut['id']}] {'红(抓住)' if killed else '绿(漏网!)'} — {mut['desc']}")
+            code, out = run_tests()
+            killed = code != 0
+            print(f"[{mut['id']}] {'红(抓住)' if killed else '绿(漏网!)'} — {mut['desc']}")
 
-        # 还原：**直接写回 original**（最可靠）。
-        # 历史教训：早期版本用「先 replace(old,new) 再 replace(new,old)」反推期望值，
-        # 当 new 含 old 子串时（如 M6 把 "= 2" 换成 "= 64"）反推会失真，
-        # 于是每轮都误报「还原不干净」，把工具自己的 bug 伪装成产品问题。
-        # 现在一律写回原文，再用字节级核对确认。
-        path.write_text(original, encoding="utf-8")
-        restored = path.read_text(encoding="utf-8")
-        if restored != original:
+            # 还原：**直接写回 original**（最可靠）。
+            # 历史教训：早期版本用「先 replace(old,new) 再 replace(new,old)」反推期望值，
+            # 当 new 含 old 子串时（如 M6 把 "= 2" 换成 "= 64"）反推会失真，
+            # 于是每轮都误报「还原不干净」，把工具自己的 bug 伪装成产品问题。
+            # 现在一律写回原文，再用字节级核对确认。
+            results.append((mut["id"], "KILLED" if killed else "SURVIVED", 0))
+        finally:
             path.write_text(original, encoding="utf-8")
-            print(f"[{mut['id']}] 还原异常，已按原文覆写")
-        if not syntax_ok(path):
-            path.write_text(original, encoding="utf-8")
-            print(f"[{mut['id']}] 还原后语法坏了，已按原文覆写")
-
-        results.append((mut["id"], "KILLED" if killed else "SURVIVED", 0))
+            restored = path.read_text(encoding="utf-8")
+            if restored != original:
+                path.write_text(original, encoding="utf-8")
+                print(f"[{mut['id']}] 还原异常，已按原文覆写")
+            if not syntax_ok(path):
+                path.write_text(original, encoding="utf-8")
+                print(f"[{mut['id']}] 还原后语法坏了，已按原文覆写")
 
     # 还原后必须复绿
     code, out = run_tests()
