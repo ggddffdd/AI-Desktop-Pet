@@ -196,7 +196,8 @@ class ZeroAnchorScriptsMustBeReportedTests(unittest.TestCase):
             proc = subprocess.run(
                 [sys.executable, os.path.join(A.TOOLS, "audit_mutation_anchors.py"),
                  "--root", td],
-                capture_output=True, text=True, timeout=300,
+                capture_output=True, text=True, encoding="utf-8",
+                errors="replace", timeout=300,
             )
             self.assertNotEqual(
                 proc.returncode, 0,
@@ -213,7 +214,8 @@ class ZeroAnchorScriptsMustBeReportedTests(unittest.TestCase):
             proc = subprocess.run(
                 [sys.executable, os.path.join(A.TOOLS, "audit_mutation_anchors.py"),
                  "--root", td],
-                capture_output=True, text=True, timeout=300,
+                capture_output=True, text=True, encoding="utf-8",
+                errors="replace", timeout=300,
             )
             self.assertIn(
                 "mutation_check_v999.py", proc.stdout,
@@ -224,7 +226,8 @@ class ZeroAnchorScriptsMustBeReportedTests(unittest.TestCase):
         """反向：全仓库零锚脚本为空时，退出码必须回 0（闸门不能一直红）。"""
         proc = subprocess.run(
             [sys.executable, os.path.join(A.TOOLS, "audit_mutation_anchors.py")],
-            capture_output=True, text=True, timeout=600,
+            capture_output=True, text=True, encoding="utf-8",
+            errors="replace", timeout=600,
         )
         self.assertEqual(
             proc.returncode, 0,

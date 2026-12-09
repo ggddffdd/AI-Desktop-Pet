@@ -12,6 +12,7 @@ Phase 1 改造点：
 import base64
 import os
 import re
+import time
 
 from PySide6.QtCore import Qt, QThread, Signal, QTimer
 from PySide6.QtGui import QColor, QFont, QPixmap, QTextCharFormat, QTextCursor, QTextDocument
@@ -21,8 +22,8 @@ from PySide6.QtWidgets import (
 )
 
 from . import ai_client, document_reader, environment, eval_recorder, observation, screen_ocr, config as cfg, memory, task_resume, usage as usage_utils
-from . import ui_theme
-from . import voice_control
+from . import choice_reply, ui_theme
+from . import voice_control, voice_reply
 from .brain import history as history_util
 
 
@@ -215,6 +216,9 @@ class ChatPanel(QWidget):
         # 语音请求先不发送，等 voice_bar.speech_finished 再补发。
         self.speech_active_check = None
         self._voice_hold = False
+        self._voice_input_pending = False
+        self._pending_choice = None
+        self._last_stop_at = 0.0
         # v0.41.0：语音关键信息复核提示，一次性消费，打字路径不置位。
         self._pending_voice_hint = ""
         self.worker = None
@@ -710,11 +714,54 @@ class ChatPanel(QWidget):
         self.send_btn.setEnabled(True)
         self.send_btn.setText("停止" if busy else "发送")
 
+    def _stop_is_duplicate(self):
+        """1.5 秒内的重复叫停只做取消，不重复出声/弹托盘/生成状态。"""
+        now = time.monotonic()
+        if self._last_stop_at and now - self._last_stop_at < 1.5:
+            return True
+        self._last_stop_at = now
+        return False
+
+    def _remember_choice_options(self, answer):
+        options = choice_reply.parse_numbered_options(answer)
+        if len(options) < 2:
+            self._pending_choice = None
+            return
+        self._pending_choice = {
+            "options": options,
+            "question": choice_reply.last_question(answer),
+        }
+
+    def _resolve_choice_input(self, text):
+        """把「2 / 第二个 / 选2」还原成上一轮编号选项的完整文本。"""
+        pending = self._pending_choice
+        if not pending:
+            return text
+        resolved = choice_reply.resolve_choice_reply(
+            text, pending.get("options"), pending.get("question", "")
+        )
+        if not resolved:
+            return text
+        self._pending_choice = None
+        self.append_status("已按上一轮编号选项理解：" + resolved.splitlines()[0][:80])
+        return resolved
+
+    @staticmethod
+    def _friendly_error(message):
+        text = str(message or "")
+        lowered = text.lower()
+        if ("model_not_found" in lowered
+                or "not available for your current group" in lowered
+                or ("404" in text and "model" in lowered)):
+            return "当前模型不可用，请在设置里换一个可用模型后重试。"
+        return text
+
     def _on_send_clicked(self):
         if self._busy:
             if self.worker is not None:
                 self.worker.cancel()
-            self.stop_requested.emit()
+            if not self._stop_is_duplicate():
+                self.stop_requested.emit()
             self.send_btn.setEnabled(False)
             self.send_btn.setText("停止中…")
             return
@@ -733,6 +780,7 @@ class ChatPanel(QWidget):
 
         停止与紧急刹车在本地即时分流；普通插话不取消后台任务，作为新请求排队。
         """
+        text = self._resolve_choice_input(text)
         self._set_voice_review_hint(text)
         intent_kind = classify_voice_interrupt(text)
         if intent_kind == "emergency":
@@ -746,8 +794,10 @@ class ChatPanel(QWidget):
             self.voice_queue.clear()
             if self.worker is not None:
                 self.worker.cancel()
-            self.stop_requested.emit()
-            self.append_status("🎙 语音插话：收到停止指令，正在停止当前任务…")
+            duplicate = self._stop_is_duplicate()
+            if not duplicate:
+                self.stop_requested.emit()
+                self.append_status("🎙 已停止当前任务；重复叫停不再重复播报。")
             return
         if self._busy:
             self.voice_queue.append(text)
@@ -755,6 +805,7 @@ class ChatPanel(QWidget):
             self._pending_voice_hint = ""
             self.append_status(f"🎙 任务运行中，已排队为新请求：{text[:60]}")
             return
+        self._voice_input_pending = True
         self.input.setText(text)
         self.send()
 
@@ -772,6 +823,7 @@ class ChatPanel(QWidget):
         queued = self.voice_queue.pop(0)
         # 排队期间可能有新的语音/打字覆盖提示，补发时按排队文本重算。
         self._set_voice_review_hint(queued)
+        self._voice_input_pending = True
         self.input.setText(queued)
         self.send()
 
@@ -911,6 +963,7 @@ class ChatPanel(QWidget):
         self.progress_bar.setFormat("任务运行中…")
         self.progress_bar.show()
         self._set_busy(True)
+        self._last_stop_at = 0.0
         self.message_started.emit()
         # v0.14.0 阶段 2：注入观察服务，让运行时能给窗口目标步骤抓动作前基线、
         # 对 unknown 结果重新观察后验。观察是 best-effort（失败只记 degraded，
@@ -1046,6 +1099,8 @@ class ChatPanel(QWidget):
         # v0.41.0：进入即取走语音复核提示并清空，任何提前返回分支都不留悬空提示。
         voice_hint = self._pending_voice_hint
         self._pending_voice_hint = ""
+        voice_turn = self._voice_input_pending
+        self._voice_input_pending = False
         # 每次发送前重新读配置，避免"运行中填了 Key / 改了开关却不生效"要重启的问题
         self.config = cfg.load()
         self._refresh_env_setting()
@@ -1054,6 +1109,7 @@ class ChatPanel(QWidget):
             return
         if not text:
             text = "请解释这段本地 OCR 文字。" if self.pending_ocr else "请分析这张截图。"
+        text = self._resolve_choice_input(text)
         if self._busy:
             # v0.22.0：任务运行中打字不再静默吞掉（曾导致用户连按 16 次
             # 「停下」零反馈）。停止词与语音通道共用同一套本地判定，立即
@@ -1072,8 +1128,9 @@ class ChatPanel(QWidget):
                 self.voice_queue.clear()
                 if self.worker is not None:
                     self.worker.cancel()
-                self.stop_requested.emit()
-                self.append_status("收到停止指令：正在停止当前任务…")
+                if not self._stop_is_duplicate():
+                    self.stop_requested.emit()
+                    self.append_status("收到停止指令：正在停止当前任务…")
                 return
             self.input.clear()
             self.voice_queue.append(text)
@@ -1168,6 +1225,8 @@ class ChatPanel(QWidget):
         # v0.41.0：语音关键信息复核提示注入 system 区；打字路径 voice_hint 为空。
         if voice_hint:
             messages.insert(1, {"role": "system", "content": voice_hint})
+        if voice_turn:
+            messages.insert(1, {"role": "system", "content": voice_reply.VOICE_REPLY_HINT})
 
         if self.current_task_id:
             self._finish_task("cancelled")
@@ -1399,21 +1458,26 @@ class ChatPanel(QWidget):
             self.append_status("⚠ 模型声称已完成却没有调用任何工具，任务记为「未完成」")
         else:
             self._finish_task("completed")
+        self._remember_choice_options(answer)
         self._set_busy(False)
         self.reply_finished.emit()
-        self.reply_received.emit(answer)
+        self.reply_received.emit(voice_reply.speakable_reply(answer))
         QTimer.singleShot(300, self._maybe_summarize)
         QTimer.singleShot(0, self._send_next_voice)
 
     def _on_err(self, err):
         self._finalize_stream()
         self._reset_stream()
-        self.append("assistant", f"[出错了] {err}")
+        friendly = self._friendly_error(err)
+        self._pending_choice = None
+        self.append("assistant", f"[出错了] {friendly}")
+        if friendly != str(err):
+            self.append_status("技术详情：" + str(err)[:240])
         self._hide_progress()
-        self._finish_task("failed", err)
+        self._finish_task("failed", friendly)
         self._set_busy(False)
         self.reply_finished.emit()
-        self.reply_failed.emit(err)
+        self.reply_failed.emit(friendly)
         QTimer.singleShot(0, self._send_next_voice)
 
     def _on_cancelled(self):

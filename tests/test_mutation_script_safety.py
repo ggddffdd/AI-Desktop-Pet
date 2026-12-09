@@ -123,7 +123,8 @@ class MutationScriptDisciplineTests(unittest.TestCase):
             blank.pop("AI_DESKTOP_PET_ALLOW_DIRTY", None)
             clean = subprocess.run(
                 [sys.executable, str(gate), "--root", str(root)],
-                cwd=ROOT, capture_output=True, text=True, env=blank,
+                cwd=ROOT, capture_output=True, text=True,
+                encoding="utf-8", errors="replace", env=blank,
             )
             self.assertEqual(clean.returncode, 0, clean.stdout + clean.stderr)
 
@@ -131,7 +132,8 @@ class MutationScriptDisciplineTests(unittest.TestCase):
             target.write_text("original = 2  # MUTATION\n", encoding="utf-8")
             dirty = subprocess.run(
                 [sys.executable, str(gate), "--root", str(root)],
-                cwd=ROOT, capture_output=True, text=True, env=blank,
+                cwd=ROOT, capture_output=True, text=True,
+                encoding="utf-8", errors="replace", env=blank,
             )
             self.assertNotEqual(dirty.returncode, 0)
             self.assertIn("app/environment.py", dirty.stdout)
@@ -140,7 +142,8 @@ class MutationScriptDisciplineTests(unittest.TestCase):
             allowed = dict(blank, AI_DESKTOP_PET_ALLOW_DIRTY="app/environment.py")
             passed = subprocess.run(
                 [sys.executable, str(gate), "--root", str(root)],
-                cwd=ROOT, capture_output=True, text=True, env=allowed,
+                cwd=ROOT, capture_output=True, text=True,
+                encoding="utf-8", errors="replace", env=allowed,
             )
             self.assertEqual(passed.returncode, 0, passed.stdout + passed.stderr)
 

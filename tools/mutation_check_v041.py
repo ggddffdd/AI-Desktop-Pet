@@ -53,8 +53,8 @@ MUTATIONS = [
     {
         "name": "E. send() 进入时不再清空提示（会串味到下一条打字消息）",
         "file": "app/chat_panel.py",
-        "old": '        voice_hint = self._pending_voice_hint\n        self._pending_voice_hint = ""\n        # 每次发送前重新读配置',
-        "new": '        voice_hint = self._pending_voice_hint\n        # MUTATION: not cleared\n        # 每次发送前重新读配置',
+        "old": '        voice_hint = self._pending_voice_hint\n        self._pending_voice_hint = ""\n        voice_turn = self._voice_input_pending\n        self._voice_input_pending = False\n        # 每次发送前重新读配置',
+        "new": '        voice_hint = self._pending_voice_hint\n        # MUTATION: not cleared\n        voice_turn = self._voice_input_pending\n        self._voice_input_pending = False\n        # 每次发送前重新读配置',
         "tests": [
             "tests.test_voice_review_injection.VoiceReviewInjectionTests.test_hint_consumed_once_not_leaked_to_next_message",
         ],
