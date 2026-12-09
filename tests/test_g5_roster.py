@@ -154,20 +154,37 @@ class CliCollectorTests(unittest.TestCase):
 
 
 class GuiCollectorTests(unittest.TestCase):
-    def test_finds_keyword_apps_only(self):
-        paths = ["/x/Claude.lnk", "/x/豆包.lnk", "/x/Notepad.lnk", "/x/Claude Uninstall.lnk"]
+    def test_all_desktop_apps_included_except_noise(self):
+        # v1.0.24：不再按 AI 关键词白名单过滤——Chrome/Notepad 等本机真实
+        # 软件都要进候选，否则 ASR 转写对了也认不到。噪声仍排除。
+        paths = ["/x/Claude.lnk", "/x/豆包.lnk", "/x/Notepad.lnk",
+                 "/x/Google Chrome.lnk", "/x/Claude Uninstall.lnk"]
         with mock.patch("app.app_discovery._candidate_dirs", return_value=["/x"]), \
              mock.patch("app.app_discovery._iter_lnk_files", return_value=iter(paths)):
             hits = sc.collect_gui_candidates()
         names = {c["name"] for c in hits}
         self.assertIn("Claude", names)
         self.assertIn("豆包", names)
-        self.assertNotIn("Notepad", names)
+        self.assertIn("Notepad", names)
+        self.assertIn("Google Chrome", names)
         self.assertNotIn("Claude Uninstall", names)
         for c in hits:
             self.assertEqual(c["channel"], "gui")
             self.assertEqual(c["app_name"], c["name"])
             self.assertNotIn("launcher", c)
+
+    def test_dangerous_host_excluded_when_whitelist_removed(self):
+        # 白名单撤销后 cmd/PowerShell/Python 不能再靠白名单间接挡住；
+        # 必须由 is_dangerous_app 显式排除，否则 ASR 候选会把它当普通软件。
+        paths = ["/x/Google Chrome.lnk", "/x/Windows PowerShell.lnk",
+                 "/x/Command Prompt.lnk", "/x/Python 3.12.lnk", "/x/WSL.lnk"]
+        with mock.patch("app.app_discovery._candidate_dirs", return_value=["/x"]), \
+             mock.patch("app.app_discovery._iter_lnk_files", return_value=iter(paths)):
+            hits = sc.collect_gui_candidates()
+        names = {c["name"] for c in hits}
+        self.assertIn("Google Chrome", names)
+        for danger in ("Windows PowerShell", "Command Prompt", "Python 3.12", "WSL"):
+            self.assertNotIn(danger, names)
 
     def test_launcher_path_is_opt_in_for_internal_exact_open(self):
         with mock.patch("app.app_discovery._candidate_dirs", return_value=["/x"]), \

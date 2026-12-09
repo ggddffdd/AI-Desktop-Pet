@@ -36,7 +36,11 @@ EXCLUDED_PATTERN = re.compile(
     r"watchdog|daemon|service|tray|widget|webview|dump|benchmark|screenshot|"
     r"telemetry|feedback|support)", re.I,
 )
-MAX_CANDIDATES = 60          # 每通道候选上限，保护上下文
+MAX_CANDIDATES = 60          # CLI 通道候选上限，保护上下文
+# v1.0.24：GUI 通道独立上限。桌面/开始菜单快捷方式全纳入后实测本机 158 个
+# 有效候选；沿用 60 会把排序靠后的中文名（飞书/千问/智谱清言等）整批截掉，
+# 大哥点名的软件照样认不到。200 覆盖本机全量，仍保留硬上限防异常目录。
+MAX_GUI_CANDIDATES = 200
 _DIR_ENTRY_LIMIT = 4000      # 单目录条目上限，防超大目录拖垮扫描
 
 
@@ -116,8 +120,14 @@ def collect_cli_candidates(known=frozenset()):
 
 
 def collect_gui_candidates(known=frozenset(), include_launcher=False):
-    """开始菜单/桌面快捷方式里命中关键词的应用（复用 app_discovery 枚举）。
+    """开始菜单/桌面的全部应用快捷方式（v1.0.24 起不设关键词白名单）。
 
+    v1.0.24：ASR 同音纠错与「仅打开」都拿这份候选。此前只收命中 AI
+    关键词的名字，Chrome / 飞书 / 智谱清言等本机真实软件被漏掉——语音
+    转写对了也认不到。现改为全量纳入，但两层护栏照旧且更严：
+    - is_noise 排卸载器/更新器等噪声；
+    - app_discovery.is_dangerous_app 显式排除 cmd/PowerShell/Python/WSL
+      等命令/脚本宿主（此前只靠关键词白名单间接挡住，放开后必须显式挡）。
     include_launcher 仅供内部「仅打开」执行前绑定精确快捷方式；普通扫描
     结果不向模型或设置页暴露本机路径。
     """
@@ -132,7 +142,7 @@ def collect_gui_candidates(known=frozenset(), include_launcher=False):
         key = app_discovery._normalize(stem)
         if not key or key in known or key in found:
             continue
-        if not matches_keyword(stem) or is_noise(stem):
+        if is_noise(stem) or app_discovery.is_dangerous_app(stem):
             continue
         found[key] = {
             "name": stem,
@@ -142,7 +152,7 @@ def collect_gui_candidates(known=frozenset(), include_launcher=False):
         }
         if include_launcher:
             found[key]["launcher"] = path
-        if len(found) >= MAX_CANDIDATES:
+        if len(found) >= MAX_GUI_CANDIDATES:
             break
     return sorted(found.values(), key=lambda c: c["name"].lower())
 
