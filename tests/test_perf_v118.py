@@ -23,6 +23,8 @@ def _frame(entries):
 class SnapshotTests(unittest.TestCase):
     """原生快照本身：真跑、只读、失败降级。"""
 
+    @unittest.skipUnless(proc_snapshot.available(),
+                         "原生快照仅 64 位 Windows 可用")
     def test_snapshot_returns_real_processes(self):
         snap = proc_snapshot.snapshot()
         self.assertIsNotNone(snap, "64 位 Windows 上原生快照必须可用")
@@ -38,6 +40,8 @@ class SnapshotTests(unittest.TestCase):
         self.assertTrue(any(n.lower().endswith(".exe") for n in names),
                         "快照里应能看到真实 exe 进程名")
 
+    @unittest.skipUnless(proc_snapshot.available(),
+                         "原生快照仅 64 位 Windows 可用")
     def test_snapshot_is_read_only(self):
         before = environment.process_count()
         snap = proc_snapshot.snapshot()
@@ -155,6 +159,8 @@ class CpuPercentMathTests(unittest.TestCase):
 class TopProcessesTests(unittest.TestCase):
     """top_processes / top_processes_with_pid：快速路径与回退路径。"""
 
+    @unittest.skipUnless(proc_snapshot.available(),
+                         "原生快照仅 64 位 Windows 可用")
     def test_fast_path_result_shape_and_order(self):
         first = _frame({i: (f"p{i}.exe", 0, 0) for i in range(1, 6)})
         second = _frame({
@@ -201,6 +207,8 @@ class TopProcessesTests(unittest.TestCase):
             out = environment.top_processes(5, interval=0.1)
         self.assertIsInstance(out, list)
 
+    @unittest.skipUnless(proc_snapshot.available(),
+                         "原生快照仅 64 位 Windows 可用")
     def test_with_pid_fast_path_carries_real_pid(self):
         first = _frame({4242: ("target.exe", 0, 0)})
         second = _frame({4242: ("target.exe", 4_000_000, 0)})

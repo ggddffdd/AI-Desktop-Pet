@@ -1,5 +1,47 @@
 # 更新日志
 
+## 工具轮（v1.0.21 之后）— 2026-12-09 — 测试可移植性残留两条（知微工单）
+
+基线 `dea0596`。**纯测试/工具层改动，不改产品行为、不 bump 版本号**；
+其中方案 A 动了 `app/environment.py` 的导入结构（见第二条说明），
+Windows 真机行为零变化。
+
+### 一、原生快照 4 条测试在非 Windows 改为条件跳过
+
+`tests/test_perf_v118.py` 里 4 条断言「原生快照必须可用」的测试，
+在 Linux 上因 v1.0.21 已修好的正确降级行为（`snapshot()` 返回 None）
+以 FAILED 收场，非 Windows 全量多 4 条假失败，还让 `mutation_check_v118.py`
+的「还原后全绿校验」恒 FAIL 掩盖真失败。
+
+给这 4 条加 `@unittest.skipUnless(proc_snapshot.available(), "原生快照仅 64 位 Windows 可用")`。
+**不是无条件 skip**：Windows 上 `available()` 为真，4 条照常真跑（实测 4 PASSED）。
+
+### 二、psutil 与 win32 捆在同一导入块 → 非 Windows 名字未绑定
+
+原来 `win32gui`/`win32process`/`psutil` 在同一个 try 里，非 Windows 上
+`import win32gui` 先抛 ImportError，同块的 psutil 没执行，模块上不存在
+`psutil` 这个名字。4 条磁盘判据打桩时 `AttributeError` 无法执行，
+`mutation_check_v114.py` 的还原校验在非 Windows 恒 FAIL。
+
+选**方案 A（改导入结构）**：psutil 拆成独立 try/except，导入失败置
+`psutil = None`。`_WIN` 语义与取值完全不变（仍只表示 win32 组件可用），
+18 处 psutil 生产调用路径不动。选 A 而非 B（只改测试注入假 psutil）的理由：
+Linux 上 psutil 本身可安装，拆开后 4 条判据是**真跑**，符合「相关判据真实执行」
+的验收口径；B 只是让测试绕过，判据变成打在假对象上。
+
+### 验证
+
+- 新增 `tests/test_tool_residual_p3.py` 8 条判据：模拟 win32 缺失/psutil 可用
+  → psutil 真绑定、`_WIN=False`；psutil 也缺失 → `psutil=None` 不 NameError；
+  4 条跳过条件必须是 `available()` 且原因写明 Windows，并在 import 前把
+  `available` 置 False 验证 4 条真 SKIPPED、0 failure；生产降级路径未变。
+- 新增 `tools/mutation_check_v125.py` 4 条变异：无条件跳过 / 条件反转 /
+  删 psutil 独立块 / 去 None 兜底，**4/4 精准全红**、还原全绿。
+  M3 首版「回捆 win32 块」因独立块仍在兜底属无害变异、判据天生抓不住，
+  按纪律改为「删独立块」这一真能造成名字未绑定的变异（改判据不删判据）。
+- Windows 真机 `pytest tests/test_perf_v118.py -v`：4 条全 PASSED、20 passed，
+  证明没有过度跳过。
+
 ## 工具轮（v1.0.21 之后）— 2026-12-09 — 老变异脚本 test id 有效性守卫
 
 更正上一条附注的结论：之前判断「21 个老脚本用 dotted 写法、pytest 0 收集、

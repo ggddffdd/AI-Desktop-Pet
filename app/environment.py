@@ -22,10 +22,18 @@ import time
 try:
     import win32gui
     import win32process
-    import psutil
     _WIN = True
 except ImportError:
     _WIN = False
+
+# psutil 是跨平台库，非 Windows 上通常也能装成功。它不能跟 win32 捆在同一个
+# try 块里——否则 win32gui 先抛 ImportError 会连带跳过 psutil，模块上连这个
+# 名字都没有，磁盘相关判据在打桩时就 AttributeError 而无法真实执行。
+# 这里单独导入并保证名字一定绑定（装不上置 None），_WIN 语义不变。
+try:
+    import psutil
+except ImportError:
+    psutil = None
 
 _cleanup_preview = None
 
