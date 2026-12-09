@@ -24,7 +24,7 @@ from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QWidget
 from . import config as cfg, full_duplex, local_asr, net, speaker, voice_control
 # v0.90.0：拼音工具挪到无 Qt 的 text_utils，记忆层不必再为它拖进整个 PySide6。
 # 保留本模块里的 _pinyin_of 名字——voice 内部与测试都 patch/调用这个名字。
-from .text_utils import _pinyin_of
+from .text_utils import _pinyin_of, _char_reading_sets
 
 ASR_URL = "https://api.deepseek.com/v1/tools/asr"
 TTS_URL = "https://api.deepseek.com/v1/tools/tts"
@@ -121,6 +121,28 @@ def _edit_distance_le(a, b, limit=1):
     return prev[-1] <= limit
 
 
+def _reading_sets_match(seg_sets, name_sets, limit=0):
+    """逐字读音集合按位相交，不一致字数 ≤ limit 则命中。
+
+    和 ``_edit_distance_le`` 的差别只在「同一个字怎么算相等」：这里每个字的
+    读音是一个集合（多音字全部读音），两集合有交集即该字一致。长度差直接算
+    不一致字数，超过 limit 判负——和编辑距离的长度剪枝同一口径。
+
+    ``_char_reading_sets`` 失败返回 None，这里保守判负，不猜。
+    """
+    if not seg_sets or not name_sets:
+        return False
+    if abs(len(seg_sets) - len(name_sets)) > limit:
+        return False
+    mismatch = abs(len(seg_sets) - len(name_sets))
+    for seg_readings, name_readings in zip(seg_sets, name_sets):
+        if not (seg_readings & name_readings):
+            mismatch += 1
+            if mismatch > limit:
+                return False
+    return mismatch <= limit
+
+
 def _pinyin_fuzzy_spans(text, names, exclude_spans=None, min_len=2):
     """L2：在整句里找拼音编辑距离 ≤1 的候选片段（本机真实名册内）。
 
@@ -154,8 +176,10 @@ def _pinyin_fuzzy_spans(text, names, exclude_spans=None, min_len=2):
     spans = {}
     for name in unique_names:
         name_py = _pinyin_of(name)
-        if not name_py:
-            continue
+        # L2b：逐字全读音集合。原单读音对整词消歧（「质朴」zhi piao），
+        # ASR 同音误听（「智谱」→「质朴」）对不上；多音字全集含 pu 才对得上。
+        # 与单读音判定并列为两条命中路径，单读音命中时不必再算，省开销。
+        name_sets = _char_reading_sets(name)
         limit = 0 if len(name) == 2 else 1
         window = len(name)
         for start in range(0, len(text) - window + 1):
@@ -168,10 +192,20 @@ def _pinyin_fuzzy_spans(text, names, exclude_spans=None, min_len=2):
                 continue
             if segment == name:
                 continue  # 原文就是这个名字，不算「纠错候选」
+            matched = False
             segment_py = _pinyin_of(segment)
-            if not segment_py:
-                continue
-            if _edit_distance_le(segment_py, name_py, limit=limit):
+            if segment_py and name_py and _edit_distance_le(segment_py, name_py, limit=limit):
+                matched = True
+            if not matched and name_sets:
+                # 逐字路径只认「每个音节都对、只是选了同音字」的纯同音误听，
+                # 严格 limit=0：只要有一个字读音无交集就放弃。若沿用 3 字+
+                # limit=1，多音字抹平后「质朴轻盈」只剩末字差异，会被误纠成
+                # 「智谱清言」——判据实测抓到过这个误伤。非纯同音（掉字/多字）
+                # 交给上面的单读音编辑距离路径，不放宽这条。
+                segment_sets = _char_reading_sets(segment)
+                if _reading_sets_match(segment_sets, name_sets, limit=0):
+                    matched = True
+            if matched:
                 spans.setdefault((start, end), []).append((name, segment))
     return spans
 

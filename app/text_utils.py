@@ -26,3 +26,31 @@ def _pinyin_of(text):
         return "".join(lazy_pinyin(text)).lower()
     except Exception:
         return None
+
+
+def _char_reading_sets(text):
+    """逐字返回该字全部无声调读音的集合列表；失败返回 None。
+
+    和 ``_pinyin_of`` 的差别是消歧口径：后者对整词调用 ``lazy_pinyin``，多音字
+    会按常见词组定音（「质朴」→ zhi piao），于是 ASR 把「智谱」听成「质朴」
+    时拼音对不上。这里对**每个字**单独调用 ``pinyin(heteronym=True)``，拿到的
+    是字典里该字的全部读音（「朴」含 pu/piao/po），因此同音误听能对齐。
+
+    为什么不用 ``pinyin(text, heteronym=True)``：整词调用仍会按词组语境消歧
+    （实测「质朴青言」的「朴」只剩 piao），必须逐字调用才保留全部读音。
+
+    只取声母韵母（Style.NORMAL 无声调），避免声调差异干扰同音判定。缺库或
+    非中文时返回 None，调用方跳过这一层、不中断主流程。
+    """
+    if not isinstance(text, str) or not text:
+        return None
+    try:
+        from pypinyin import pinyin, Style
+        result = []
+        for char in text:
+            rows = pinyin(char, heteronym=True, style=Style.NORMAL)
+            readings = set(rows[0]) if rows else set()
+            result.append(readings if readings else {char.lower()})
+        return result
+    except Exception:
+        return None

@@ -1084,11 +1084,13 @@ class ChatPanel(QWidget):
         ocr_source = self.pending_ocr_source or screen_ocr.OCR_SOURCE
         file_blocks, file_notes = self._read_pending_files()
         user_content = text
-        # v0.32.0：本机应用名纠错统一到打字/语音两条输入路径——此前只有
-        # 语音转写走 voice.correct_asr_app_names，打字输入「小臭文AI」直接
-        # 进模型，agent_scan 精确匹配失败就反复追问。只改发给模型的文本，
-        # 聊天显示保留用户原文；纠错规则与语音路径共用，不新增猜测能力。
-        if text and any(ch in text for ch in ("文", "玩")):
+        # v1.0.22：打字/语音两条输入路径统一走本机应用名纠错，去掉此前
+        # 「只有含 文/玩 才纠错」的硬编码门槛——那个门槛把「质朴青言→智谱清言」
+        # 这类不含文/玩的同音误听挡在门外，是「换个软件就更识别不了」的根因之一。
+        # correct_asr_app_names 内部已有多重护栏（明确打开意图/重命名/引号/
+        # 候选唯一性），无意图的句子会原样返回，不会误改普通聊天；本机名册有
+        # 60 秒缓存，无谓开销可忽略。只改发给模型的文本，聊天显示保留用户原文。
+        if text:
             try:
                 from . import voice
                 corrected = voice.correct_asr_app_names(text)
