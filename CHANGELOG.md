@@ -1,5 +1,36 @@
 # 更新日志
 
+## v1.0.23 — 2026-12-09 — 英文软件名语音识别（英文打开意图）
+
+大哥反馈「全英文的软件都认不到」。先用真模型（sherpa-onnx 2.0.3 +
+sense-voice int8）做对照实测，纠正了三个想当然的判断，再落一处最小修复：
+
+- **证伪 1（改 language=auto）**：`zh` 与 `auto` 对同批语音转写**完全相同**，
+  且 `zh` 模式下英文也认得出（`open Cursor` → `Open cursor.`，
+  `launch Chrome` → `Launch Chrome.`）。SenseVoice 本来就多语种，不锁死语言，
+  **不改** `local_asr.py`（改了是假修复）。
+- **证伪 2（动作词被吞）**：补测 6 组「中文/英文动作 + 英文软件名」，动作词
+  基本都保留（`打开Cursor`→`打开cursor。`、`打开VS Code`→`打开VScode。`）。
+  先前 `打开 Visual Studio Code 和 Chrome` 吞词是 TTS 连读「和」的特例，非通例。
+- **实锤根因**：`voice.py` 的 `_ASR_ACTION_INTENT` 只认中文动词，
+  `Open cursor.` 转写对了却匹配不到打开意图 → `correct_asr_app_names` 直接
+  return，英文软件名永远进不了纠错。
+
+修法（`app/voice.py`）：`_ASR_ACTION_INTENT` 增英文打开动词
+`\b(?:open|launch|start|run)\b`（`re.I`、词边界匹配，`opened`/`reopen`/`runner`
+不算；`use`/`with` 这类宽泛介词不收）。只放行明确英文打开意图，重命名/引号/
+候选唯一等既有护栏全部不变。
+
+验收：`test_asr_english_intent_v128.py` 10 条判据（英文动词放行/词边界/
+中文路径不回退/误伤边界）；`mutation_check_v128.py` 2/2 真红还原全绿；
+全量 3085 passed / 4 skipped。锚体检 85 脚本 / 718 锚 / stale=0。
+改产品行为单独成条并 bump v1.0.23。
+
+> 遗留（另有真实取舍，未在本次一并改）：应用库 `agent_scanner.SUBSTRING_KEYWORDS`
+> 是白名单，只有 `cursor`/`gpt`/`deepseek` 等关键词命中才进候选，Chrome / VS Code /
+> Obsidian 这类不在名单里 → 即使转写对齐也认不到。扩大白名单涉及扫描面与误报取舍，
+> 单独成轮。口音（普通话不标准）受本地 int8 小模型能力上限约束，属独立技术路线决策。
+
 ## v1.0.22 — 2026-12-09 — 通用 ASR 同音纠错（多音字误听）
 
 大哥实测反馈：「换个软件就更识别不了」——说「质朴青言」开不了「智谱清言」，

@@ -52,7 +52,15 @@ KWS_SAMPLE_RATE = 16000
 # ASR 只对「本机确实存在、且仅一个同音字不同」的应用名纠错；绝不按同音字
 # 泛改整句话。当前先覆盖实测误识别的「文/玩」，其它字继续保留原识别结果。
 _ASR_HOMOPHONE_REPLACEMENTS = {"文": "玩", "玩": "文"}
-_ASR_ACTION_INTENT = re.compile(r"打开|启动|运行|进入|唤出|切换|聚焦|派给|派单|委托|交给|让|叫")
+# v1.0.23：英文动作词也算打开意图。SenseVoice 对「open Cursor」会把英文原样
+# 转写出来，但旧判据只认中文动词 → 整句直接 return、英文软件名永远进不了纠错。
+# 只放行明确的打开/启动动词（词边界匹配，opened/under/runner 不算），use/with
+# 这类宽泛介词不收，避免普通英文提问被误改。
+_ASR_ACTION_INTENT = re.compile(
+    r"打开|启动|运行|进入|唤出|切换|聚焦|派给|派单|委托|交给|让|叫"
+    r"|\b(?:open|launch|start|run)\b",
+    re.I,
+)
 _ASR_NAME_CACHE_TTL = 60.0
 _asr_name_cache = []
 _asr_name_cache_at = 0.0
