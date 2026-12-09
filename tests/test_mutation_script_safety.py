@@ -184,5 +184,140 @@ class MutationScriptDisciplineTests(unittest.TestCase):
                 module.ROOT, module.PY, module.MUTATIONS = saved
 
 
+class BaselineGateCoverageTests(unittest.TestCase):
+    """工单 2026-12-10：17 个变异脚本必须开局先跑基线，基线不绿直接拒跑。
+
+    病根：变异脚本的价值建立在「红 = 变异被抓住」上。开局基线本身是红的
+    （环境病/判据坏）时，每条变异都会显示「抓住」，全是假红，结论整个作废。
+    2026-12-09 只修了 v114/v118，其余 17 个今天统一补齐。
+
+    判据抓真结构（AST），不靠源码子串：
+      1. main() 开头（第一条循环 / 第一次写盘之前）必须调用 run_tests 跑基线；
+      2. 必须把基线结果落到名字含 baseline 的变量上；
+      3. 必须有一个「条件引用 baseline 变量 + return 非 0」的拒跑分支；
+      4. 拒跑文案必须写明「基线不绿」。
+    删掉闸门、只留调用不留拒跑、把闸门挪到注入之后，都会让本判据变红。
+    """
+
+    SCRIPTS = (
+        "v110", "v111", "v1112", "v112", "v113", "v116", "v119", "v120",
+        "v121", "v122", "v123", "v124", "v125", "v126", "v127", "v128",
+        "v129",
+    )
+    WRITE_ATTRS = ("write_text", "write_bytes", "write")
+
+    def _main_statements(self, path):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        main_fn = next(n for n in tree.body
+                       if isinstance(n, ast.FunctionDef) and n.name == "main")
+        stmts = []
+        for stmt in main_fn.body:
+            if (isinstance(stmt, ast.Expr)
+                    and isinstance(stmt.value, ast.Constant)
+                    and isinstance(stmt.value.value, str)):
+                continue  # 跳过 docstring
+            stmts.append(stmt)
+        return stmts
+
+    def _has_loop(self, stmt):
+        return any(isinstance(n, (ast.For, ast.While)) for n in ast.walk(stmt))
+
+    def _has_write(self, stmt):
+        for call in ast.walk(stmt):
+            if not isinstance(call, ast.Call):
+                continue
+            func = call.func
+            if isinstance(func, ast.Attribute) and func.attr in self.WRITE_ATTRS:
+                return True
+        return False
+
+    def _prefix(self, stmts):
+        """main() 开头到「第一条循环 / 第一次写盘」之前的那一段。"""
+        out = []
+        for stmt in stmts:
+            if self._has_loop(stmt) or self._has_write(stmt):
+                break
+            out.append(stmt)
+        return out
+
+    def _is_baseline_call(self, call):
+        return (isinstance(call.func, ast.Name)
+                and call.func.id in ("run_tests", "run_baseline"))
+
+    def test_seventeen_scripts_are_listed_and_exist(self):
+        self.assertEqual(len(self.SCRIPTS), 17, "工单点名 17 个脚本，名单不许缩水")
+        missing = [n for n in self.SCRIPTS
+                   if not (ROOT / "tools" / ("mutation_check_%s.py" % n)).exists()]
+        self.assertEqual(missing, [], "名单里的脚本不存在：%s" % missing)
+
+    def test_every_script_runs_baseline_before_any_loop_or_write(self):
+        for name in self.SCRIPTS:
+            with self.subTest(script=name):
+                path = ROOT / "tools" / ("mutation_check_%s.py" % name)
+                prefix = self._prefix(self._main_statements(path))
+                calls = [c for stmt in prefix for c in ast.walk(stmt)
+                         if isinstance(c, ast.Call) and self._is_baseline_call(c)]
+                self.assertTrue(
+                    calls,
+                    "%s main() 开头（第一条循环/第一次写盘之前）必须先跑基线" % name)
+
+    def test_every_script_records_baseline_result(self):
+        for name in self.SCRIPTS:
+            with self.subTest(script=name):
+                path = ROOT / "tools" / ("mutation_check_%s.py" % name)
+                prefix = self._prefix(self._main_statements(path))
+                assigned = set()
+                for stmt in prefix:
+                    for node in ast.walk(stmt):
+                        if not isinstance(node, ast.Assign):
+                            continue
+                        for target in node.targets:
+                            # 基线结果常写成 `a, b = run_tests(...)`，目标可能是元组
+                            for sub in ast.walk(target):
+                                if isinstance(sub, ast.Name):
+                                    assigned.add(sub.id)
+                self.assertTrue(
+                    any("baseline" in n for n in assigned),
+                    "%s 必须把基线结果落到名字含 baseline 的变量上：%s"
+                    % (name, sorted(assigned)))
+
+    def test_every_script_refuses_with_nonzero_exit_when_baseline_is_red(self):
+        for name in self.SCRIPTS:
+            with self.subTest(script=name):
+                path = ROOT / "tools" / ("mutation_check_%s.py" % name)
+                prefix = self._prefix(self._main_statements(path))
+                ok = False
+                for stmt in prefix:
+                    if not isinstance(stmt, ast.If):
+                        continue
+                    cond_names = {n.id for n in ast.walk(stmt.test)
+                                  if isinstance(n, ast.Name)}
+                    if not any("baseline" in n for n in cond_names):
+                        continue
+                    for node in ast.walk(stmt):
+                        if not isinstance(node, ast.Return):
+                            continue
+                        value = node.value
+                        if (isinstance(value, ast.Constant)
+                                and isinstance(value.value, int)
+                                and not isinstance(value.value, bool)
+                                and value.value != 0):
+                            ok = True
+                self.assertTrue(
+                    ok,
+                    "%s 基线不绿时必须 return 非 0 拒跑（不许只打印不退出）" % name)
+
+    def test_every_script_prints_the_refusal_reason(self):
+        for name in self.SCRIPTS:
+            with self.subTest(script=name):
+                path = ROOT / "tools" / ("mutation_check_%s.py" % name)
+                prefix = self._prefix(self._main_statements(path))
+                texts = [n.value for stmt in prefix for n in ast.walk(stmt)
+                         if isinstance(n, ast.Constant) and isinstance(n.value, str)]
+                self.assertTrue(
+                    any("基线不绿" in t for t in texts),
+                    "%s 拒跑时必须打印「基线不绿」文案，让人一眼看出是闸门拦的" % name)
+
+
 if __name__ == "__main__":
     unittest.main()

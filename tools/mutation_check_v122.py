@@ -78,7 +78,48 @@ def run_tests(test_ids):
     return proc.returncode != 0, proc.stdout[-1500:]
 
 
+def _baseline_targets():
+    """把各条变异登记的测试 id 还原成目标测试文件——基线跑整份文件。
+
+    工单要求基线跑「脚本自己的目标测试文件」；只跑 id 的话，往目标文件里
+    新加的用例不在基线里，闸门会漏（破坏性验证就测不出来）。
+    """
+    files = []
+    for mut in MUTATIONS:
+        for test_id in mut["tests"]:
+            head = test_id.split("::")[0]
+            if not head.endswith(".py"):
+                parts = head.split(".")
+                head = ""
+                for size in range(len(parts), 0, -1):
+                    candidate = "/".join(parts[:size]) + ".py"
+                    if (ROOT / candidate).exists():
+                        head = candidate
+                        break
+                if not head:
+                    head = test_id  # 认不出来就原样交给 pytest，让它自己报错
+            if head not in files:
+                files.append(head)
+    return files
+
+
 def main():
+    # 开局基线闸门（照抄 v117/v114）：基线本身红（环境病/判据坏）时，每条变异
+    # 都会显示「抓住」，那是假红。必须在任何变异注入、任何源码修改之前跑；
+    # 基线不绿直接拒跑，不输出任何 RED/MISS 变异结论。
+    baseline_targets = _baseline_targets()
+    try:
+        baseline_red, baseline_tail = run_tests(baseline_targets)
+    except RuntimeError as exc:
+        print("基线不绿，变异无意义，先修判据（判据没跑起来：%s）" % exc)
+        return 2
+    baseline_rc = 1 if baseline_red else 0
+    print("基线 %s returncode=%d（应为 0）" % (baseline_targets, baseline_rc))
+    if baseline_rc != 0:
+        print("基线不绿，变异无意义，先修判据")
+        print(baseline_tail[-1500:])
+        return 2
+
     originals = {m["file"]: m["file"].read_bytes() for m in MUTATIONS}
     results = []
     try:

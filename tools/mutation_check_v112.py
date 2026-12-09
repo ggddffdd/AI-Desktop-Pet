@@ -100,6 +100,16 @@ def run_tests(target):
 
 
 def main():
+    # 开局基线闸门（照抄 v117/v114）：基线本身红（环境病/判据坏）时，每条变异
+    # 都会显示「抓住」，那是假红。必须在任何变异注入、任何源码修改之前跑；
+    # 基线不绿直接拒跑，不输出任何 抓住/漏网 结论。
+    baseline_rc, baseline_out = run_tests(TEST)
+    print("基线 %s returncode=%d（应为 0）" % (TEST, baseline_rc))
+    if baseline_rc != 0:
+        print("基线不绿，变异无意义，先修判据")
+        print(baseline_out[-2000:])
+        return 2
+
     print("解释器：%s" % PY)
     results = []
     for name, path, old, new, target in MUTATIONS:

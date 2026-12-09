@@ -70,7 +70,11 @@ MUTATIONS = [
 def run_tests():
     proc = subprocess.run(
         [PY, "-m", "pytest", *TESTS, "-q", "--no-header", "-x"],
-        cwd=ROOT, capture_output=True, text=True, timeout=900,
+        # 父进程默认按 locale 解码（中文 Windows = GBK），子进程写的是 UTF-8：
+        # 输出里出现非 GBK 字节会在 reader 线程炸掉、stdout 变 None，
+        # 下一行 `proc.stdout + proc.stderr` 直接 TypeError。钉死 UTF-8 + 容错解码。
+        cwd=ROOT, capture_output=True, text=True, encoding="utf-8",
+        errors="replace", timeout=900,
     )
     out = proc.stdout + proc.stderr
     # 拒绝空收集 / 用法错误造成的假红：rc 4/5 或输出没有测试结论。
@@ -89,6 +93,18 @@ def syntax_ok(path):
 
 
 def main():
+    # 开局基线闸门（照抄 v117/v114）：基线本身红（环境病/判据坏）时，每条变异
+    # 都会显示「抓住」，那是假红。必须在任何变异注入、任何源码修改之前跑；
+    # 基线不绿直接拒跑，不输出任何 KILLED/SURVIVED 结论。
+    # 本脚本 runner 对「空收集/用法错误」返回 0 并打 [RUNNER] 标记，那种情况
+    # 同样不是绿基线，必须一并拒跑。
+    baseline_rc, baseline_out = run_tests()
+    print("基线 returncode=%d（应为 0）" % baseline_rc)
+    if baseline_rc != 0 or "[RUNNER]" in baseline_out:
+        print("基线不绿，变异无意义，先修判据")
+        print(baseline_out[-2000:])
+        return 2
+
     results = []
     for mut in MUTATIONS:
         path = ROOT / mut["file"]
