@@ -38,6 +38,7 @@
     "edge_tts_timeout_seconds": 8,
     "enable_intent_recognition": true,
     "voice_skip_intent": true,
+    "voice_stream_tts": false,
     "asr_threads": 4,
     "intent_confidence_threshold": 0.65,
     "tts_voice": "tide",

@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import ai_client, document_reader, environment, eval_recorder, observation, screen_ocr, config as cfg, memory, task_resume, usage as usage_utils
-from . import choice_reply, ui_theme
+from . import choice_reply, speech_queue, ui_theme
 from . import voice_control, voice_reply
 from .brain import history as history_util
 
@@ -191,6 +191,11 @@ class ChatPanel(QWidget):
     plan_proposed = Signal(str, dict)  # request_id, public plan preview
     reply_finished = Signal()
     reply_received = Signal(str)
+    # v1.0.27：边生成边说（实验开关 system.voice_stream_tts，默认关）。
+    # 一句一送；说完发 done；出现工具调用发 cancel，立即停播。
+    stream_sentence = Signal(str)
+    stream_voice_done = Signal()
+    stream_voice_cancel = Signal()
     reply_failed = Signal(str)
     message_started = Signal()
     task_changed = Signal()
@@ -239,6 +244,14 @@ class ChatPanel(QWidget):
         self._stream_cursor = None
         self._stream_block_start = None  # v0.72.0：流式块起点（markdown 化用）
         self._streamed_any = False
+        # v1.0.27：边生成边说的本轮流式语音状态（开关关着时全部保持 False/空）。
+        self._stream_voice_turn = False
+        self._stream_voice_enabled = False
+        self._stream_voice_spoke = False
+        self._stream_voice_cancelled = False
+        self._stream_voice_feed_stopped = False
+        self._stream_voice_buffer = ""
+        self._stream_voice_chars = 0
         self._action_batch = {}
         self.current_task_id = 0
         self.recovered_tasks = 0
@@ -632,11 +645,63 @@ class ChatPanel(QWidget):
         cursor.insertText(text)
         self.browser.setTextCursor(cursor)
         self.browser.ensureCursorVisible()
+        self._feed_stream_voice(text)
 
     def _on_stream_break(self):
         # 工具调用前的文字已展示；下一段回答另起一块，避免和最终答案比较时串段。
         self._finalize_stream()
         self._stream_buffer = ""
+        # v1.0.27：模型转去调工具了——已经边生成边说的内容立即停播，最终回复另走整段朗读。
+        self._cancel_stream_voice()
+
+    # ---------- 边生成边说（v1.0.27，实验开关） ----------
+    def _prepare_stream_voice(self, voice_turn):
+        system = self.config.get("system", {}) if isinstance(self.config, dict) else {}
+        self._stream_voice_turn = bool(voice_turn)
+        self._stream_voice_enabled = bool(
+            voice_turn and system.get("voice_stream_tts", False))
+        self._stream_voice_spoke = False
+        self._stream_voice_cancelled = False
+        self._stream_voice_feed_stopped = False
+        self._stream_voice_buffer = ""
+        self._stream_voice_chars = 0
+
+    def _feed_stream_voice(self, text):
+        """流式增量里凑齐一句就先送去朗读；说够本轮预算就停，剩下的留给屏幕。"""
+        if not (self._stream_voice_enabled and self._stream_voice_turn):
+            return
+        if self._stream_voice_cancelled or self._stream_voice_feed_stopped:
+            return
+        self._stream_voice_buffer += str(text or "")
+        sentences, self._stream_voice_buffer = speech_queue.take_complete_sentences(
+            self._stream_voice_buffer)
+        for sentence in sentences:
+            if (self._stream_voice_spoke
+                    and self._stream_voice_chars + len(sentence) > voice_reply.MAX_SPOKEN_CHARS):
+                self._stream_voice_feed_stopped = True
+                self._stream_voice_buffer = ""
+                return
+            self._stream_voice_spoke = True
+            self._stream_voice_chars += len(sentence)
+            self.stream_sentence.emit(sentence)
+
+    def _cancel_stream_voice(self):
+        """出现工具调用/换轮：停掉已经说出的那几句，最终回复改走整段朗读。"""
+        if self._stream_voice_spoke:
+            self.stream_voice_cancel.emit()
+        self._stream_voice_spoke = False
+        self._stream_voice_cancelled = True
+        self._stream_voice_feed_stopped = True
+        self._stream_voice_buffer = ""
+
+    def _reset_stream_voice(self):
+        self._stream_voice_turn = False
+        self._stream_voice_enabled = False
+        self._stream_voice_spoke = False
+        self._stream_voice_cancelled = False
+        self._stream_voice_feed_stopped = False
+        self._stream_voice_buffer = ""
+        self._stream_voice_chars = 0
 
     @staticmethod
     def _esc(text):
@@ -1107,6 +1172,7 @@ class ChatPanel(QWidget):
         # 每次发送前重新读配置，避免"运行中填了 Key / 改了开关却不生效"要重启的问题
         self.config = cfg.load()
         self._refresh_env_setting()
+        self._prepare_stream_voice(voice_turn)
         text = self.input.text().strip()
         if not text and not self.pending_image and not self.pending_ocr:
             return
@@ -1475,13 +1541,25 @@ class ChatPanel(QWidget):
         self._remember_choice_options(answer)
         self._set_busy(False)
         self.reply_finished.emit()
-        self.reply_received.emit(voice_reply.speakable_reply(answer))
+        # v1.0.27：已经边生成边说过的，不再整段重复朗读；没说过的照旧走 reply_received。
+        # 先清本轮流式状态再发信号：信号处理里可能马上补发下一条排队请求，
+        # 那会重新准备流式状态，不能被这里的清理覆盖。
+        streamed_voice = bool(self._stream_voice_spoke)
+        self._reset_stream_voice()
+        if streamed_voice:
+            self.stream_voice_done.emit()
+        else:
+            self.reply_received.emit(voice_reply.speakable_reply(answer))
         QTimer.singleShot(300, self._maybe_summarize)
         QTimer.singleShot(0, self._send_next_voice)
 
     def _on_err(self, err):
         self._finalize_stream()
         self._reset_stream()
+        spoke = bool(self._stream_voice_spoke)
+        self._reset_stream_voice()
+        if spoke:
+            self.stream_voice_cancel.emit()
         friendly = self._friendly_error(err)
         self._pending_choice = None
         self.append("assistant", f"[出错了] {friendly}")
@@ -1497,6 +1575,10 @@ class ChatPanel(QWidget):
     def _on_cancelled(self):
         self._finalize_stream()
         self._reset_stream()
+        spoke = bool(self._stream_voice_spoke)
+        self._reset_stream_voice()
+        if spoke:
+            self.stream_voice_cancel.emit()
         self.append_status("已停止本次请求。")
         self._hide_progress()
         self._finish_task("cancelled")

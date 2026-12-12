@@ -21,7 +21,7 @@ from PySide6.QtMultimedia import (
 )
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QWidget
 
-from . import config as cfg, full_duplex, local_asr, net, speaker, voice_control
+from . import config as cfg, full_duplex, local_asr, net, speech_queue, speaker, voice_control
 # v0.90.0：拼音工具挪到无 Qt 的 text_utils，记忆层不必再为它拖进整个 PySide6。
 # 保留本模块里的 _pinyin_of 名字——voice 内部与测试都 patch/调用这个名字。
 from .text_utils import _pinyin_of, _char_reading_sets, edit_distance_le, reading_sets_match
@@ -716,6 +716,34 @@ class EdgeTtsWorker(_CancellableVoiceWorker):
                 pass
 
 
+def cleanup_stale_tts_files(keep_names=("pet_tts_probe.mp3",)):
+    """清掉上次异常退出留下的 edge-tts 临时 mp3（v1.0.27）。
+
+    合成线程正常结束时自己删；进程被杀时删不掉，会在数据目录里越积越多。
+    启动时扫一遍：只认 ``pet_tts_*.mp3``，探针文件 ``pet_tts_probe.mp3`` 和
+    其它数据（库、配置、声纹）一概不碰。返回删掉的文件数。
+    """
+    folder = getattr(cfg, "APP_DATA_DIR", None)
+    if not folder or not os.path.isdir(folder):
+        return 0
+    removed = 0
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return 0
+    for name in names:
+        if not (name.startswith("pet_tts_") and name.endswith(".mp3")):
+            continue
+        if name in keep_names:
+            continue
+        try:
+            os.remove(os.path.join(folder, name))
+            removed += 1
+        except OSError:
+            continue
+    return removed
+
+
 class VoiceBar(QWidget):
     """Always-visible voice toggle anchored beneath the desktop pet."""
     transcript_ready = Signal(str)
@@ -794,6 +822,13 @@ class VoiceBar(QWidget):
         self._edge_deadline.setSingleShot(True)
         self._edge_deadline.timeout.connect(self._on_edge_tts_timeout)
         self._edge_deadline_worker = None
+
+        # v1.0.27：按句朗读。多句回复走队列（第一句合成完就播，播放时预合成下一句）；
+        # 单句/进度播报仍走上面的一次合成。_speech_audio 存已合成、还没播的句子音频。
+        self._speech_queue = None
+        self._speech_audio = {}
+        self._speech_synth_index = None
+        self._stream_speech_open = False
 
         # 阶段 3 全双工：播报期间麦克风保持开启，用户开口就打断播报。
         self.turns = full_duplex.TurnTracker()
@@ -995,6 +1030,7 @@ class VoiceBar(QWidget):
         self._reply_mode = False
         self._reply_audio_active = False
         self._playing_turn = None
+        self._clear_sentence_state()
         self.barge_detector.reset()
         self._edge_deadline.stop()
         self._edge_deadline_worker = None
@@ -1564,6 +1600,7 @@ class VoiceBar(QWidget):
         self._reply_audio_active = False
         self._playing_turn = None
         self._speech_callback = None
+        self._clear_sentence_state()
         self._edge_deadline.stop()
         self._edge_deadline_worker = None
         self.barge_detector.reset()
@@ -1584,6 +1621,7 @@ class VoiceBar(QWidget):
         self._reply_mode = False
         self._reply_audio_active = False
         self._playing_turn = None
+        self._clear_sentence_state()
         self.barge_detector.reset()
         # 先通知再接话：main 可能在这里补发排队的下一条请求（新的 speak_reply）。
         self.speech_finished.emit()
@@ -1677,11 +1715,8 @@ class VoiceBar(QWidget):
         else:
             self._start_capture()
 
-    def speak_reply(self, answer, on_finished=None):
-        if not self.listening_mode:
-            if on_finished:
-                on_finished()
-            return
+    def _enter_reply_mode(self, on_finished=None):
+        """进入「朗读回复」状态：停掉接话计时、开麦等打断、清掉上一段音频。"""
         # 普通回复也开全双工：麦克风保持采集，出声后检测到人声先停播报再识别。
         self._continuous_timer.stop()
         self._progress_mode = False
@@ -1690,38 +1725,165 @@ class VoiceBar(QWidget):
         self._reply_audio_active = False
         self.barge_detector.reset()
         self._speak_turn = self.turns.next()
-        spoken = self._clean_for_speech(answer)
-        if not spoken:
-            self._finish_reply_playback()
-            return
         if not self.recording:
             self._start_capture()
         self.player.stop()
         self._clear_playback_buffer()
         self.button.setText("小伴正在说话 · 再点关闭")
-        self.note.setText("正在生成语音回复…")
         self.state_changed.emit("talk")
         self._speech_callback = on_finished
-        self._tts_fallback_text = spoken[:3000]
+
+    def speak_reply(self, answer, on_finished=None):
+        if not self.listening_mode:
+            if on_finished:
+                on_finished()
+            return
+        self._enter_reply_mode(on_finished)
+        spoken = self._clean_for_speech(answer)
+        if not spoken:
+            self._clear_sentence_state()
+            self._finish_reply_playback()
+            return
+        self.note.setText("正在生成语音回复…")
         self._tts_fallback_config = cfg.load()
-        self._try_edge_tts()
+        self._clear_sentence_state()
+        # v1.0.27：多句回复按句朗读——第一句合成完就开口，播放时预合成下一句。
+        # 单句仍然一次合成、一次播放，行为和以前一致。
+        sentences = speech_queue.split_sentences(spoken)
+        if len(sentences) <= 1:
+            self._tts_fallback_text = spoken[:3000]
+            self._try_edge_tts()
+            return
+        self._speech_queue = speech_queue.SpeechQueue(sentences)
+        self._pump_sentences()
 
     def speak_confirmation(self, text):
         """v0.45.0：朗读待确认内容；说完进入连续聆听，可直接说「可以 / 不行」。"""
         return self.speak_reply(text)
 
+    def speak_stream_sentence(self, text):
+        """v1.0.27（实验开关 system.voice_stream_tts）：边生成边朗读，来一句排一句。"""
+        if not self.listening_mode:
+            return False
+        # 不做句内再切分：聊天层送来的已经是一整句，再切会截断长句。
+        sentence = self._clean_for_speech(text)
+        if not sentence:
+            return False
+        if not self._reply_mode:
+            self._enter_reply_mode(None)
+            self._speech_queue = speech_queue.SpeechQueue([])
+            self._speech_audio = {}
+            self._speech_synth_index = None
+            self._tts_fallback_config = cfg.load()
+            self.note.setText("小伴在回答你…")
+        elif self._speech_queue is None:
+            # 正在播单句回复（确认语、提醒等）：流式内容不叠加。
+            return False
+        self._stream_speech_open = True
+        self._speech_queue.append(sentence)
+        self._pump_sentences()
+        return True
+
+    def finish_stream_reply(self):
+        """这一轮的流式文字说完了：队列播完就正常收尾，不再等新句子。"""
+        if self._speech_queue is None:
+            return
+        self._stream_speech_open = False
+        self._pump_sentences()
+
+    def cancel_stream_reply(self):
+        """出现工具调用：立即停播，回到「最终回复整段朗读」的老路。"""
+        if self._reply_mode and self._speech_queue is not None:
+            self._stop_reply()
+        else:
+            self._clear_sentence_state()
+
+    def _clear_sentence_state(self):
+        self._speech_queue = None
+        self._speech_audio = {}
+        self._speech_synth_index = None
+        self._stream_speech_open = False
+
+    def _pump_sentences(self):
+        """按句队列的驱动：有就绪的先播；播放中预合成下一句；放完收尾。"""
+        queue = self._speech_queue
+        if queue is None or not self.listening_mode:
+            return
+        if queue.playing is None:
+            index = queue.take_ready()
+            if index is not None:
+                audio = self._speech_audio.pop(index, None)
+                if audio and queue.mark_playing(index):
+                    self._play_sentence_audio(index, audio)
+        if queue.done and queue.playing is None and not self._stream_speech_open:
+            self._clear_sentence_state()
+            self._finish_reply_playback()
+            return
+        index = queue.next_to_start()
+        if index is None:
+            return
+        queue.mark_started(index)
+        self._speech_synth_index = index
+        self._tts_fallback_text = queue.sentences[index][:3000]
+        self._try_edge_tts()
+
+    def _play_sentence_audio(self, index, audio):
+        turn = self._speak_turn
+        if not self.turns.is_current(turn):
+            return
+        try:
+            self.playback_buffer = QBuffer(self)
+            self.playback_buffer.setData(QByteArray(audio))
+            if not self.playback_buffer.open(QIODevice.OpenModeFlag.ReadOnly):
+                raise RuntimeError("无法读取语音回复音频")
+            self.player.setSourceDevice(self.playback_buffer, QUrl("reply.wav"))
+            self.player.play()
+            self._playing_turn = turn
+            self._reply_audio_active = True
+            self.note.setText("小伴在回答你…")
+        except Exception as exc:
+            self._on_tts_failed(str(exc), turn)
+
+    def _on_sentence_audio(self, index, audio, turn):
+        if not self.listening_mode:
+            return
+        turn = self._speak_turn if turn is None else turn
+        queue = self._speech_queue
+        if queue is None:
+            # 队列已清（被打断/换轮）：这份音频作废。
+            return
+        self._edge_deadline.stop()
+        self._edge_deadline_worker = None
+        if not self.turns.is_current(turn):
+            return
+        if not queue.mark_ready(index):
+            return
+        self._speech_audio[index] = audio
+        self._pump_sentences()
+
+    def _on_tts_audio(self, audio, turn, index):
+        """合成音频到了：句子队列走按句播放，单句仍走原来的整段播放。"""
+        if index is None:
+            self._play_reply(audio, turn)
+        else:
+            self._on_sentence_audio(index, audio, turn)
+
     def _try_edge_tts(self):
         """免费通道优先：edge-tts 失败时自动回退到付费的 DeepSeek TTS。"""
         self._retire_worker("tts_worker")  # 连续播报时先回收上一次的合成线程
         turn = self._speak_turn
+        # v1.0.27：句子队列下把「这是第几句」一起带进回调，迟到的旧音频不会串到别的句上。
+        index = self._speech_synth_index if self._speech_queue is not None else None
         if os.environ.get("AI_DESKTOP_PET_TTS_ENGINE", "edge").strip().lower() == "deepseek":
-            self._try_ds_tts("已按设置跳过 edge-tts")
+            self._try_ds_tts("已按设置跳过 edge-tts", index=index)
             return
         self.tts_worker = EdgeTtsWorker(
             self._tts_fallback_text, config=self._tts_fallback_config, parent=self
         )
-        self.tts_worker.audio_ready.connect(lambda audio, t=turn: self._play_reply(audio, t))
-        self.tts_worker.failed.connect(lambda message, t=turn: self._on_edge_tts_failed(message, t))
+        self.tts_worker.audio_ready.connect(
+            lambda audio, t=turn, i=index: self._on_tts_audio(audio, t, i))
+        self.tts_worker.failed.connect(
+            lambda message, t=turn, i=index: self._on_edge_tts_failed(message, t, i))
         self.tts_worker.start()
         self._arm_edge_deadline(self.tts_worker, turn)
 
@@ -1744,9 +1906,11 @@ class VoiceBar(QWidget):
             # 音频已到 / 已换新一次合成 / 会话已关：这次到点不作数。
             return
         limit = max(1, round(self._edge_deadline.interval() / 1000))
-        self._on_edge_tts_failed(f"edge-tts {limit} 秒内没有返回音频", self._speak_turn)
+        index = self._speech_synth_index if self._speech_queue is not None else None
+        self._on_edge_tts_failed(
+            f"edge-tts {limit} 秒内没有返回音频", self._speak_turn, index)
 
-    def _on_edge_tts_failed(self, message, turn=None):
+    def _on_edge_tts_failed(self, message, turn=None, index=None):
         self._edge_deadline.stop()
         self._edge_deadline_worker = None
         if not self.listening_mode:
@@ -1754,9 +1918,10 @@ class VoiceBar(QWidget):
         if turn is not None and not self.turns.is_current(turn):
             return
         # edge-tts 是借来的免费服务，失败不打断对话：静默回退 DS，照常播报。
-        self._try_ds_tts(message)
+        # v1.0.27：句子队列下只回退这一句，不是整段。
+        self._try_ds_tts(message, index=index)
 
-    def _try_ds_tts(self, reason=""):
+    def _try_ds_tts(self, reason="", index=None):
         if not self.listening_mode:
             return
         if not self.api_key:
@@ -1765,13 +1930,16 @@ class VoiceBar(QWidget):
                 self._speak_turn,
             )
             return
+        if index is None and self._speech_queue is not None:
+            index = self._speech_synth_index
         self._retire_worker("tts_worker")
         turn = self._speak_turn
         self.tts_worker = TtsWorker(
             self._tts_fallback_text, self.api_key,
             config=self._tts_fallback_config, parent=self
         )
-        self.tts_worker.audio_ready.connect(lambda audio, t=turn: self._play_reply(audio, t))
+        self.tts_worker.audio_ready.connect(
+            lambda audio, t=turn, i=index: self._on_tts_audio(audio, t, i))
         self.tts_worker.failed.connect(lambda message, t=turn: self._on_tts_failed(message, t))
         self.tts_worker.start()
 
@@ -1829,6 +1997,11 @@ class VoiceBar(QWidget):
             self._clear_playback_buffer()
             if self._progress_mode:
                 self._finish_announcement()
+            elif self._reply_mode and self._speech_queue is not None:
+                # v1.0.27：一句播完 → 看下一句就绪没有；最后一句播完且流已关闭才收尾。
+                self._playing_turn = None
+                self._speech_queue.finish_playback()
+                self._pump_sentences()
             elif self._reply_mode:
                 self._finish_reply_playback()
             else:
@@ -1851,6 +2024,7 @@ class VoiceBar(QWidget):
             return
         reply_mode = self._reply_mode
         progress_mode = self._progress_mode
+        self._clear_sentence_state()
         if reply_mode:
             self._finish_reply_playback()
         elif progress_mode:

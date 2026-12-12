@@ -133,7 +133,7 @@ from app import batch_presentation
 from app import trust
 from app import explorer_menu
 from app import ui_theme
-from app.voice import VoiceBar
+from app.voice import VoiceBar, cleanup_stale_tts_files
 from app import voice_control
 from app import undo_prompt as undo_prompt_mod
 from app.selection import SelectionBar
@@ -397,6 +397,11 @@ def main():
     panel = CardPanel()
     tray = Tray()
     voice_bar = VoiceBar(conf)
+    # v1.0.27：清掉上次异常退出留下的 edge-tts 临时 mp3（只认 pet_tts_*.mp3）。
+    try:
+        cleanup_stale_tts_files()
+    except Exception:
+        _log_swallowed("cleanup_stale_tts_files")
     # v0.45.0 语音控制面：登记当前打开的确认框，语音应答 / 超时 / 停止都经这里关框。
     confirm_gate = voice_control.ConfirmGate()
 
@@ -976,6 +981,10 @@ def main():
 
     voice_bar.status_message.connect(on_voice_status)
     chat.reply_received.connect(voice_bar.speak_reply)
+    # v1.0.27：边生成边说（实验开关，默认关；聊天面板只在开关打开且是语音轮时发信号）。
+    chat.stream_sentence.connect(voice_bar.speak_stream_sentence)
+    chat.stream_voice_done.connect(voice_bar.finish_stream_reply)
+    chat.stream_voice_cancel.connect(voice_bar.cancel_stream_reply)
     chat.reply_failed.connect(voice_bar.on_chat_failed)
     chat.reply_finished.connect(voice_bar.on_chat_turn_finished)
     chat.progress_announce.connect(voice_bar.announce_progress)

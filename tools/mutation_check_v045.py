@@ -337,7 +337,7 @@ MUTATIONS = [
     {
         "name": "AR. edge-tts 到点不回退 DeepSeek 朗读（确认框一直不出声）",
         "file": "app/voice.py",
-        "old": '        limit = max(1, round(self._edge_deadline.interval() / 1000))\n        self._on_edge_tts_failed(f"edge-tts {limit} 秒内没有返回音频", self._speak_turn)\n',
+        "old": '        index = self._speech_synth_index if self._speech_queue is not None else None\n        self._on_edge_tts_failed(\n            f"edge-tts {limit} 秒内没有返回音频", self._speak_turn, index)\n',
         "new": '        return  # MUTATION\n',
         "tests": [f"{T}.EdgeTtsDeadlineTests.test_slow_edge_falls_back_to_deepseek"],
     },
@@ -372,15 +372,15 @@ MUTATIONS = [
     {
         "name": "AW. worker 自己报失败后定时器不停",
         "file": "app/voice.py",
-        "old": '    def _on_edge_tts_failed(self, message, turn=None):\n        self._edge_deadline.stop()\n        self._edge_deadline_worker = None\n',
-        "new": '    def _on_edge_tts_failed(self, message, turn=None):  # MUTATION\n',
+        "old": '    def _on_edge_tts_failed(self, message, turn=None, index=None):\n        self._edge_deadline.stop()\n        self._edge_deadline_worker = None\n',
+        "new": '    def _on_edge_tts_failed(self, message, turn=None, index=None):  # MUTATION\n',
         "tests": [f"{T}.EdgeTtsDeadlineTests.test_worker_failure_stops_deadline"],
     },
     {
         "name": "AX. 停止回复后定时器不停",
         "file": "app/voice.py",
-        "old": '        self._speech_callback = None\n        self._edge_deadline.stop()\n        self._edge_deadline_worker = None\n        self.barge_detector.reset()\n',
-        "new": '        self._speech_callback = None\n        self.barge_detector.reset()\n',
+        "old": '        self._speech_callback = None\n        self._clear_sentence_state()\n        self._edge_deadline.stop()\n        self._edge_deadline_worker = None\n        self.barge_detector.reset()\n',
+        "new": '        self._speech_callback = None\n        self._clear_sentence_state()\n        self.barge_detector.reset()\n',
         "tests": [f"{T}.EdgeTtsDeadlineTests.test_stop_reply_and_session_off_stop_deadline"],
     },
     # ---- 打包后校正桌面快捷方式（tools/fix_shortcut.py）----
