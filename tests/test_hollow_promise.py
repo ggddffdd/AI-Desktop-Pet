@@ -657,6 +657,20 @@ class HollowV1026BarePromiseTests(unittest.TestCase):
         self.assertFalse(ai_client._looks_like_hollow_promise("我现在打开的文件是报告.docx。"))
         self.assertFalse(ai_client._looks_like_hollow_promise("我现在看到的窗口有 3 个。"))
 
+    def test_third_person_plan_variants_detected(self):
+        # v1.0.31 最终评测实录：用户说「打开腾讯元宝」，模型零工具调用只回这一句。
+        for text in ("小伴会先确认本机应用名，再发起打开。",
+                     "小伴先查一下本机装没装，然后打开它。",
+                     "会先确认应用名再发起打开。"):
+            self.assertTrue(ai_client._looks_like_hollow_promise(text), text)
+        # 操作说明不算：启动类动词出现在计划口吻之前，或最后一句没有计划口吻。
+        for text in ("小伴会先确认本机应用名，然后你就知道要开哪个了。",
+                     "要打开应用时，小伴会先确认本机名字。"):
+            self.assertFalse(ai_client._looks_like_hollow_promise(text), text)
+        # 计划口吻后面跟着「再发起打开」的，哪怕带解释也仍是空头承诺。
+        self.assertTrue(ai_client._looks_like_hollow_promise(
+            "小伴会先确认再发起打开，这样做是为了安全。"))
+
     def test_statements_instructions_and_questions_not_flagged(self):
         """没有「我」字的句子多半是在陈述或教用户操作，判据必须收得很紧。"""
         for text in (

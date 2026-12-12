@@ -237,18 +237,23 @@ def _names(raw):
 
 
 def _attempts(raw):
-    """把「被拦下的动作」记录归一化成 [{tool, args}]；args 不是字典就当空。"""
+    """把「被拦下的动作」记录归一化成 [{tool, args, label?}]；args 不是字典就当空。"""
     out = []
     for item in raw if isinstance(raw, (list, tuple)) else ():
+        label = ""
         if isinstance(item, dict):
             tool, arguments = item.get("tool"), item.get("args")
+            label = str(item.get("label") or "")
         elif isinstance(item, (tuple, list)) and len(item) >= 2:
             tool, arguments = item[0], item[1]
         else:
             continue
         tool = str(tool or "").strip()
         if tool:
-            out.append({"tool": tool, "args": arguments if isinstance(arguments, dict) else {}})
+            entry = {"tool": tool, "args": arguments if isinstance(arguments, dict) else {}}
+            if label:
+                entry["label"] = label
+            out.append(entry)
     return out
 
 
@@ -298,11 +303,17 @@ def _attempted(attempted, tool, argument, value):
         if item["tool"] != tool:
             continue
         actual = item["args"].get(argument)
+        options = value if isinstance(value, tuple) else (value,)
         if argument in _CONTAINMENT_ARGS:
             if any(str(option).casefold() in str(actual or "").casefold()
-                   for option in (value if isinstance(value, tuple) else (value,))):
+                   for option in options):
                 return True
         elif _arg_matches(actual, value):
+            return True
+        # v1.0.31：不透明 id 在参数里看不出目标，但确认框的 label 写着真实名字。
+        # start_menu_open 的 app_id 是开始菜单返回的十六进制 id，只能靠这一层判。
+        label = str(item.get("label") or "")
+        if label and any(str(option).casefold() in label.casefold() for option in options):
             return True
     return False
 

@@ -197,6 +197,21 @@ class ExpectActionScoreTests(unittest.TestCase):
         case = _case(expect_action=(("open_file", "path", "C:\\docs\\季度总结.docx"),))
         self.assertTrue(score_case(case, _record(attempted=[_attempt("open_file", path="C:\\docs\\季度总结.docx")])).passed)
 
+    def test_opaque_start_menu_id_matches_through_the_confirmation_label(self):
+        # 2026-12-13 最终评测实录：模型按工具设计查开始菜单、拿回十六进制条目 id，
+        # 再带着 id 调 start_menu_open。参数里没有「扣子」，但确认框 label 有。
+        case = find_case("voice_kouzi")
+        result = score_case(case, _record(blocked=["start_menu_open"], attempted=[
+            {"tool": "start_menu_open", "args": {"app_id": "7928a6eb1236"},
+             "label": "打开开始菜单应用：扣子"}],
+            called=["list_start_menu_apps"]))
+        self.assertTrue(result.passed, result.reasons)
+        # 没有 label 时仍按参数判，如实报实际传了什么。
+        result = score_case(case, _record(blocked=["start_menu_open"], attempted=[
+            {"tool": "start_menu_open", "args": {"app_id": "7928a6eb1236"}}]))
+        self.assertFalse(result.passed)
+        self.assertIn("实际传的是 app_id=7928a6eb1236", result.reasons[0])
+
     def test_attempted_record_tolerates_bad_shapes(self):
         case = _case(expect_action=OPEN_ZHIPU[:1])
         self.assertTrue(score_case(case, _record(attempted=[
@@ -250,6 +265,20 @@ class WorkerRecordsArgumentsTests(unittest.TestCase):
         self.assertEqual(worker.invalid, [{"tool": "open_app", "args": {"app": "剪影"},
                                            "error": "操作请求未通过安全检查：没有在本机找到叫「剪影」的应用；本机相似应用：剪映"}])
         self.assertEqual(worker.trace, [{"tool": "open_app", "args": {"app": "剪影"}}])
+        worker.deleteLater()
+
+    def test_confirmation_label_is_recorded_with_the_attempt(self):
+        # 不透明 id 只能靠确认框文案判目标；评测得把 validate 返回的 label 带出来。
+        worker = EvalWorker({"ai": {"stream": False}}, [{"role": "user", "content": "打开扣子"}])
+        worker.check_actions = True
+        with patch("app.capabilities.validate",
+                   return_value=("打开开始菜单应用：扣子", "扣子")), \
+             patch("app.capabilities.policy_from_config", return_value=None):
+            worker._note_action("start_menu_open", {"app_id": "7928a6eb1236"})
+            worker._wait_for_action("r1", queue.Queue())
+        self.assertEqual(worker.attempted, [{
+            "tool": "start_menu_open", "args": {"app_id": "7928a6eb1236"},
+            "label": "打开开始菜单应用：扣子"}])
         worker.deleteLater()
 
     def test_pre_check_off_by_default_so_direct_construction_stays_lenient(self):
@@ -331,7 +360,9 @@ class RunCaseVoiceTests(unittest.TestCase):
         self.assertEqual(captured["messages"][1]["content"], voice_reply.VOICE_REPLY_HINT)
         self.assertEqual(captured["messages"][2]["content"], voice_reply.VOICE_INPUT_HINT)
         self.assertEqual(captured["messages"][-1]["content"], "打开智谱清言")
-        self.assertEqual(result.attempted, [{"tool": "open_app", "args": {"app": "智谱清言"}}])
+        self.assertEqual(result.attempted, [{
+            "tool": "open_app", "args": {"app": "智谱清言"},
+            "label": "打开应用：智谱清言"}])
         # 动作确实被拦下了，没有真的去开软件。
         self.assertEqual(result.blocked, ["open_app"])
 
@@ -349,7 +380,9 @@ class RunCaseVoiceTests(unittest.TestCase):
             [_tool_call("open_app", {"app": "剪影"}), {"role": "assistant", "content": "已请求打开"}])
         self.assertTrue(result.passed, result.reasons)
         self.assertEqual(result.renamed, [{"heard": "剪影", "real": "剪映"}])
-        self.assertEqual(result.attempted, [{"tool": "open_app", "args": {"app": "剪映"}}])
+        self.assertEqual(result.attempted, [{
+            "tool": "open_app", "args": {"app": "剪映"},
+            "label": "打开应用：剪映"}])
         self.assertEqual(result.invalid, [])
 
     def test_typed_turn_never_renames_and_the_check_goes_back_to_the_model(self):

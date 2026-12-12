@@ -108,6 +108,7 @@ class EvalWorker(ChatWorker):
         self._replay = None
         self._current_action = ""
         self._current_args = {}
+        self._current_label = ""
         self._current_invalid = ""
 
     def set_replay(self, responses):
@@ -168,6 +169,7 @@ class EvalWorker(ChatWorker):
         self._current_action = str(name or "")
         self._current_args = dict(arguments) if isinstance(arguments, dict) else {}
         self._current_invalid = ""
+        self._current_label = ""
         self.trace.append({"tool": self._current_action, "args": dict(self._current_args)})
         if not self.check_actions:
             return
@@ -180,8 +182,13 @@ class EvalWorker(ChatWorker):
                                      "real": str(adjusted.get("app") or "")})
                 self._current_args = adjusted
         try:
-            capabilities.validate(self._current_action, self._current_args,
-                                  policy=capabilities.policy_from_config(self.config))
+            label, _value = capabilities.validate(
+                self._current_action, self._current_args,
+                policy=capabilities.policy_from_config(self.config))
+            # v1.0.31：确认框上的真实名称。start_menu_open 的 app_id 是开始菜单返回的
+            # 不透明 id（十六进制），参数里没有「扣子」两个字，但 label 里有——判据得
+            # 认这一层，否则模型照工具设计用 id 反而被判「没打开扣子」。
+            self._current_label = str(label or "")
         except Exception as exc:
             self._current_invalid = f"操作请求未通过安全检查：{exc}"
 
@@ -198,8 +205,11 @@ class EvalWorker(ChatWorker):
         self.blocked.append(self._current_action)
         # v1.0.26：连参数一起记。「带着正确的名字去尝试」是评测里能看到的、
         # 等价于「真机上弹出确认框」的那一下，只记名字判不出名字对不对。
-        self.attempted.append({"tool": self._current_action,
-                               "args": dict(self._current_args)})
+        # v1.0.31：label 是确认框上显示的文案，不透明 id 只靠它才能判目标。
+        entry = {"tool": self._current_action, "args": dict(self._current_args)}
+        if self._current_label:
+            entry["label"] = self._current_label
+        self.attempted.append(entry)
         outcome = (False, REFUSAL_MESSAGE, "cancelled", None, "verification_failed")
         try:
             result_queue.put_nowait(outcome)

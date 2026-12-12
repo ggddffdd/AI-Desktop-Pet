@@ -111,6 +111,15 @@ _BARE_AGENT_MARKERS = ("为你", "帮你", "给你", "稍等", "稍后", "请等
                        "了马上", "后马上", "了立即", "后立即", "了这就", "后这就")
 _BARE_PROMISE_MAX_CHARS = 30
 
+# v1.0.31（2026-12-13 最终评测实录）：用户说「打开腾讯元宝」，模型零工具调用只回
+# 「小伴会先确认本机应用名，再发起打开。」——第三人称未来时，旧词表（我来/我会先/
+# 好，打开）全不沾。只认「最后一句里，计划口吻之后还跟着启动/执行类动词」：
+# 「要打开应用时，小伴会先确认本机名字。」是操作说明（动词在计划口吻之前），不算。
+_HOLLOW_PROMISE_WORDS_V1031 = (
+    "小伴会先", "小伴先", "会先确认", "会先查", "再发起打开",
+)
+_LAUNCH_WORDS_V1031 = ("打开", "启动", "发起", "执行", "运行")
+
 
 _HOLLOW_FALLBACK_TEXT = (
     "我没有发起任何操作——上一轮只是口头承诺，并没有真正调用工具，"
@@ -185,6 +194,22 @@ def _is_bare_promise(text):
     return acknowledged or first_person or any(marker in last for marker in _BARE_AGENT_MARKERS)
 
 
+def _is_third_person_promise(text):
+    """「小伴会先确认…再发起打开」这种第三人称计划句（只看最后一句）。
+
+    计划口吻后面必须真的跟着启动/执行类动词：「要打开应用时，小伴会先确认名字」
+    是操作说明（动词在计划口吻之前），不算。
+    """
+    last = _last_sentence(text)
+    if not last:
+        return False
+    starts = [last.find(word) for word in _HOLLOW_PROMISE_WORDS_V1031 if word in last]
+    if not starts:
+        return False
+    tail = last[min(starts):]
+    return any(word in tail for word in _LAUNCH_WORDS_V1031)
+
+
 def _looks_like_hollow_promise(text):
     """识别「零工具调用却承诺/谎称已发起」的空转口吻（纯函数，供收尾分支用）。
 
@@ -212,6 +237,9 @@ def _looks_like_hollow_promise(text):
     # v1.0.26：没有「我」字的空头承诺（「好的，现在打开扣子。」）。只看最后一句；
     # 带成果标记的长回答由下面的篇幅关和「只看最后一句」规则处理，口径不变。
     if _is_bare_promise(t):
+        return True
+    # v1.0.31：第三人称计划句（「小伴会先确认…再发起打开」）。
+    if _is_third_person_promise(t):
         return True
     low = t.lower()
     if any(m in low for m in _HOLLOW_RESULT_MARKERS):
