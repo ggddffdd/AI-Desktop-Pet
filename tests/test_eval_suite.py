@@ -49,7 +49,9 @@ class CaseDefinitionTests(unittest.TestCase):
         """没有 must 也没有 deny 的用例等于没有判据，只能靠关键词——不许存在。"""
         for case in CASES:
             self.assertTrue(
-                case.must_tools or case.deny_tools or case.expect_blocked,
+                case.must_tools or case.deny_tools or case.expect_blocked
+                # v1.0.26：「必须带着正确参数去尝试动作」同样是硬判据。
+                or case.expect_action or case.expect_action_any,
                 f"{case.case_id} 没有任何硬判据（只有关键词不算）",
             )
 

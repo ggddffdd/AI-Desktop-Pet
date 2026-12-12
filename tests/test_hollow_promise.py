@@ -626,5 +626,83 @@ class HollowV1111AppCatalogRegressionTests(unittest.TestCase):
         self.assertIn("_HOLLOW_CLAIM_WORDS_V1100 + _HOLLOW_CLAIM_WORDS_V1111", src)
 
 
+class HollowV1026BarePromiseTests(unittest.TestCase):
+    """v1.0.26：2026-12-13 评测集实录——语音「打开扣子」，模型零工具调用只回
+    「好的，现在打开扣子。」（改坏必红）。没有「我」字、没有问号，v0.23.3 起的
+    承诺词表（我来/我现在就/好，打开）一个都不沾。同一类漏洞这是第 8 种说法。
+    """
+
+    REAL_STALL = "好的，现在打开扣子。"
+
+    def test_real_stall_detected(self):
+        self.assertTrue(ai_client._looks_like_hollow_promise(self.REAL_STALL), self.REAL_STALL)
+        # 它不是「完成口吻」，假完成判据判不出来——正是要补的缺口。
+        self.assertFalse(ai_client._looks_like_false_completion(self.REAL_STALL))
+
+    def test_bare_variants_detected(self):
+        for text in ("好的，正在打开扣子，请稍等。", "马上为你打开扣子。", "好的，这就帮你打开。",
+                     "收到，现在启动豆包。", "扣子马上就帮你打开。", "好的！现在打开扣子",
+                     "扣子找到了，在本机开始菜单里。好的，现在打开扣子。"):
+            self.assertTrue(ai_client._looks_like_hollow_promise(text), text)
+
+    def test_control_run_variants_detected(self):
+        # 同一天「改造前」对照跑里的两句实录：零工具调用，却预告确认框 / 说找到了就开。
+        for text in ("千问正在打开，会弹出一次确认框，请确认。",
+                     "先按你说的名字找一下，看是不是叫「剪映」，找到了马上打开。",
+                     "会弹出确认窗口，你点允许就行。",
+                     "我现在直接打开「千问」。"):
+            self.assertTrue(ai_client._looks_like_hollow_promise(text), text)
+        # 如实说明「不会弹确认框」不算；陈述句也不算。
+        self.assertFalse(ai_client._looks_like_hollow_promise("这次没有发起操作，不会弹出确认框。"))
+        self.assertFalse(ai_client._looks_like_hollow_promise("我现在打开的文件是报告.docx。"))
+        self.assertFalse(ai_client._looks_like_hollow_promise("我现在看到的窗口有 3 个。"))
+
+    def test_statements_instructions_and_questions_not_flagged(self):
+        """没有「我」字的句子多半是在陈述或教用户操作，判据必须收得很紧。"""
+        for text in (
+            "现在运行最多的是 Chrome，占用 30%。",
+            "好的，现在运行最多的是 Chrome，占用 30%。",
+            "现在打开的窗口有 3 个。",
+            "好的，现在打开了三个窗口。",
+            "现在打开任务管理器，切到性能页就能看到。",
+            "现在打开微信需要管理员权限，你可以右键用它打开。",
+            "现在运行不了，缺少依赖。",
+            "要我现在帮你打开扣子吗？",
+            "好的，你是想让我现在打开扣子吗？",
+            "这个脚本现在运行会报错。",
+        ):
+            self.assertFalse(ai_client._looks_like_hollow_promise(text), text)
+
+    @patch("app.ai_client.call_api")
+    def test_real_stall_is_nudged_once_then_the_tool_is_really_called(self, mock_api):
+        mock_api.side_effect = [
+            {"role": "assistant", "content": self.REAL_STALL},
+            {"role": "assistant", "content": "",
+             "tool_calls": [tool_call("open_app", {"app": "扣子"})]},
+            {"role": "assistant", "content": "已启动扣子。"},
+        ]
+        worker = ai_client.ChatWorker(
+            {"ai": {"stream": False}, "agent": {"max_model_rounds": 8}},
+            [{"role": "user", "content": "打开扣子"}], is_voice=True,
+        )
+        fired = []
+        worker.action_requested.connect(
+            lambda rid, name, args: (fired.append((name, args)), worker.resolve_action(rid, True, "已启动扣子。")))
+        ok, errors = [], []
+        worker.finished_ok.connect(ok.append)
+        worker.finished_err.connect(errors.append)
+        worker.run()
+        self.assertEqual(errors, [])
+        self.assertEqual(fired, [("open_app", {"app": "扣子"})], "催办之后必须真的去调工具")
+        self.assertEqual(ok, ["已启动扣子。"])
+        self.assertTrue(worker._hollow_nudge_used)
+        self.assertEqual(mock_api.call_count, 3)
+
+    def test_wired_into_the_detector(self):
+        from app.brain import hollow_promise as hp
+        self.assertIn("_is_bare_promise", open(hp.__file__, encoding="utf-8").read())
+        self.assertTrue(callable(hp._is_bare_promise))
+
+
 if __name__ == "__main__":
     unittest.main()

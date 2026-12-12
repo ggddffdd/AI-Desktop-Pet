@@ -9,6 +9,7 @@
   （v0.10.0 写错至今），真调一次抛 AttributeError。既有测试全把
   `apply_skin` mock 掉，所以从没抓到。本文件直接测两个真函数。
 """
+import json
 import os
 import sys
 import tempfile
@@ -35,12 +36,19 @@ class _IsolatedRoots(unittest.TestCase):
 
         self._orig_resource = skins.cfg.resource
         self._orig_app_data = skins.cfg.APP_DATA_DIR
+        self._orig_config_path = skins.cfg.CONFIG_PATH
         skins.cfg.resource = lambda rel: os.path.join(self.builtin, rel)
         skins.cfg.APP_DATA_DIR = self.user
+        # v1.0.26：CONFIG_PATH 也必须隔离。此前 _set_current 直接 load() 项目根目录
+        # 下真实的 config.json、把 pet.current 改成 "in-use" 再 save() 写回去，测试
+        # 结束也不恢复——每在这台机器上跑一次全量测试，桌宠形象配置就被改坏一次。
+        # 指到临时目录后：临时文件不存在时 load() 读的是 config.example.json。
+        skins.cfg.CONFIG_PATH = os.path.join(self.base, "config.json")
 
     def tearDown(self):
         skins.cfg.resource = self._orig_resource
         skins.cfg.APP_DATA_DIR = self._orig_app_data
+        skins.cfg.CONFIG_PATH = self._orig_config_path
         self._tmp.cleanup()
 
     def _make_skin(self, root, name):
@@ -62,6 +70,23 @@ class _IsolatedRoots(unittest.TestCase):
             calls.append(path)
             os.rename(path, path + ".in-trash")
         return _trash
+
+
+class RealConfigIsolationTests(_IsolatedRoots):
+    def test_set_current_never_touches_the_real_config(self):
+        """v1.0.26：_set_current 只许写临时目录里的配置，绝不许碰项目根的真实 config.json。
+
+        此前它直接改写开发者本机的 config.json（pet.current 被改成 "in-use"），
+        跑一次全量测试就改坏一次。
+        """
+        real = os.path.abspath(self._orig_config_path)
+        self.assertNotEqual(os.path.abspath(skins.cfg.CONFIG_PATH), real)
+        before = os.path.getmtime(real) if os.path.exists(real) else None
+        self._set_current("in-use")
+        with open(skins.cfg.CONFIG_PATH, "r", encoding="utf-8") as handle:
+            self.assertEqual(json.load(handle)["pet"]["current"], "in-use")
+        if before is not None:
+            self.assertEqual(os.path.getmtime(real), before, "真实 config.json 被改写了")
 
 
 class AvailableTests(_IsolatedRoots):

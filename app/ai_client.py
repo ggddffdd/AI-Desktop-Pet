@@ -57,12 +57,13 @@ class ChatWorker(QThread):
     progress_changed = Signal(dict)  # step/total/label/phase for the task UI
     intent_ready = Signal(dict)  # 本轮结构化意图（不是权限授权）
     intent_failed = Signal(str)  # 意图分类失败时已降级到主模型
+    intent_skipped = Signal(str)  # v1.0.26：语音回合按配置主动跳过意图预分类（不是失败）
     usage_ready = Signal(dict)  # aggregated token usage/cost for this turn
 
     def __init__(
         self, config, messages, parent=None, memory_store=None,
         model_override=None, resume_blocked=None, observer=None,
-        resume_blocked_keys=None, task_label=None,
+        resume_blocked_keys=None, task_label=None, is_voice=False,
     ):
         super().__init__(parent)
         self.config = config
@@ -73,6 +74,8 @@ class ChatWorker(QThread):
         # v0.88.0：对外任务号（memory.db 的 tasks.id）。事件日志按它命名，
         # 崩溃后重启才能凭任务号找回那次运行的 jsonl 再精确续跑。
         self.task_label = str(task_label or "").strip()
+        # v1.0.26：本轮是否来自语音转写。语音回合默认不跑意图预分类（见 run）。
+        self.is_voice = bool(is_voice)
         self.resume_blocked = {
             str(name).strip() for name in (resume_blocked or set()) if str(name).strip()
         }
@@ -292,6 +295,10 @@ class ChatWorker(QThread):
         while True:
             attempts += 1
             try:
+                if name == "resolve_name":
+                    # v1.0.26：只有 resolve_name 需要工作线程手里的本机数据（项目名）。
+                    return run_readonly_tool(
+                        name, arguments, context=self._readonly_context(name)), attempts
                 return run_readonly_tool(name, arguments), attempts
             except Exception as exc:
                 if not _is_retryable_readonly_error(exc) or attempts > self.readonly_retries:
@@ -303,6 +310,19 @@ class ChatWorker(QThread):
                 )
                 if not self._wait_before_retry(attempts):
                     raise RequestCancelled() from exc
+
+    def _readonly_context(self, name):
+        """v1.0.26：个别只读工具要用工作线程手里的本机数据（目前只有项目名）。
+
+        记忆库不可用或读失败时返回 None——工具照常跑，只是少一类候选。
+        """
+        if name != "resolve_name" or self.memory_store is None:
+            return None
+        try:
+            projects = self.memory_store.list_projects(limit=50)
+        except Exception:
+            return None
+        return {"projects": projects if isinstance(projects, list) else []}
 
     def _call_model(self, messages, model_override=None, tools=None,
                     use_stream=False, include_tools=True):
@@ -734,6 +754,15 @@ class ChatWorker(QThread):
             max_actions = self.budget.max_actions
             ai_cfg = self.config.get("ai", {}) if isinstance(self.config, dict) else {}
             system_cfg = self.config.get("system", {}) if isinstance(self.config, dict) else {}
+            # v1.0.26：语音回合默认跳过意图预分类。预分类判「需要澄清」时会直接追问、
+            # 主模型不出场，而转写里的同音错字最容易被判成目标不清。这里只关掉本轮的
+            # 分类开关，下面的分支原样不动；关掉 voice_skip_intent 即恢复旧行为。
+            # 分类本来就关着时什么都不提示——没有东西可跳，不报一句误导的状态。
+            if (self.is_voice and isinstance(system_cfg, dict)
+                    and system_cfg.get("voice_skip_intent", True)
+                    and system_cfg.get("enable_intent_recognition", False)):
+                system_cfg = dict(system_cfg, enable_intent_recognition=False)
+                self.intent_skipped.emit("语音回合：跳过意图预分类，由主模型直接理解")
             use_stream = bool(ai_cfg.get("stream", True))
             # v0.77.0：按需工具路由（默认关 → 全量；开且单领域明确 → 裁剪）。
             # 每轮按最新用户文本算一次，纯函数无副作用。
@@ -1632,8 +1661,24 @@ def _delegation_registry():
     return registry, frozenset(channels)
 
 
-def run_readonly_tool(name, arguments):
-    """Run only the explicitly allowlisted local read tools."""
+def _agent_records():
+    """名册里的 Agent 记录，供 resolve_name 找候选；派单未开启或读取失败按空处理。"""
+    try:
+        registry, _channels = _delegation_registry()
+    except Exception:
+        return []
+    try:
+        return [item for item in registry.list() if isinstance(item, dict)]
+    except Exception:
+        return []
+
+
+def run_readonly_tool(name, arguments, context=None):
+    """Run only the explicitly allowlisted local read tools.
+
+    context 是工作线程手里的本机数据（v1.0.26 起只有 resolve_name 用到项目名），
+    直接调用时不传也行，工具照常跑、只是少一类候选。
+    """
     from . import environment
 
     if name == "browser_read":
@@ -1682,6 +1727,61 @@ def run_readonly_tool(name, arguments):
         except Exception:
             pass
         return site_registry.lookup(query, host_hint=host_hint)
+    if name == "resolve_name":
+        # v1.0.26：语音把专名听错时（「质朴青言」→「智谱清言」），按读音和字形在
+        # 本机名册里找候选。只读：不打开、不启动、不改写用户原话。
+        from . import name_resolver
+
+        if not isinstance(arguments, dict):
+            raise ValueError("名字解析参数格式无效")
+        query = arguments.get("name")
+        if not isinstance(query, str) or not query.strip() or len(query) > 60:
+            raise ValueError("请提供要找的名字（1-60 字）")
+        kinds = arguments.get("kinds")
+        if kinds is None:
+            kinds = []
+        if (not isinstance(kinds, list) or len(kinds) > len(name_resolver.KIND_LABELS)
+                or any(not isinstance(kind, str) or kind not in name_resolver.KIND_LABELS
+                       for kind in kinds)):
+            raise ValueError("kinds 只能填 app、window、agent、site、project、file")
+        limit = arguments.get("limit", 5)
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 10:
+            raise ValueError("返回条数必须在 1 到 10 之间")
+        context = context if isinstance(context, dict) else {}
+        wanted = kinds or list(name_resolver.DEFAULT_KINDS) + ["file"]
+        agents = _agent_records()
+        projects = context.get("projects") or ()
+        # 分两步查：应用/站点/Agent/项目是现成名册，毫秒级；枚举窗口、开文件索引
+        # 要几百毫秒，只在前面没有唯一强匹配时才查，语音回合能快就快。
+        quick = [kind for kind in wanted if kind not in ("window", "file")]
+        entries = name_resolver.default_entries(quick, agents=agents, projects=projects)
+        result = name_resolver.resolve(query, limit=limit, entries=entries)
+        if not result["unique"] and ("window" in wanted or "file" in wanted):
+            if "window" in wanted:
+                entries.extend(name_resolver.default_entries(["window"]))
+            if "file" in wanted:
+                # 索引用不了就只查其余名册，不让整个工具失败。
+                try:
+                    entries.extend(name_resolver.file_entries())
+                except Exception:
+                    pass
+            result = name_resolver.resolve(query, limit=limit, entries=entries)
+        if kinds and not result["found"]:
+            # v1.0.26：模型自己把范围限死（kinds=["app"]）又一无所获时，放宽到其余现成名册
+            # 再找一次；窗口和文件索引照旧不碰（模型明确没要，而且慢）。「深度求锁」是
+            # 网站不是应用，评测里就是这样漏成追问的。
+            wider_entries = name_resolver.default_entries(
+                [kind for kind in name_resolver.DEFAULT_KINDS if kind != "window"],
+                agents=agents, projects=projects)
+            wider = name_resolver.resolve(query, limit=limit, entries=wider_entries)
+            if wider["found"]:
+                wider["note"] += f" 按「{'/'.join(kinds)}」类没找到，下面是在全部名册里找到的。"
+                result = wider
+            else:
+                result["note"] += " 不限定类别又找了一遍，也没有。"
+        if any(item.get("kind") == "file" for item in result["candidates"]):
+            result["note"] += " 文件候选只来自最近改过的文件名，没有读取文件内容。"
+        return result
     if name == "web_search":
         from . import web_tools
 
@@ -1867,9 +1967,23 @@ def run_readonly_tool(name, arguments):
         try:
             status = index.ensure_indexed()
             results = index.search(query, extension, days, limit)
+            similar = []
+            if not results and query.strip():
+                # v1.0.26：一个都没搜到时，按读音在最近改过的文件里找相近的名字
+                # （转写「季度总杰」→「季度总结」）。只读，只是提示，不替用户选。
+                from . import name_resolver
+
+                try:
+                    similar = [
+                        {"name": item["name"], "path": item.get("path", ""),
+                         "reason": item["reason"]}
+                        for item in name_resolver.rank(query, name_resolver.file_entries(), limit=5)
+                    ]
+                except Exception:
+                    similar = []
         finally:
             index.close()
-        return {
+        payload = {
             "results": results,
             "count": len(results),
             "index": {
@@ -1880,6 +1994,11 @@ def run_readonly_tool(name, arguments):
             },
             "note": "只读文件元数据搜索结果；没有读取或打开文件内容。",
         }
+        if similar:
+            # 没有相近文件时返回形状与旧版逐字一致，只在真有候选时多一个字段。
+            payload["similar"] = similar
+            payload["note"] += " similar 是名字读音相近的最近文件，可能只是输入或转写有错字，请向用户确认后再打开。"
+        return payload
     if name == "search_content":
         from . import file_index
 

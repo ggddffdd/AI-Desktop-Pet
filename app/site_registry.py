@@ -121,6 +121,25 @@ def lookup(query, host_hint=None):
         found.sort(key=lambda site: 0 if _host(site["url"]) == preferred else 1)
 
     if not found:
+        # v1.0.26：文字对不上时按读音再找一遍（「深度求锁」→「深度求索」）。
+        # 候选只可能来自这张已核实表，仍然不猜域名；唯一的按 found 返回，让
+        # 模型能直接进确认框，多个就列出来让用户点名。
+        from . import name_resolver
+
+        near = name_resolver.site_candidates(text)
+        if len(near) == 1:
+            return {
+                "query": str(query), "found": True, "sites": near,
+                "matched_by": "读音相近",
+                "hint": "名称没有完全对上，按读音匹配到这一个已核实入口；"
+                        "可以用它给的官方网址，并在回复里说明是按读音对上的。",
+            }
+        if near:
+            return {
+                "query": str(query), "found": False, "sites": near,
+                "hint": "站点表里没有完全对上的名称，sites 是读音相近的已核实入口。"
+                        "向用户确认是哪一个；确认后只用这里给出的网址，禁止按读音猜域名。",
+            }
         return {
             "query": str(query), "found": False, "sites": [],
             "hint": "站点表未收录这个名称。禁止按读音猜域名、不要拼写域名，请让用户给出准确网址。",

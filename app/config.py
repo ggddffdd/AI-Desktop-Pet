@@ -90,6 +90,13 @@ DEFAULTS = {
         # 结构化意图只帮助理解，不替代权限确认；低置信度只追问关键缺口。
         "enable_intent_recognition": True,
         "intent_confidence_threshold": 0.65,
+        # v1.0.26：语音回合默认跳过意图预分类。预分类一旦判「需要澄清」就直接追问、
+        # 主模型不出场，而转写里的同音错字最容易被判成目标不清。打字回合不受影响；
+        # 主提示词本来就有同一套追问规则（分类失败时走的就是它）。
+        "voice_skip_intent": True,
+        # v1.0.26：本地转写模型的推理线程数。实测每句约 3.3 秒时，1 线程 284 ms、
+        # 4 线程 82 ms，再往上不再变快。改了要重启才生效（模型加载时读一次）。
+        "asr_threads": 4,
         # DeepSeek TTS: stella=female, tide=male. Default to the male voice.
         "tts_voice": "tide",
         # 声纹确认：唤醒后只响应已录入的主人声音，挡掉旁人/电视干扰。

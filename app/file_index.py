@@ -17,6 +17,7 @@ import os
 import sqlite3
 import threading
 import time
+import urllib.request
 
 from . import config as cfg
 
@@ -96,6 +97,10 @@ CONTENT_CHUNK_OVERLAP = 100
 CONTENT_MAX_CHARS_PER_FILE = 200000         # cap extracted text per document
 CONTENT_DEFAULT_MAX_FILES = 400             # per indexing run
 CONTENT_MAX_FILES_CAP = 5000
+
+# v1.0.26：resolve_name 在「最近改过的文件」里按读音找候选时取的行数（上限防大索引）。
+RECENT_ENTRIES_LIMIT = 1500
+RECENT_ENTRIES_CAP = 5000
 
 
 def _content_fingerprint(size, mtime):
@@ -192,6 +197,36 @@ def _escape_like(value):
 def _fts_phrase(value):
     """Build a safe FTS5 quoted phrase; syntax characters stay data."""
     return '"' + str(value).replace('"', '""') + '"'
+
+
+def recent_entries_readonly(limit=RECENT_ENTRIES_LIMIT, path=None):
+    """最近修改过的文件行（name/path/ext/size/mtime），按修改时间倒序（v1.0.26）。
+
+    供「按读音找名字」在最近文件里找候选。特意不构造 :class:`FileIndex`：它每次
+    初始化都要跑一遍建表语句和两个全文索引的反连接检查，索引库不在系统缓存里
+    时要等好几秒；这里只读连接、只走 mtime 索引，毫秒级。
+
+    只读——不建表、不触发扫描、不检查文件是否还在、不读内容。索引库不存在、
+    还没建过表或被占用时返回空列表，不让调用方去处理这些。
+    """
+    limit = max(1, min(RECENT_ENTRIES_CAP, int(limit or RECENT_ENTRIES_LIMIT)))
+    target = path or cfg.file_index_db_path()
+    if not target or not os.path.isfile(target):
+        return []
+    uri = "file:%s?mode=ro" % urllib.request.pathname2url(os.path.abspath(target))
+    try:
+        conn = sqlite3.connect(uri, uri=True, timeout=1.0)
+        try:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(
+                "SELECT name, path, ext, size, mtime FROM files ORDER BY mtime DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return []
+    return [dict(row) for row in rows]
 
 
 class FileIndex:

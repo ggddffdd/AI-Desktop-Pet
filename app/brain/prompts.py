@@ -223,6 +223,26 @@ _READONLY_TOOLS = [
     {
         "type": "function",
         "function": {
+            "name": "resolve_name",
+            "description": "Find REAL local names that sound like a name that cannot be found as written (app, open window, agent, website, project or recent file). Speech transcripts often contain whole-word homophone errors: 质朴青言 for 智谱清言, 维信 for 微信, 腾迅会议 for 腾讯会议. Pass the name EXACTLY as it appears in the user's message without correcting it yourself. Read-only: returns ranked candidates with the reason each matched and never opens, launches or changes anything. unique=true means one candidate clearly matches: use its real name and continue to the normal confirmation step. Several candidates: list them in one sentence and let the user pick, instead of only saying you did not understand.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "minLength": 1, "maxLength": 60},
+                    "kinds": {
+                        "type": "array",
+                        "items": {"type": "string", "enum": ["app", "window", "agent", "site", "project", "file"]},
+                        "description": "Kinds to search. Omit to search all of them.",
+                    },
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 10},
+                },
+                "required": ["name"], "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "search_files",
             "description": "Search a local metadata index of the user's Desktop, Documents and Downloads folders by filename/path, extension, or modification age. Use only when the user explicitly asks to find a local file. Read-only: returns names, paths, sizes and mtimes; it incrementally refreshes stale metadata and uses FTS5 over filenames/paths when available, but never reads file contents or opens anything. The first use may build a local index.",
             "parameters": {
@@ -619,6 +639,7 @@ TOOL_LABELS = {
     "browser_read": "读取浏览器页面",
     "bsk_read": "读取已登录浏览器页面",
     "site_lookup": "查询网站官方入口",
+    "resolve_name": "按读音找名字",
     "web_search": "联网检索资料",
     "fetch_page": "抓取网页正文",
     "app_profile": "查看软件档案",

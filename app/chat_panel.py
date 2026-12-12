@@ -952,7 +952,7 @@ class ChatPanel(QWidget):
             QTimer.singleShot(0, self.send)
 
     def _start_worker(self, messages, model_override=None, resume_blocked=None,
-                      resume_blocked_keys=None, task_label=None):
+                      resume_blocked_keys=None, task_label=None, is_voice=False):
         """Start one agent turn; callers have already created the task row."""
         agent = self.config.get("agent", {})
         self._reset_stream()
@@ -978,6 +978,8 @@ class ChatPanel(QWidget):
             resume_blocked_keys=resume_blocked_keys, observer=observer,
             # v0.88.0：事件日志按对外任务号命名，崩溃后凭它精确续跑。
             task_label=task_label if task_label is not None else self.current_task_id,
+            # v1.0.26：语音回合告诉 worker，由它按配置决定是否跳过意图预分类。
+            is_voice=is_voice,
         )
         self.worker.finished_ok.connect(self._on_ok)
         self.worker.finished_err.connect(self._on_err)
@@ -990,6 +992,7 @@ class ChatPanel(QWidget):
         self.worker.progress_changed.connect(self._on_progress)
         self.worker.intent_ready.connect(self._on_intent_ready)
         self.worker.intent_failed.connect(self._on_intent_failed)
+        self.worker.intent_skipped.connect(self._on_intent_skipped)
         self.worker.usage_ready.connect(self._on_usage)
         self.worker.finished.connect(self._on_worker_finished)
         self.worker.start()
@@ -1227,6 +1230,9 @@ class ChatPanel(QWidget):
             messages.insert(1, {"role": "system", "content": voice_hint})
         if voice_turn:
             messages.insert(1, {"role": "system", "content": voice_reply.VOICE_REPLY_HINT})
+            # v1.0.26：这句话来自语音，专名可能是同音错字——名字对不上时按 resolve_name 找。
+            # 插在第 2 位，第 1 位仍是回复风格提示，和改动前一致。
+            messages.insert(2, {"role": "system", "content": voice_reply.VOICE_INPUT_HINT})
 
         if self.current_task_id:
             self._finish_task("cancelled")
@@ -1255,6 +1261,7 @@ class ChatPanel(QWidget):
         self._start_worker(
             messages,
             model_override=ProviderAdapter(self.config).vision_model() if image_url else None,
+            is_voice=voice_turn,
         )
         if image_url:
             self.clear_image()
@@ -1318,10 +1325,17 @@ class ChatPanel(QWidget):
         self.progress_bar.setValue(0)
 
     def _on_action_requested(self, request_id, name, arguments):
-        from . import capabilities
+        from . import capabilities, name_resolver
         self._finalize_stream()
         self._stream_buffer = ""
         batch_info = self._action_batch.pop(request_id, {})
+        # v1.0.26：语音回合里模型照转写错字原样调用 open_app（「剪影」）时，本机恰好只有
+        # 一个读音相符的应用（「剪映」）就直接按真实名字进确认框，不再把「没找到」退回
+        # 模型绕一圈——那一圈多半变成追问。只换名字，不换权限：下面的检查和确认框照旧。
+        if getattr(getattr(self, "worker", None), "is_voice", False):
+            arguments, understood = name_resolver.voice_app_arguments(name, arguments)
+            if understood:
+                self.append_status("按读音理解：" + understood + "请在确认框里核对。")
         try:
             label, value = capabilities.validate(
                 name, arguments, policy=capabilities.policy_from_config(self.config)
@@ -1496,6 +1510,11 @@ class ChatPanel(QWidget):
     def _on_intent_failed(self, message):
         self.last_intent = {"kind": "unknown", "confidence": 0.0, "degraded": True}
         self.append_status("意图分类不可用，已按原文继续：" + str(message)[:100])
+
+    def _on_intent_skipped(self, message):
+        """v1.0.26：语音回合按配置跳过意图预分类——如实显示，不当成分类失败。"""
+        self.last_intent = {"kind": "unknown", "confidence": 0.0, "skipped": True}
+        self.append_status("🎙 " + str(message))
 
     def _on_usage(self, payload):
         if not isinstance(payload, dict):

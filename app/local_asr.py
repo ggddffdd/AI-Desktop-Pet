@@ -7,7 +7,7 @@
 
 模型：sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17（int8 239MB，
 Apache-2.0），只识别 16k 单声道 float32；录音端 int16 WAV 由 wav_to_float16k
-解码并按需重采样。
+解码并按需重采样（v1.0.26 起带抗混叠低通，见 resample 模块）。
 """
 import concurrent.futures
 import io
@@ -18,12 +18,19 @@ import threading
 import wave
 from pathlib import Path
 
+from . import resample
+
 SAMPLE_RATE = 16000
 MODEL_DIR_NAME = "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17"
 DEFAULT_TIMEOUT = 60.0
 # SenseVoice 会在文本里夹带 <|ZH|>/<|NEUTRAL|> 之类的标记，识别结果交给
 # 聊天层前统一剥掉，避免把它们当成指令内容。
 _TAG_RE = re.compile(r"<\|[^|]*\|>")
+# v1.0.26：转写模型的推理线程数默认 4。实测（i5-13420H，合成语音每句约 3.3 秒，
+# 去掉预热后的中位耗时）：1 线程 284 ms、2 线程 194 ms、4 线程 82 ms，
+# 6 线程 75 ms、8 线程 83 ms——4 线程之后不再变快。可在 config.system.asr_threads 改。
+DEFAULT_THREADS = 4
+MAX_THREADS = 16
 
 
 def model_dir():
@@ -43,8 +50,26 @@ def clean_text(text):
     return _TAG_RE.sub("", str(text or "")).strip()
 
 
+def asr_threads():
+    """转写模型的推理线程数：config.system.asr_threads，缺省或读不到配置时用默认值。
+
+    在模型加载时读一次，所以改了配置要重启（或等模型闲置卸载后重新加载）才生效。
+    """
+    try:
+        from . import config as cfg
+
+        value = int((cfg.load().get("system") or {}).get("asr_threads", DEFAULT_THREADS))
+    except Exception:
+        return DEFAULT_THREADS
+    return max(1, min(MAX_THREADS, value))
+
+
 def wav_to_float16k(wav_bytes):
-    """int16 WAV bytes -> 单声道 float32 samples @16k（纯逻辑，可单测）。"""
+    """int16 WAV bytes -> 单声道 float32 samples @16k（纯逻辑，可单测）。
+
+    输入不是 16k 时用带抗混叠低通的重采样（v1.0.26）：此前是线性插值，没有低通，
+    48k/44.1k 降到 16k 时 8 kHz 以上的成分会折叠进语音频带。
+    """
     import numpy as np
     with wave.open(io.BytesIO(wav_bytes), "rb") as w:
         channels = int(w.getnchannels())
@@ -59,10 +84,7 @@ def wav_to_float16k(wav_bytes):
     if channels > 1:
         samples = samples.reshape(-1, channels).mean(axis=1, dtype=np.float32)
     if rate != SAMPLE_RATE:
-        count = max(1, round(len(samples) * SAMPLE_RATE / rate))
-        src = np.arange(len(samples), dtype=np.float32)
-        dst = np.arange(count, dtype=np.float32) * rate / SAMPLE_RATE
-        samples = np.interp(dst, src, samples).astype(np.float32)
+        samples = resample.resample(samples, rate, SAMPLE_RATE)
     return samples
 
 
@@ -150,7 +172,7 @@ class LocalAsrService:
             future, wav_bytes = task
             try:
                 if self._asr is None:
-                    self._asr = SenseVoiceAsr()
+                    self._asr = SenseVoiceAsr(num_threads=asr_threads())
                 future.set_result(self._asr.recognize_wav(wav_bytes))
             except Exception as exc:  # noqa: BLE001 — 如实回传，不吞异常
                 future.set_exception(exc)

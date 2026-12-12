@@ -35,11 +35,13 @@ MUTATIONS = [
      "tests.test_local_asr",
      "B1 SenseVoice 标记清洗失效（<|ZH|>漏进指令）"),
     # ---- 重采样 ----
+    # v1.0.26：线性插值换成带抗混叠的 resample.resample，锚点跟着挪到新调用上；
+    # 判据不变——重采样被关掉时 tests.test_local_asr 必须变红。
     ("app/local_asr.py", ".bak-v078b2",
      '    if rate != SAMPLE_RATE:\n'
-     '        count = max(1, round(len(samples) * SAMPLE_RATE / rate))\n',
+     '        samples = resample.resample(samples, rate, SAMPLE_RATE)\n',
      '    if False:\n'
-     '        count = max(1, round(len(samples) * SAMPLE_RATE / rate))\n',
+     '        samples = resample.resample(samples, rate, SAMPLE_RATE)\n',
      "tests.test_local_asr",
      "B2 8k 录音不重采样到 16k（模型输入错采样率）"),
     # ---- 本地模型缺失拦截 ----

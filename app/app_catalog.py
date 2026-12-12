@@ -136,8 +136,10 @@ def _basename_any(value):
 def suggest_candidates(name, limit=5, entries=None):
     """查不到时给可读候选名（不含路径），供模型列给用户点名。
 
-    命中来源两类：① 别名表里包含查询词的组（取 canonical）；② 本机清单里
-    名字含查询词、或查询词含名字的项。查询太短（1 个 ASCII 字符）直接返回
+    命中来源三类：① 别名表里包含查询词的组（取 canonical）；② 本机清单里
+    名字含查询词、或查询词含名字的项；③ 前两类一个都没对上时，按读音和字形
+    相近补候选（v1.0.26，见 name_resolver，覆盖语音转写「维信」→「微信」）。
+    查询太短（1 个 ASCII 字符）直接返回
     空，避免把半台电脑的应用都列出来。结果去重、按名字排序、绝不启动任何东西。
     """
     query = str(name or "").strip()
@@ -165,6 +167,18 @@ def suggest_candidates(name, limit=5, entries=None):
         label = _strip_exe(item if isinstance(item, str) else item.get("name", ""))
         if norm in _normalize(label):
             add(label)
+    # v1.0.26：子串一个都没对上时补同音/近音候选（语音转写「维信」→「微信」）。
+    # 有子串命中说明名字本身对得上，不必猜。候选仍只来自本机清单和别名表，
+    # 照样经 add() 剥路径——同音层绝不把路径泄进上下文。
+    if not found:
+        from . import name_resolver
+
+        if entries is None:
+            similar = name_resolver.rank(query, name_resolver._cached_app_entries(), limit=limit)
+        else:
+            similar = [{"name": label} for label in name_resolver.suggest(query, entries, limit=limit)]
+        for item in similar:
+            add(item["name"])
     return sorted(found, key=lambda value: value.lower())[:max(1, int(limit))]
 
 

@@ -82,6 +82,35 @@ _HOLLOW_CLAIM_WORDS_V1111 = (
     "按你给的准确", "按你点名的准确", "准确应用名再试",
 )
 
+# v1.0.26（2026-12-13 评测集对照跑实录）：「千问正在打开，会弹出一次确认框，请确认。」
+# ——零工具调用却预告确认框。旧表只有「确认框会弹出 / 会有确认框」，「会弹出一次
+# 确认框」不在里面。单独成表，原表一字不动。前面是「不/没」的不算：催办之后模型
+# 如实回「我没有发起任何操作，不会弹出确认框」，不能又被判成嘴炮。
+_HOLLOW_CLAIM_RE_V1026 = re.compile(r"(?<![不没])会弹出(?:一次|一个|个)?确认|(?<![不没])会弹出询问")
+
+
+# v1.0.26（2026-12-13 评测集实录）：语音说「打开扣子」，模型零工具调用只回
+# 「好的，现在打开扣子。」——没有「我」字，也没有问号，旧承诺词表（我来/我现在就/
+# 好，打开）一个都不沾。没有「我」字的句子很容易是在陈述或教用户操作，所以收得很紧：
+# ① 整段不带问号（「要我现在帮你打开吗？」是请示）；② 只看最后一句，且不超过 30 字；
+# ③「现在/正在/马上/这就 + 动作动词」前面是「好的/收到」这类应答，或者句子里带
+# 「为你/帮你/请稍等」；④ 动词后面跟着「不了/的/了」的是在陈述（「现在打开的窗口」）。
+# 「运行」不收：「现在运行最多的是 Chrome」是正常汇报。
+_BARE_PROMISE_RE = re.compile(
+    r"(?:现在|正在|马上|立刻|立即|这就)(?:就|来|去|帮你|为你|给你|直接){0,2}"
+    r"(?:打开|启动|执行|关闭|切换|创建|新建|复制|移动|删除|发送|清理|安装|卸载)"
+    r"(?!不了|不能|无法|失败|的|了|时|后|前|中)"
+)
+# v1.0.26 补充（2026-12-13 最终评测实录）：「我现在直接打开「千问」。」——第一人称
+# 现在时 + 动作，却没有应答语、没有「帮你/稍等」，上面那条规则的两种口吻都不沾。
+# 只认句首「我 + 现在/这就/马上/立刻/立即」，后面必须是动作动词（排除「我现在打开的文件」）。
+_BARE_FIRST_PERSON_RE = re.compile(r"^我(?:现在|这就|马上|立刻|立即)")
+_BARE_ACK_RE = re.compile(r"^(?:好的|好嘞|好|收到|没问题|嗯|ok|OK)[，,。.!！\s]*")
+_BARE_ACK_ONLY_RE = re.compile(r"^(?:好的|好嘞|好|收到|没问题|嗯|ok|OK)[，,、\s]*$")
+_BARE_AGENT_MARKERS = ("为你", "帮你", "给你", "稍等", "稍后", "请等待", "马上就好", "这就来",
+                       "了马上", "后马上", "了立即", "后立即", "了这就", "后这就")
+_BARE_PROMISE_MAX_CHARS = 30
+
 
 _HOLLOW_FALLBACK_TEXT = (
     "我没有发起任何操作——上一轮只是口头承诺，并没有真正调用工具，"
@@ -126,9 +155,34 @@ def _is_promise(text):
             and any(a in text for a in _HOLLOW_ACTION_WORDS + _HOLLOW_ACTION_WORDS_V0561))
 
 
+def _sentences(text):
+    return [p.strip() for p in re.split(r"[。！？!?\n]+", text or "") if p.strip()]
+
+
 def _last_sentence(text):
-    parts = [p.strip() for p in re.split(r"[。！？!?\n]+", text) if p.strip()]
+    parts = _sentences(text)
     return parts[-1] if parts else ""
+
+
+def _is_bare_promise(text):
+    """没有「我」字的现在/正在进行口吻（「好的，现在打开扣子。」）是不是空头承诺。"""
+    t = text or ""
+    if "？" in t or "?" in t:
+        return False
+    last = _last_sentence(t)
+    if not 0 < len(last) <= _BARE_PROMISE_MAX_CHARS or not _BARE_PROMISE_RE.search(last):
+        return False
+    # 两种口吻才算：「好的/收到」后面直接就是「现在打开…」（应答语被「！」隔开也算）；
+    # 或者句子里带「为你/请稍等」这类替用户办事的话。光以「现在打开…」开头的不算——
+    # 「现在打开微信需要管理员权限」是在解释。
+    ack = _BARE_ACK_RE.match(last)
+    parts = _sentences(t)
+    acknowledged = bool(ack and _BARE_PROMISE_RE.match(last[ack.end():])) or (
+        len(parts) >= 2 and _BARE_ACK_ONLY_RE.match(parts[-2]) is not None
+        and _BARE_PROMISE_RE.match(last) is not None)
+    first_person = bool(_BARE_FIRST_PERSON_RE.match(last)
+                        and _BARE_PROMISE_RE.search(last))
+    return acknowledged or first_person or any(marker in last for marker in _BARE_AGENT_MARKERS)
 
 
 def _looks_like_hollow_promise(text):
@@ -139,6 +193,10 @@ def _looks_like_hollow_promise(text):
     t = (text or "").strip()
     if not t:
         return False
+    # v1.0.26：「会弹出一次确认框」这类预告同样最先判（下面的原表一行不动，变异脚本的
+    # 锚点在那里）。
+    if _HOLLOW_CLAIM_RE_V1026.search(t):
+        return True
     # v0.48.0（自检 B11）：谎称「已发起 / 请在确认框确认」最先判。这一轮没调工具，
     # 这句话一定是假的——带了路径、带了「已打开」、篇幅再长都不能放行。
     if any(c in t for c in (
@@ -151,6 +209,10 @@ def _looks_like_hollow_promise(text):
         return False
     if len(t) > 400:
         return False
+    # v1.0.26：没有「我」字的空头承诺（「好的，现在打开扣子。」）。只看最后一句；
+    # 带成果标记的长回答由下面的篇幅关和「只看最后一句」规则处理，口径不变。
+    if _is_bare_promise(t):
+        return True
     low = t.lower()
     if any(m in low for m in _HOLLOW_RESULT_MARKERS):
         # v0.56.1：带成果标记（代码块/路径等）不再一律放行——2026-11-28 实录
