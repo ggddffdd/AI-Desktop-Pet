@@ -121,6 +121,10 @@ hiddenimports = [
     # v1.0.29：降帧规则与电源策略（静态导入，显式列出防漏收）。
     "app.pet_timing",
     "app.power",
+    # v1.0.30：活动时间线与候选记忆（main/memory_panel/transport 静态导入，
+    # chat_panel 里 activity 是函数内延迟导入）。
+    "app.activity",
+    "app.brain.memory_candidates",
     # v0.71.0 _pinyin_of 内延迟导入（from pypinyin import lazy_pinyin），
     # 静态扫描扫不到，显式收录确保进包；否则打包后 L2 拼音兜底静默失效。
     # v0.90.0 该实现从 voice.py 挪到无 Qt 的 app/text_utils.py，延迟导入方式不变。

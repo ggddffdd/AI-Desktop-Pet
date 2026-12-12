@@ -306,8 +306,9 @@ class WiringTests(unittest.TestCase):
         from app import ai_client
         names = [t["function"]["name"] for t in ai_client.TOOLS]
         # v1.0.7 +confirm_fact（候选记忆确认）→ 108；v1.0.26 +resolve_name
-        # （转写错字时按读音找本机名字，无新动作）→ 109。
-        self.assertEqual(len(names), 109)
+        # （转写错字时按读音找本机名字，无新动作）→ 109；
+        # v1.0.30 +recent_activity（本机活动时间线）→ 110。
+        self.assertEqual(len(names), 110)
         self.assertEqual(len(names), len(set(names)))
         for n in ("list_windows", "mouse_scroll", "mouse_drag",
                   "mouse_double_click", "mouse_right_click"):

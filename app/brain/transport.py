@@ -14,6 +14,7 @@ import urllib.request
 from .. import intent, net, providers
 from .cancel import RequestCancelled
 from .history import _content_text
+from . import memory_candidates
 from .prompts import SUMMARY_SYSTEM_PROMPT, TOOLS
 from .sse import _consume_sse
 
@@ -193,6 +194,7 @@ def summarize_history(config, previous_summary, messages, max_chars=2000, cancel
         + "\n\n待合并的更早对话：\n"
         + "\n".join(lines)
         + f"\n\n请输出更新后的摘要，不超过 {max_chars} 个中文字符。"
+        + "\n\n" + memory_candidates.PROMPT_SUFFIX
     )
     summary_messages = [
         {"role": "system", "content": SUMMARY_SYSTEM_PROMPT},
@@ -214,7 +216,14 @@ def summarize_history(config, previous_summary, messages, max_chars=2000, cancel
     message = choices[0].get("message") or {}
     if not isinstance(message, dict):
         raise RuntimeError("摘要服务返回的消息格式无效")
-    return _content_text(message.get("content")).strip()[:max_chars]
+    text = _content_text(message.get("content")).strip()
+    # v1.0.30：候选记忆块在摘要末尾，不能跟着摘要一起被 max_chars 截掉。
+    clean, candidates = memory_candidates.split_candidates(text)
+    if candidates:
+        block = memory_candidates.HEADER + "\n" + "\n".join(
+            "- " + item for item in candidates)
+        return (clean[:max_chars] + "\n\n" + block)[:max_chars + 800]
+    return text[:max_chars]
 
 
 def call_api_stream(config, messages, model_override=None, on_delta=None, cancel_token=None, tools=None):

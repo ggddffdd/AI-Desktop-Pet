@@ -21,6 +21,8 @@ _CORE = frozenset({
     "open_file", "open_website", "site_lookup", "web_search", "fetch_page",
     # v1.0.26：名字对不上时按读音找候选，任何领域都可能用到。
     "resolve_name",
+    # v1.0.30：活动时间线是通用只读感知（「我今天都在干什么」）。
+    "recent_activity",
     "delegate_cli", "delegate_gui", "delegate_stop", "list_agents",
     "agent_register", "agent_scan", "remember_fact", "recall_fact", "confirm_fact",
     # v0.95.0：项目记忆是通用能力（和事实记忆同类），不属于某个具体领域。

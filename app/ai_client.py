@@ -1782,6 +1782,31 @@ def run_readonly_tool(name, arguments, context=None):
         if any(item.get("kind") == "file" for item in result["candidates"]):
             result["note"] += " 文件候选只来自最近改过的文件名，没有读取文件内容。"
         return result
+    if name == "recent_activity":
+        # v1.0.30：本机活动时间线（前台窗口进程名/标题/起止）。只读、不抓屏。
+        from . import activity, config as cfg, memory
+
+        if not isinstance(arguments, dict):
+            raise ValueError("活动查询参数格式无效")
+        hours = arguments.get("hours", 3)
+        limit = arguments.get("limit", 50)
+        if isinstance(hours, bool) or not isinstance(hours, int) or not 1 <= hours <= 72:
+            raise ValueError("hours 必须是 1 到 72 的整数")
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 200:
+            raise ValueError("limit 必须是 1 到 200 的整数")
+        system_cfg = (cfg.load().get("system") or {})
+        enabled = bool((system_cfg.get("awareness") or {}).get("activity_log", True))
+        if not enabled:
+            return {
+                "rows": [], "count": 0, "summary": "",
+                "note": "活动记录已在设置里关闭（system.awareness.activity_log=false），没有可查的记录。",
+            }
+        rows = memory.recent_activity_readonly(hours=hours, limit=limit)
+        return {
+            "rows": rows, "count": len(rows),
+            "summary": activity.summarize_apps(rows, limit=5),
+            "note": "只返回本机记录的进程名、窗口标题和起止时间；没有读取窗口内容，也没有截图。",
+        }
     if name == "web_search":
         from . import web_tools
 

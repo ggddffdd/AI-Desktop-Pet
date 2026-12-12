@@ -10,6 +10,7 @@ Phase 1 改造点：
 等当前任务结束后再发送。
 """
 import base64
+import hashlib
 import os
 import re
 import time
@@ -25,6 +26,7 @@ from . import ai_client, document_reader, environment, eval_recorder, observatio
 from . import choice_reply, speech_queue, ui_theme
 from . import voice_control, voice_reply
 from .brain import history as history_util
+from .brain import memory_candidates
 
 
 class EnvWorker(QThread):
@@ -255,6 +257,9 @@ class ChatPanel(QWidget):
         self._stream_voice_feed_stopped = False
         self._stream_voice_buffer = ""
         self._stream_voice_chars = 0
+        # v1.0.30：环境快照里的活动摘要（60 秒缓存，只存进程名）。
+        self._activity_line = ""
+        self._activity_line_at = 0.0
         self._action_batch = {}
         self.current_task_id = 0
         self.recovered_tasks = 0
@@ -548,7 +553,31 @@ class ChatPanel(QWidget):
         if not self.config.get("system", {}).get("enable_env_awareness", True):
             return None
         # 冷启动还没采到时才做一次短采样兜底（0.1s 而非同步 0.5s）
-        return self.env_snapshot or environment.snapshot(cpu_interval=0.1)
+        base = self.env_snapshot or environment.snapshot(cpu_interval=0.1)
+        line = self._recent_activity_line()
+        if base and line:
+            return base + "\n" + line
+        return base or line
+
+    def _recent_activity_line(self):
+        """v1.0.30：每轮环境快照加一行「最近 1 小时主要在用：…」。
+
+        只用进程名、不发窗口标题；SQLite 只读连接，60 秒缓存一次，避免每轮都查。
+        """
+        now = time.time()
+        if now - self._activity_line_at < 60.0:
+            return self._activity_line
+        self._activity_line_at = now
+        self._activity_line = ""
+        try:
+            from . import activity, memory
+            rows = memory.recent_activity_readonly(hours=1, limit=200)
+            summary = activity.summarize_apps(rows, limit=3)
+        except Exception:
+            summary = ""
+        if summary:
+            self._activity_line = "最近 1 小时主要在用：" + summary + "（本机记录，只用了应用名）"
+        return self._activity_line
 
     # ---------- 展示 ----------
     @staticmethod
@@ -1719,8 +1748,11 @@ class ChatPanel(QWidget):
     def _on_summary_ready(self, summary, until_id, session_id):
         if self.memory is None or self.memory.session_id != int(session_id):
             return
+        # v1.0.30：摘要末尾可能带「候选记忆」块——摘要只存正文，候选以 candidate
+        # 身份写进 facts（未经用户确认，记忆面板可确认/删除）。
+        clean_summary, candidates = memory_candidates.split_candidates(summary)
         try:
-            self.memory.set_summary(summary, until_id)
+            self.memory.set_summary(clean_summary, until_id)
             self.current_summary = self.memory.get_summary()
             self.history = [
                 item for item in self.history
@@ -1729,6 +1761,18 @@ class ChatPanel(QWidget):
             self.append_status("已整理较早对话，下一次请求会带上摘要。")
         except Exception as exc:
             self.append_status(f"摘要保存失败：{exc}")
+            return
+        saved = 0
+        for value in candidates:
+            key = "candidate:" + hashlib.sha1(value.encode("utf-8")).hexdigest()[:12]
+            try:
+                self.memory.set_fact(key, value, confidence="candidate")
+                saved += 1
+            except Exception:
+                continue
+        if saved:
+            self.append_status(
+                f"顺带记下 {saved} 条候选记忆（未确认，可在记忆面板确认或删除）。")
 
     def _on_summary_failed(self, error, session_id):
         # Optional background maintenance: a transient failure should not

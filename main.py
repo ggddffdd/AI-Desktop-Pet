@@ -156,6 +156,8 @@ from app import workflow
 from app import batch_presentation
 from app import trust
 from app import power
+from app import environment, idle_gate
+from app import file_index
 from app import explorer_menu
 from app import ui_theme
 from app.voice import VoiceBar, cleanup_stale_tts_files
@@ -1037,6 +1039,48 @@ def main():
     power_timer = QTimer(pet)
     power_timer.timeout.connect(_apply_power_policy)
     power_timer.start(60_000)
+
+    # v1.0.30：活动时间线。只记前台窗口的进程名和标题，本机 SQLite；用户空闲时不采样，
+    # 自己的窗口不记；托盘可随时暂停、记忆面板可清空。
+    def _sample_activity():
+        awareness = (cfg.load().get("system") or {}).get("awareness") or {}
+        if not awareness.get("activity_log", True):
+            return
+        idle_limit = float(awareness.get("activity_idle_seconds", 120) or 120)
+        idle_seconds = idle_gate.read_idle_seconds()
+        if idle_seconds is not None and idle_seconds >= idle_limit:
+            return
+        title, process, pid = environment.foreground_app()
+        if not pid or pid == os.getpid() or chat.memory is None:
+            return
+        try:
+            chat.memory.add_activity(
+                process, title,
+                retention_days=int(awareness.get("activity_retention_days", 7) or 7))
+        except Exception:
+            _log_swallowed("sample_activity")
+
+    try:
+        awareness_cfg = (conf.get("system") or {}).get("awareness") or {}
+        activity_interval = max(5, int(awareness_cfg.get("activity_sample_seconds", 30) or 30))
+    except (TypeError, ValueError):
+        activity_interval = 30
+    activity_timer = QTimer(pet)
+    activity_timer.timeout.connect(_sample_activity)
+    activity_timer.start(activity_interval * 1000)
+
+    # v1.0.30：启动 5 分钟后、接着电源时，在后台增量刷新一次正文索引；电池上不跑，
+    # 5 分钟后再看。索引是锦上添花，失败不影响主程序。
+    def _maybe_refresh_index():
+        if power_monitor.on_battery():
+            QTimer.singleShot(300_000, _maybe_refresh_index)
+            return
+        try:
+            file_index.refresh_in_background()
+        except Exception:
+            _log_swallowed("refresh_in_background")
+
+    QTimer.singleShot(300_000, _maybe_refresh_index)
     # 注意：语音紧急刹车的接线在 _interrupt_all 定义之后（L900 附近），
     # 这里提前引用会因 Python 局部变量绑定规则触发 UnboundLocalError。
 
@@ -1898,25 +1942,48 @@ def main():
             ok, msg = autostart.enable()
         QMessageBox.information(None, "开机自启", msg)
 
-    tray.build({
-        "🖥️  电脑管家面板": lambda: open_panel(
-            pet.x() + pet.width() // 2, pet.y() + pet.height() // 2
-        ),
-        "💬  打开对话": lambda: open_chat(""),
-        "📷  截屏问答": start_region_capture,
-        "🔎  截屏 OCR（本地）": start_region_ocr,
-        "🆕  新对话": lambda: (chat.start_new_session(), _reset_session_trust()),
-        "🧠  记忆": memory_panel.open_panel,
-        "📁  项目": lambda: project_panel.open_panel(task_panel),
-        "📋  操作审计": audit_panel.open_panel,
-        "🗂️  任务记录": task_panel.open_panel,
-        "⚙️  设置": settings.open_panel,
-        "↩️  撤销上次操作": undo_last_action,
-        "↪️  撤销整条工作流": undo_workflow_batch,
-        "🚀  开机自启：开/关": toggle_autostart,
-        "---": None,
-        "❌  退出": app.quit,
-    })
+    def _activity_log_enabled():
+        awareness = (cfg.load().get("system") or {}).get("awareness") or {}
+        return bool(awareness.get("activity_log", True))
+
+    def toggle_activity_log():
+        fresh = cfg.load()
+        system_cfg = fresh.setdefault("system", {})
+        awareness = system_cfg.setdefault("awareness", {})
+        enabled = not bool(awareness.get("activity_log", True))
+        awareness["activity_log"] = enabled
+        try:
+            cfg.save(fresh)
+        except Exception as exc:
+            _log_swallowed("toggle_activity_log")
+            QMessageBox.warning(None, "活动记录", f"配置没有写入：{exc}")
+            return
+        tray.showMessage("小伴", "活动记录已恢复。" if enabled else "活动记录已暂停。", msecs=4000)
+        tray.build(_tray_actions())
+
+    def _tray_actions():
+        return {
+            "🖥️  电脑管家面板": lambda: open_panel(
+                pet.x() + pet.width() // 2, pet.y() + pet.height() // 2
+            ),
+            "💬  打开对话": lambda: open_chat(""),
+            "📷  截屏问答": start_region_capture,
+            "🔎  截屏 OCR（本地）": start_region_ocr,
+            "🆕  新对话": lambda: (chat.start_new_session(), _reset_session_trust()),
+            "🧠  记忆": memory_panel.open_panel,
+            "📁  项目": lambda: project_panel.open_panel(task_panel),
+            "📋  操作审计": audit_panel.open_panel,
+            "🗂️  任务记录": task_panel.open_panel,
+            "⚙️  设置": settings.open_panel,
+            "↩️  撤销上次操作": undo_last_action,
+            "↪️  撤销整条工作流": undo_workflow_batch,
+            "🚀  开机自启：开/关": toggle_autostart,
+            "⏸️  暂停活动记录" if _activity_log_enabled() else "▶️  恢复活动记录": toggle_activity_log,
+            "---": None,
+            "❌  退出": app.quit,
+        }
+
+    tray.build(_tray_actions())
     tray.show()
     if getattr(pet, "selection_hotkey_fallback", False):
         tray.showMessage(

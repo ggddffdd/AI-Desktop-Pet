@@ -243,6 +243,21 @@ _READONLY_TOOLS = [
     {
         "type": "function",
         "function": {
+            "name": "recent_activity",
+            "description": "Read the local activity timeline: which windows were in the foreground during the last N hours, as (process, title, started_at, ended_at), newest first, plus a per-app duration summary. Use it when the user asks what they have been doing today, which app they used most, or what window was open earlier. Read-only and local: no screenshots, no file contents, no keystrokes. Only process names and window titles were stored locally, with a 7-day retention by default; if the user has turned activity logging off, the result is empty and says so.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "hours": {"type": "integer", "minimum": 1, "maximum": 72},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 200},
+                },
+                "required": [], "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "search_files",
             "description": "Search a local metadata index of the user's Desktop, Documents and Downloads folders by filename/path, extension, or modification age. Use only when the user explicitly asks to find a local file. Read-only: returns names, paths, sizes and mtimes; it incrementally refreshes stale metadata and uses FTS5 over filenames/paths when available, but never reads file contents or opens anything. The first use may build a local index.",
             "parameters": {
@@ -640,6 +655,7 @@ TOOL_LABELS = {
     "bsk_read": "读取已登录浏览器页面",
     "site_lookup": "查询网站官方入口",
     "resolve_name": "按读音找名字",
+    "recent_activity": "查看活动时间线",
     "web_search": "联网检索资料",
     "fetch_page": "抓取网页正文",
     "app_profile": "查看软件档案",

@@ -95,12 +95,48 @@ CONTENT_MAX_FILE_BYTES = 20 * 1024 * 1024   # skip files larger than 20MB
 CONTENT_CHUNK_CHARS = 800                   # overlapping slices
 CONTENT_CHUNK_OVERLAP = 100
 CONTENT_MAX_CHARS_PER_FILE = 200000         # cap extracted text per document
-CONTENT_DEFAULT_MAX_FILES = 400             # per indexing run
+# v1.0.30：正文索引每次默认处理 1500 个文件（原 400）。桌面/文档/下载的常见文档量
+# 在千级，400 会造成「搜得到文件名、搜不到正文」的错觉；上限仍是 5000。
+CONTENT_DEFAULT_MAX_FILES = 1500            # per indexing run
 CONTENT_MAX_FILES_CAP = 5000
 
 # v1.0.26：resolve_name 在「最近改过的文件」里按读音找候选时取的行数（上限防大索引）。
 RECENT_ENTRIES_LIMIT = 1500
 RECENT_ENTRIES_CAP = 5000
+
+_refresh_lock = threading.Lock()
+_refresh_started = False
+
+
+def refresh_in_background(max_files=CONTENT_DEFAULT_MAX_FILES):
+    """启动后空闲时在后台增量刷新一次正文索引（v1.0.30）。
+
+    只启动一次；失败静默（索引是锦上添花，不能影响主程序）。返回是否真的启动了。
+    调用方负责挑时机（启动 5 分钟后、接着电源时）。
+    """
+    global _refresh_started
+    with _refresh_lock:
+        if _refresh_started:
+            return False
+        _refresh_started = True
+
+    def run():
+        index = None
+        try:
+            index = FileIndex()
+            index.ensure_indexed()
+            index.index_content(max_files=max_files)
+        except Exception:
+            pass
+        finally:
+            if index is not None:
+                try:
+                    index.close()
+                except Exception:
+                    pass
+
+    threading.Thread(target=run, name="file-index-refresh", daemon=True).start()
+    return True
 
 
 def _content_fingerprint(size, mtime):

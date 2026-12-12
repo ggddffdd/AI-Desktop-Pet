@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from . import activity as activity_view
 from . import ui_theme
 
 
@@ -109,6 +110,22 @@ class MemoryPanel(QDialog):
         ui_theme.apply_control_height(self.key_edit, self.value_edit, add)
         root.addLayout(form)
 
+        # v1.0.30：活动时间线。只在本机记录前台窗口的进程名和标题；可暂停、可清空。
+        activity_row = QHBoxLayout()
+        activity_label = QLabel("今天的活动（只在本机记录）")
+        activity_label.setStyleSheet("font-weight: 600; margin-top: 4px;")
+        activity_row.addWidget(activity_label)
+        activity_row.addStretch(1)
+        clear_activity = QPushButton("清空活动记录")
+        clear_activity.clicked.connect(self._clear_activity)
+        activity_row.addWidget(clear_activity)
+        root.addLayout(activity_row)
+        self.activity_edit = QTextEdit()
+        self.activity_edit.setReadOnly(True)
+        self.activity_edit.setFixedHeight(92)
+        self.activity_edit.setPlaceholderText("今天还没有记录；托盘里可暂停活动记录。")
+        root.addWidget(self.activity_edit)
+
         actions = QHBoxLayout()
         self.status = QLabel("")
         self.status.setStyleSheet(ui_theme.muted_label_style())
@@ -133,6 +150,7 @@ class MemoryPanel(QDialog):
         self._controls = [
             self.summary_edit, self.table, self.key_edit, self.value_edit,
             add, delete, clear_all, clear_summary, refresh,
+            self.activity_edit, clear_activity,
         ]
 
     def _set_available(self, available):
@@ -180,6 +198,38 @@ class MemoryPanel(QDialog):
             updated = float(row.get("updated_at", 0) or 0)
             stamp = time.strftime("%m-%d %H:%M", time.localtime(updated)) if updated else ""
             self.table.setItem(row_index, 3, QTableWidgetItem(stamp))
+
+        self._refresh_activity(store)
+
+    def _refresh_activity(self, store):
+        """今天的活动时间线；读不到就写「没有记录」，不影响其它区域。"""
+        try:
+            now = time.localtime()
+            start = time.mktime((now.tm_year, now.tm_mon, now.tm_mday, 0, 0, 0, 0, 0, -1))
+            rows = store.list_activity(since=start, limit=300)
+            lines = activity_view.format_timeline(rows, limit=40)
+        except Exception as exc:
+            self.activity_edit.setPlainText(f"读取活动记录失败：{exc}")
+            return
+        self.activity_edit.setPlainText(
+            "\n".join(lines) or "今天还没有记录；托盘里可以暂停活动记录。")
+
+    def _clear_activity(self):
+        store = self._store()
+        if store is None:
+            return
+        answer = QMessageBox.question(
+            self,
+            "清空活动记录",
+            "清空全部活动时间线？长期记忆和摘要不会受影响。",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        store.clear_activity()
+        self.refresh()
+        self.status.setText("已清空活动记录。")
         if not rows:
             self.status.setText("暂无长期记忆。随口说的稳定偏好小伴也会自己记下（存为候选），你在这里确认即可。")
         else:

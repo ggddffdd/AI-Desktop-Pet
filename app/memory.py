@@ -139,6 +139,16 @@ CREATE TABLE IF NOT EXISTS eval_runs (
     created_at REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_eval_runs_tier ON eval_runs(tier, id);
+-- v1.0.30：活动时间线。只记前台窗口的进程名和标题，用于「我今天都在干什么」。
+-- 用户空闲时不采样；同一窗口只延长 ended_at；保留天数可配置（默认 7 天）。
+CREATE TABLE IF NOT EXISTS activity (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    process TEXT NOT NULL DEFAULT '',
+    title TEXT NOT NULL DEFAULT '',
+    started_at REAL NOT NULL,
+    ended_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_activity_time ON activity(started_at);
 """
 # FTS5 虚拟表不能放进上面的 executescript 主 SCHEMA（老库升级时 executescript 会
 # 整体执行，FTS 若不可用会连带失败），单独建、独立 try/except 静默降级。
@@ -994,6 +1004,67 @@ class MemoryStore:
     def recent_audit(self, limit=50):
         return self.audit_rows(limit=limit)
 
+    # ---------- 活动时间线（v1.0.30） ----------
+    ACTIVITY_MERGE_GAP_SECONDS = 90.0
+
+    def add_activity(self, process, title, at=None, merge_gap=None, retention_days=7):
+        """记一次前台窗口采样；同一窗口只把 ended_at 往后延。
+
+        返回 "new" / "extend" / None（空采样不记）。只存进程名和窗口标题，
+        不存内容、不抓屏；保留天数到了自动清掉（默认 7 天）。
+        """
+        process = str(process or "").strip()[:120]
+        title = str(title or "").strip()[:300]
+        if not process and not title:
+            return None
+        now = float(time.time() if at is None else at)
+        gap = float(self.ACTIVITY_MERGE_GAP_SECONDS if merge_gap is None else merge_gap)
+        with self._lock:
+            last = self._conn.execute(
+                "SELECT id, process, title, ended_at FROM activity ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+            if (last is not None and last["process"] == process
+                    and last["title"] == title
+                    and now - float(last["ended_at"]) <= gap):
+                self._conn.execute(
+                    "UPDATE activity SET ended_at=? WHERE id=?", (now, int(last["id"])))
+                action = "extend"
+            else:
+                self._conn.execute(
+                    "INSERT INTO activity(process, title, started_at, ended_at) "
+                    "VALUES (?, ?, ?, ?)", (process, title, now, now))
+                action = "new"
+            self._prune_activity(retention_days, now)
+            self._conn.commit()
+        return action
+
+    def _prune_activity(self, retention_days, now):
+        try:
+            days = max(1, int(retention_days or 7))
+        except (TypeError, ValueError):
+            days = 7
+        self._conn.execute(
+            "DELETE FROM activity WHERE ended_at < ?", (float(now) - days * 86400.0,))
+
+    def list_activity(self, since=None, limit=200):
+        """按开始时间倒序列出活动（新在前）；since 是 epoch 秒。"""
+        limit = max(1, min(1000, int(limit)))
+        query = "SELECT process, title, started_at, ended_at FROM activity"
+        params = []
+        if since is not None:
+            query += " WHERE ended_at>=?"
+            params.append(float(since))
+        query += " ORDER BY started_at DESC, id DESC LIMIT ?"
+        params.append(limit)
+        with self._lock:
+            rows = self._conn.execute(query, params).fetchall()
+        return [dict(row) for row in rows]
+
+    def clear_activity(self):
+        with self._lock:
+            self._conn.execute("DELETE FROM activity")
+            self._conn.commit()
+
     # ---------- durable task journal ----------
     def start_task(self, goal, project=""):
         """Create a running task record before an agent request starts."""
@@ -1421,3 +1492,44 @@ class MemoryStore:
                 self._conn.commit()
             finally:
                 self._conn.close()
+
+
+def recent_activity_readonly(hours=3, limit=50, path=None):
+    """只读查询活动时间线（v1.0.30，给只读工具与环境快照用）。
+
+    走 ``mode=ro`` 连接，不建表、不写库；库不存在或被占用时返回空列表。
+    时间窗口按小时算（1–72），limit 1–200。
+    """
+    import sqlite3
+
+    try:
+        hours = max(1, min(72, int(hours)))
+    except (TypeError, ValueError):
+        hours = 3
+    try:
+        limit = max(1, min(200, int(limit)))
+    except (TypeError, ValueError):
+        limit = 50
+    db_path = path or cfg.memory_db_path()
+    if not os.path.isfile(db_path):
+        return []
+    since = time.time() - hours * 3600.0
+    uri = "file:" + os.path.abspath(db_path).replace("\\", "/") + "?mode=ro"
+    conn = None
+    try:
+        conn = sqlite3.connect(uri, uri=True, timeout=1.0)
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute(
+            "SELECT process, title, started_at, ended_at FROM activity "
+            "WHERE ended_at>=? ORDER BY started_at DESC, id DESC LIMIT ?",
+            (since, limit),
+        ).fetchall()
+        return [dict(row) for row in rows]
+    except sqlite3.Error:
+        return []
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except sqlite3.Error:
+                pass

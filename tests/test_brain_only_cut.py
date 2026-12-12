@@ -198,9 +198,10 @@ class BrainToolSurfaceTests(unittest.TestCase):
         # 无新只读诊断工具）→ 69 动作 + 39 只读 = 108。
         # v1.0.26 加入 resolve_name 只读工具（转写错字时按读音找本机名字，
         # 无新动作）→ 69 动作 + 40 只读 = 109。
+        # v1.0.30 加入 recent_activity 只读工具（本机活动时间线）→ 69 + 41 = 110。
         # 方法名保留旧名，避免变异脚本按名定位失效。
-        self.assertEqual(len(ai_client.TOOLS), 109)
-        self.assertEqual(len(_tool_names(ai_client.TOOLS)), 109)
+        self.assertEqual(len(ai_client.TOOLS), 110)
+        self.assertEqual(len(_tool_names(ai_client.TOOLS)), 110)
 
     def test_propose_plan_enum_is_full_actions(self):
         spec = next(

@@ -322,22 +322,32 @@ def disk_usage_attribution(drive=None, *, top_n=_DISK_ATTRIBUTION_TOP_N,
     }
 
 
-def foreground_info():
-    """返回 (窗口标题, 进程名)。只读取公开信息，不抓屏、不记录输入。"""
+def foreground_app():
+    """返回 (窗口标题, 进程名, 进程号)。v1.0.30：活动时间线用它分辨是不是自己。
+
+    只读取公开信息，不抓屏、不记录输入；拿不到 pid 时返回 0。
+    """
     if not _WIN:
-        return "", ""
-    title, proc_name = "", ""
+        return "", "", 0
+    title, proc_name, pid_value = "", "", 0
     try:
         hwnd = win32gui.GetForegroundWindow()
         title = win32gui.GetWindowText(hwnd) or ""
         _, pid = win32process.GetWindowThreadProcessId(hwnd)
-        if pid:
+        pid_value = int(pid or 0)
+        if pid_value:
             try:
-                proc_name = psutil.Process(pid).name()
+                proc_name = psutil.Process(pid_value).name()
             except (psutil.NoSuchProcess, psutil.AccessDenied):
                 pass
     except Exception:
         pass
+    return title, proc_name, pid_value
+
+
+def foreground_info():
+    """返回 (窗口标题, 进程名)。只读取公开信息，不抓屏、不记录输入。"""
+    title, proc_name, _pid = foreground_app()
     return title, proc_name
 
 

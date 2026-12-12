@@ -112,6 +112,14 @@ DEFAULTS = {
         # 声纹确认：唤醒后只响应已录入的主人声音，挡掉旁人/电视干扰。
         "voiceprint_enabled": True,
         "voiceprint_threshold": 0.5,
+        # v1.0.30：活动时间线。只记前台窗口的进程名和标题（本机 SQLite，不联网），
+        # 用户空闲时不采样；托盘可随时暂停，记忆面板可清空。
+        "awareness": {
+            "activity_log": True,
+            "activity_retention_days": 7,
+            "activity_idle_seconds": 120,
+            "activity_sample_seconds": 30,
+        },
         # 全双工：长任务执行中用语音播报进度，播报时开口即可打断。
         "enable_progress_voice": True,
         "auto_hide_fullscreen": True,
