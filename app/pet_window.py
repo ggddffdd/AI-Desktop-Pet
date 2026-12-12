@@ -9,12 +9,13 @@
 """
 import ctypes
 from ctypes import wintypes
+import time
 
 from PySide6.QtCore import Qt, QTimer, Signal, QSettings
 from PySide6.QtGui import QCursor, QPainter
 from PySide6.QtWidgets import QWidget, QMenu, QApplication
 
-from . import hotkey
+from . import hotkey, idle_gate, pet_timing, pet_sprite, power
 from .pet_sprite import draw, supports_animation
 from .pet_sprite import reload_artwork as _reload_artwork
 from . import skins
@@ -107,10 +108,15 @@ class PetWindow(QWidget):
 
         self.setMouseTracking(True)
 
-        # 动画定时器：呼吸、眨眼和交互姿态
+        # 动画定时器：呼吸、眨眼和交互姿态。
+        # v1.0.29：不再固定 40 毫秒永不停——按系统空闲和电源状态降帧（见 pet_timing），
+        # 隐藏时停表；动画相位按真实流逝时间换算，降帧后动作速度不变。
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._tick)
-        self.timer.start(40)
+        self._last_frame_at = time.monotonic()
+        self._power = power.PowerMonitor()
+        self._movies_paused = False
+        self.timer.start(pet_timing.ACTIVE_INTERVAL_MS)
 
         # 注册全局热键
         hk = config.get("system", {}).get("hotkey", "ctrl+alt+q")
@@ -149,8 +155,12 @@ class PetWindow(QWidget):
 
     # ---------- 绘制 ----------
     def _tick(self):
-        self.t += 1
-        # 每约 4 秒眨一次眼，持续 4 帧（仅 SVG 使用；GIF 自己眨眼）
+        now = time.monotonic()
+        elapsed = now - self._last_frame_at
+        self._last_frame_at = now
+        # 与旧实现「每 40 毫秒 self.t += 1」逐帧等价；降帧后每帧前进更多单位。
+        self.t += pet_timing.animation_units(elapsed)
+        # 每约 4 秒眨一次眼，持续 0.16 秒（仅 SVG 使用；GIF 自己眨眼）
         phase = self.t % 100
         self.blink = 96 <= phase <= 100
         if self.state == "happy" and self.t >= self._happy_until:
@@ -160,7 +170,40 @@ class PetWindow(QWidget):
         elif (self.state == "idle" and self._has_sleep
               and self.t - self._last_active >= 25 * 60 * 5):
             self.state = "sleep"
+        self._apply_frame_rate()
         self.update()
+
+    def _apply_frame_rate(self):
+        """按空闲/电源/可见性调整下一帧的间隔；空闲或睡觉时暂停 GIF。"""
+        interval = pet_timing.frame_interval_ms(
+            idle_gate.read_idle_seconds(), self.state, self.isVisible(),
+            self._power.on_battery(),
+        )
+        if interval <= 0:
+            if self.timer.isActive():
+                self.timer.stop()
+            return
+        if not self.timer.isActive():
+            self.timer.start(interval)
+        elif self.timer.interval() != interval:
+            self.timer.setInterval(interval)
+        paused = self.state == "sleep" or interval >= pet_timing.IDLE_INTERVAL_MS
+        if paused != self._movies_paused:
+            pet_sprite.set_paused(self.pet_name, paused)
+            self._movies_paused = paused
+
+    def showEvent(self, event):
+        # 隐藏时停表；重新出现立刻恢复计时，避免动作卡在隐藏那一刻。
+        super().showEvent(event)
+        self._last_frame_at = time.monotonic()
+        self._movies_paused = False
+        pet_sprite.set_paused(self.pet_name, False)
+        if not self.timer.isActive():
+            self.timer.start(pet_timing.ACTIVE_INTERVAL_MS)
+
+    def hideEvent(self, event):
+        self.timer.stop()
+        super().hideEvent(event)
 
     def paintEvent(self, event):
         p = QPainter(self)

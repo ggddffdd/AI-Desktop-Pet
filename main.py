@@ -83,6 +83,30 @@ def _install_swallow_log_handler():
         return False  # 日志本身失败不能影响启动
 
 
+def _write_bench_mark():
+    """基线测量：设了 AI_DESKTOP_PET_BENCH_MARK 就在界面显示后写一个时间戳。
+
+    v1.0.29：tools/bench_app.py 用它在无交互的前提下量「进程启动 → 界面可见」。
+    正常启动不设这个环境变量，因此不产生任何文件。写失败不影响启动。
+    """
+    path = os.environ.get("AI_DESKTOP_PET_BENCH_MARK", "").strip()
+    if not path:
+        return
+    try:
+        import json
+        import time
+
+        payload = {
+            "pid": os.getpid(),
+            "wall": time.time(),
+            "monotonic": time.monotonic(),
+        }
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle)
+    except Exception:
+        _log_swallowed("write_bench_mark")
+
+
 def _log_swallowed(where):
     """记录一个被有意吞掉的异常（带堆栈），自身绝不抛出。
 
@@ -131,6 +155,7 @@ from app.action_result import normalize_action_result
 from app import workflow
 from app import batch_presentation
 from app import trust
+from app import power
 from app import explorer_menu
 from app import ui_theme
 from app.voice import VoiceBar, cleanup_stale_tts_files
@@ -988,6 +1013,30 @@ def main():
     chat.reply_failed.connect(voice_bar.on_chat_failed)
     chat.reply_finished.connect(voice_bar.on_chat_turn_finished)
     chat.progress_announce.connect(voice_bar.announce_progress)
+
+    # v1.0.29：电池供电时的语音策略。默认不暂停（省电不能替用户关功能）；
+    # 打开 system.voice_pause_on_battery 后才在电池上用「断电即暂停、接电即恢复」。
+    power_monitor = power.PowerMonitor()
+    voice_paused_by_battery = {"value": False}
+
+    def _apply_power_policy():
+        fresh = cfg.load()
+        on_battery = power_monitor.on_battery()
+        if power.should_pause_voice(fresh, on_battery):
+            if voice_bar.enabled and not voice_paused_by_battery["value"]:
+                voice_bar.set_enabled(False)
+                voice_paused_by_battery["value"] = True
+                voice_bar.show_status("电池供电：语音输入已暂停（设置里可关掉这个行为）")
+            return
+        if voice_paused_by_battery["value"]:
+            voice_paused_by_battery["value"] = False
+            voice_bar.set_enabled(
+                bool((fresh.get("system") or {}).get("enable_voice_input", False)))
+            voice_bar.show_status("已接回电源：语音输入按配置恢复")
+
+    power_timer = QTimer(pet)
+    power_timer.timeout.connect(_apply_power_policy)
+    power_timer.start(60_000)
     # 注意：语音紧急刹车的接线在 _interrupt_all 定义之后（L900 附近），
     # 这里提前引用会因 Python 局部变量绑定规则触发 UnboundLocalError。
 
@@ -1878,6 +1927,9 @@ def main():
     pet.show()
     voice_bar.reposition(pet)
     voice_bar.show()
+    # v1.0.29：基线测量用——设了 AI_DESKTOP_PET_BENCH_MARK 就在界面显示后写一个时间戳。
+    # 只在显式设置环境变量时写，正常启动不产生任何文件。
+    _write_bench_mark()
     if (conf.get("system", {}).get("enable_voice_input")
             and conf.get("system", {}).get("voice_autostart")):
         # v0.45.0 启动自动开麦：稍等界面就绪再点话筒，与手点是同一条路径。

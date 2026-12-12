@@ -61,6 +61,7 @@ class PetArtwork:
         self._animation_paths = {}
         self._movies = {}
         self._first_frames = {}
+        self._paused = False
         self.raster = False
 
         svg_path = skins.resolve_pet_asset(name, "pet.svg")
@@ -170,7 +171,11 @@ class PetArtwork:
     def _movie_for(self, asset):
         movie = self._movies.get(asset)
         if movie is not None:
-            if movie.state() != QMovie.MovieState.Running:
+            if self._paused:
+                # v1.0.29：空闲/睡觉时暂停 GIF，省掉看不见的逐帧解码。
+                if movie.state() != QMovie.MovieState.Paused:
+                    movie.setPaused(True)
+            elif movie.state() != QMovie.MovieState.Running:
                 movie.start()
             return movie
 
@@ -182,8 +187,22 @@ class PetArtwork:
             return None
         movie.setCacheMode(QMovie.CacheMode.CacheAll)
         movie.start()
+        if self._paused:
+            movie.setPaused(True)
         self._movies[asset] = movie
         return movie
+
+    def set_paused(self, paused):
+        """暂停/恢复所有 GIF；暂停后仍能画出当前帧（不是黑屏）。"""
+        self._paused = bool(paused)
+        for movie in self._movies.values():
+            try:
+                if self._paused:
+                    movie.setPaused(True)
+                elif movie.state() == QMovie.MovieState.Paused:
+                    movie.setPaused(False)
+            except Exception:
+                continue
 
     def _first_frame(self, asset):
         if asset in self._first_frames:
@@ -329,6 +348,11 @@ def available(name):
 def supports_animation(name, state):
     """Whether a pet provides the named GIF transition."""
     return _get_artwork(name).has_animation(state)
+
+
+def set_paused(name, paused):
+    """暂停/恢复某只宠物的 GIF 动画（v1.0.29：空闲、睡觉时降帧用）。"""
+    _get_artwork(name).set_paused(paused)
 
 
 def draw(p, size, state="idle", blink=False, t=0, name="xuegao"):

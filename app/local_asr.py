@@ -15,6 +15,7 @@ import os
 import queue
 import re
 import threading
+import time
 import wave
 from pathlib import Path
 
@@ -31,6 +32,10 @@ _TAG_RE = re.compile(r"<\|[^|]*\|>")
 # 6 线程 75 ms、8 线程 83 ms——4 线程之后不再变快。可在 config.system.asr_threads 改。
 DEFAULT_THREADS = 4
 MAX_THREADS = 16
+# v1.0.29：闲置多久释放转写模型（默认 10 分钟，0 = 不释放）。239MB 的模型常驻
+# 只在语音频繁时划算；一直开着白白占内存，下次用时重新加载即可。
+DEFAULT_IDLE_UNLOAD_SECONDS = 600
+IDLE_CHECK_SECONDS = 5.0
 
 
 def model_dir():
@@ -62,6 +67,18 @@ def asr_threads():
     except Exception:
         return DEFAULT_THREADS
     return max(1, min(MAX_THREADS, value))
+
+
+def idle_unload_seconds():
+    """闲置多少秒释放转写模型；0 表示一直留着。读不到配置用默认 10 分钟。"""
+    try:
+        from . import config as cfg
+
+        value = int((cfg.load().get("system") or {}).get(
+            "asr_idle_unload_seconds", DEFAULT_IDLE_UNLOAD_SECONDS))
+    except Exception:
+        return DEFAULT_IDLE_UNLOAD_SECONDS
+    return max(0, value)
 
 
 def wav_to_float16k(wav_bytes):
@@ -148,6 +165,8 @@ class LocalAsrService:
         self._asr = None        # 只在 _worker 线程内创建/使用
         self._thread = None
         self._start_lock = threading.Lock()
+        self._last_used = 0.0   # v1.0.29：最后一次识别结束的时间（monotonic）
+        self._clock = time.monotonic
 
     @classmethod
     def get_instance(cls):
@@ -166,18 +185,43 @@ class LocalAsrService:
 
     def _worker(self):
         while True:
-            task = self._tasks.get()
+            try:
+                # 带超时取任务：没有新语音时也能定期检查闲置、把 239MB 模型放掉。
+                task = self._tasks.get(timeout=IDLE_CHECK_SECONDS)
+            except queue.Empty:
+                self.release_if_idle()
+                continue
             if task is None:
                 return
             future, wav_bytes = task
             try:
-                if self._asr is None:
-                    self._asr = SenseVoiceAsr(num_threads=asr_threads())
-                future.set_result(self._asr.recognize_wav(wav_bytes))
+                future.set_result(self._recognize(wav_bytes))
             except Exception as exc:  # noqa: BLE001 — 如实回传，不吞异常
                 future.set_exception(exc)
             finally:
                 self._tasks.task_done()
+
+    def _recognize(self, wav_bytes):
+        """执行一次识别；每次结束都记下时间，供闲置卸载判断。"""
+        if self._asr is None:
+            self._asr = SenseVoiceAsr(num_threads=asr_threads())
+        try:
+            return self._asr.recognize_wav(wav_bytes)
+        finally:
+            self._last_used = self._clock()
+
+    def release_if_idle(self, now=None):
+        """闲置超过配置秒数就释放模型；返回是否真的释放了。0 = 永不释放。"""
+        if self._asr is None:
+            return False
+        limit = idle_unload_seconds()
+        if limit <= 0:
+            return False
+        current = self._clock() if now is None else float(now)
+        if current - self._last_used < limit:
+            return False
+        self._asr = None
+        return True
 
     def submit(self, wav_bytes, timeout=DEFAULT_TIMEOUT):
         """提交一次识别，返回转写文本。异常原样抛给调用方。"""

@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
     QProgressBar,
 )
 
-from . import ai_client, document_reader, environment, eval_recorder, observation, screen_ocr, config as cfg, memory, task_resume, usage as usage_utils
+from . import ai_client, document_reader, environment, eval_recorder, observation, power, screen_ocr, config as cfg, memory, task_resume, usage as usage_utils
 from . import choice_reply, speech_queue, ui_theme
 from . import voice_control, voice_reply
 from .brain import history as history_util
@@ -35,6 +35,8 @@ class EnvWorker(QThread):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._running = True
+        # v1.0.29：插电 5 秒一轮；电池上 15 秒一轮（状态 60 秒缓存一次）。
+        self._power = power.PowerMonitor()
 
     def run(self):
         while self._running:
@@ -43,7 +45,8 @@ class EnvWorker(QThread):
                 self.updated.emit(environment.snapshot(cpu_interval=0.2))
             except Exception:
                 pass
-            for _ in range(50):
+            ticks = max(1, int(self._power.env_sample_seconds() * 10))
+            for _ in range(ticks):
                 if not self._running:
                     return
                 self.msleep(100)

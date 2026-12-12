@@ -101,6 +101,12 @@ DEFAULTS = {
         # v1.0.26：本地转写模型的推理线程数。实测每句约 3.3 秒时，1 线程 284 ms、
         # 4 线程 82 ms，再往上不再变快。改了要重启才生效（模型加载时读一次）。
         "asr_threads": 4,
+        # v1.0.29：转写模型闲置多少秒释放（0 = 一直留着）。239MB 的模型常驻只在
+        # 语音频繁时划算；释放后下次说话会重新加载（本机实测约 1 秒）。
+        "asr_idle_unload_seconds": 600,
+        # v1.0.29：用电池时是否自动暂停语音输入。默认关——省电不能反过来替用户
+        # 关功能；想要更长续航再手动打开。
+        "voice_pause_on_battery": False,
         # DeepSeek TTS: stella=female, tide=male. Default to the male voice.
         "tts_voice": "tide",
         # 声纹确认：唤醒后只响应已录入的主人声音，挡掉旁人/电视干扰。
