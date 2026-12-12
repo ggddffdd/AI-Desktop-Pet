@@ -1,13 +1,16 @@
 """First-run setup dialog.
 
-It is intentionally non-destructive: no app is opened, no file is written
-outside the DPAPI key file, and every default permission stays as shipped.
-The user can skip the key and configure it later in Settings.
+It writes one thing: the capability profile the user picks (see
+``capability_profiles``), plus the optional DPAPI-encrypted API key.  Every
+permission not owned by the profile keeps its shipped value; the wizard never
+turns on the browser, whole-plan approval, mail or calendar.  The user can skip
+the key and configure it later in Settings.
 """
 import os
 
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
+    QComboBox,
     QDialog,
     QHBoxLayout,
     QLabel,
@@ -17,15 +20,17 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from . import capability_profiles, permission_audit
 from . import config as cfg
 from . import ui_theme
 
 
 class FirstRunDialog(QDialog):
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, audit=None):
         super().__init__(parent)
         self.setWindowTitle("第一次见面 · 小伴")
         self.setMinimumWidth(560)
+        self.audit = audit
         self.key_edit = QLineEdit()
         self.key_edit.setEchoMode(QLineEdit.EchoMode.Password)
         self.key_edit.setPlaceholderText("sk-...（可留空，稍后在设置里填写）")
@@ -48,6 +53,26 @@ class FirstRunDialog(QDialog):
         )
         intro.setWordWrap(True)
         layout.addWidget(intro)
+
+        # v1.0.28：先选「小伴能直接做多少事」。三档都只是把常用权限配好，
+        # 浏览器、整条流水线授权、邮箱日历不在此列——那些只能之后去设置里手动开。
+        profile_label = QLabel("先选一个用法档位（之后随时能在设置里逐项改）")
+        profile_label.setStyleSheet("font-weight: %d;" % ui_theme.WEIGHT_SEMI)
+        layout.addWidget(profile_label)
+        self.profile_combo = QComboBox()
+        for key, label, _summary in capability_profiles.choices():
+            self.profile_combo.addItem(label, key)
+        default = capability_profiles.DEFAULT_PROFILE
+        index = self.profile_combo.findData(default)
+        if index >= 0:
+            self.profile_combo.setCurrentIndex(index)
+        layout.addWidget(self.profile_combo)
+        self.profile_summary = QLabel("")
+        self.profile_summary.setWordWrap(True)
+        self.profile_summary.setStyleSheet(ui_theme.muted_label_style())
+        layout.addWidget(self.profile_summary)
+        self.profile_combo.currentIndexChanged.connect(self._update_profile_summary)
+        self._update_profile_summary()
 
         privacy = QLabel(
             "只有你主动发送对话、附加文件或使用语音时，相关内容才会发给 DeepSeek；"
@@ -95,19 +120,48 @@ class FirstRunDialog(QDialog):
         frame.moveCenter(available.center())
         self.move(frame.topLeft())
 
+    def selected_profile(self):
+        return str(self.profile_combo.currentData() or capability_profiles.DEFAULT_PROFILE)
+
+    def suggested_task(self):
+        """向导结束后预填给用户的引导任务；仅问答档不给。"""
+        return capability_profiles.guided_task(self.selected_profile())
+
+    def _update_profile_summary(self):
+        profile = capability_profiles.get(self.selected_profile())
+        self.profile_summary.setText(profile.summary if profile is not None else "")
+
     def _start(self):
-        key = self.key_edit.text().strip()
-        if not key:
-            self.status.setText("已跳过 Key。需要时可随时在设置中填写。")
-            self.accept()
-            return
+        # 1) 能力档案：写进配置，并按设置页同一口径记一条 permission_change 审计。
         try:
-            cfg.save_protected_key(key)
+            before = cfg.load()
+            after = capability_profiles.apply_to_config(before, self.selected_profile())
+            changes = permission_audit.diff(
+                permission_audit.snapshot(before.get("permissions", {})),
+                permission_audit.snapshot(after.get("permissions", {})),
+            )
+            cfg.save(after)
         except Exception as exc:
-            QMessageBox.warning(self, "Key 保存失败", f"未写入磁盘：{exc}")
+            QMessageBox.warning(self, "档案保存失败", f"未写入磁盘：{exc}")
             return
-        self.key_edit.clear()
-        self.status.setText("Key 已用 DPAPI 加密保存。")
+        if changes and callable(self.audit):
+            try:
+                self.audit(permission_audit.format_change(changes))
+            except Exception:
+                # 审计写不进去不能反过来把已经落盘的档案说成失败。
+                pass
+        # 2) Key（可选）。
+        key = self.key_edit.text().strip()
+        if key:
+            try:
+                cfg.save_protected_key(key)
+            except Exception as exc:
+                QMessageBox.warning(self, "Key 保存失败", f"未写入磁盘：{exc}")
+                return
+            self.key_edit.clear()
+            self.status.setText("档案已应用；Key 已用 DPAPI 加密保存。")
+        else:
+            self.status.setText("档案已应用。没有 Key 也能先用本地功能，需要时在设置里填。")
         self.accept()
 
 

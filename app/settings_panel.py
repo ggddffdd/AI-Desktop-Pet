@@ -1003,6 +1003,34 @@ class SettingsPanel(QDialog):
             )
         )
 
+        # v1.0.28：v0.30.0 收口时撤下的本机操作开关补回权限页（能力早已回归，
+        # 只是没有界面，用户只能改配置文件）。默认值仍按各键自己的缺省。
+        form.addRow(self._section("本机操作（打开/写入/剪贴板/开始菜单/窗口/媒体）"))
+        self.allow_open_file_check = QCheckBox("允许打开本地文件（仍需逐项确认）")
+        form.addRow("", self.allow_open_file_check)
+        self.allow_file_write_check = QCheckBox(
+            "允许创建/写入/整理文件与编辑 Office 文档（仍需逐项确认）"
+        )
+        form.addRow("", self.allow_file_write_check)
+        self.allow_clipboard_check = QCheckBox("允许写入剪贴板文本（读取另有开关，写入仍需确认）")
+        form.addRow("", self.allow_clipboard_check)
+        self.allow_start_menu_apps_check = QCheckBox("允许查找并启动开始菜单应用（仍需逐项确认）")
+        form.addRow("", self.allow_start_menu_apps_check)
+        self.allow_window_control_check = QCheckBox(
+            "允许最小化/最大化/贴边当前窗口（仍需逐项确认）"
+        )
+        form.addRow("", self.allow_window_control_check)
+        self.allow_media_control_check = QCheckBox(
+            "允许播放/暂停/切歌当前媒体会话（仍需逐项确认）"
+        )
+        form.addRow("", self.allow_media_control_check)
+        form.addRow(
+            self._hint(
+                "这些开关只决定「能不能做」，每一步仍要单独确认。关掉后对应动作会直接报"
+                "权限不允许，模型不会改用别的通道绕过去。"
+            )
+        )
+
         form.addRow(self._section("已登录浏览器（BrowserSkill）"))
         self.allow_browser_skill_check = QCheckBox("允许操作已登录的浏览器（需装 BrowserSkill 扩展并启用连接）")
         form.addRow("", self.allow_browser_skill_check)
@@ -1120,6 +1148,17 @@ class SettingsPanel(QDialog):
         form.addRow("", self.allow_diagnose_uia_check)
         self.allow_ui_read_control_check = QCheckBox("允许读取单个控件文字，含树节点/表格行（只读，默认开）")
         form.addRow("", self.allow_ui_read_control_check)
+        # v1.0.28：写操作四件套补回界面（此前只能改 config.json）。
+        self.allow_ui_click_check = QCheckBox("允许点击按钮类控件（仍需逐项确认）")
+        form.addRow("", self.allow_ui_click_check)
+        self.allow_ui_select_check = QCheckBox("允许选择菜单/树节点/表格行（仍需逐项确认）")
+        form.addRow("", self.allow_ui_select_check)
+        self.allow_send_hotkey_check = QCheckBox("允许向已绑定窗口发送快捷键（仍需逐项确认）")
+        form.addRow("", self.allow_send_hotkey_check)
+        self.allow_mouse_click_check = QCheckBox(
+            "允许坐标点击（试验档，最不稳；仍需逐项确认，失败会如实报告）"
+        )
+        form.addRow("", self.allow_mouse_click_check)
         self.allow_ui_fill_check = QCheckBox(
             "允许 GUI 派单内部填写提示词（不是雪糕亲自操作，密码/验证码一律拒绝）"
         )
@@ -1130,9 +1169,10 @@ class SettingsPanel(QDialog):
         form.addRow("", self.allow_ui_fill_check)
         form.addRow(
             self._hint(
-                "雪糕不提供点击、选择、快捷键或坐标输入开关。GUI 派单的“打开并填词”模式"
+                "点击、选择、快捷键、坐标点击都是真实的软件操作，每一步都要你单独确认；"
+                "「操作档位」设为关闭时这些动作一律拒绝。GUI 派单的“打开并填词”模式"
                 "必须同时开启 GUI 派单和本页填词权限；“仅打开”模式只打开点名的应用，"
-                "不填词、不发送，也不需要填词权限。两种模式都逐项确认；密码与验证码框永不读取或填写。"
+                "不填词、不发送，也不需要填词权限。密码与验证码框永不读取或填写。"
                 "Electron 等软件读不到控件时如实提示需人工填写，绝不降级为坐标乱点。"
             )
         )
@@ -1585,6 +1625,19 @@ class SettingsPanel(QDialog):
         self.allow_browser_check.setChecked(
             bool(permissions.get("allow_browser", False))
         )
+        # v1.0.28：本机操作开关（缺省与 config.DEFAULTS["permissions"] 一致）。
+        self.allow_open_file_check.setChecked(
+            bool(permissions.get("allow_open_file", True)))
+        self.allow_file_write_check.setChecked(
+            bool(permissions.get("allow_file_write", True)))
+        self.allow_clipboard_check.setChecked(
+            bool(permissions.get("allow_clipboard", True)))
+        self.allow_start_menu_apps_check.setChecked(
+            bool(permissions.get("allow_start_menu_apps", True)))
+        self.allow_window_control_check.setChecked(
+            bool(permissions.get("allow_window_control", True)))
+        self.allow_media_control_check.setChecked(
+            bool(permissions.get("allow_media_control", True)))
         self.allow_temp_cleanup_check.setChecked(
             bool(permissions.get("allow_temp_cleanup", True))
         )
@@ -1640,6 +1693,15 @@ class SettingsPanel(QDialog):
         self.allow_ui_read_control_check.setChecked(
             bool(permissions.get("allow_ui_read_control", True))
         )
+        # v1.0.28：软件操作写权限四件套补回界面。
+        self.allow_ui_click_check.setChecked(
+            bool(permissions.get("allow_ui_click", False)))
+        self.allow_ui_select_check.setChecked(
+            bool(permissions.get("allow_ui_select", False)))
+        self.allow_send_hotkey_check.setChecked(
+            bool(permissions.get("allow_send_hotkey", False)))
+        self.allow_mouse_click_check.setChecked(
+            bool(permissions.get("allow_mouse_click", False)))
         self.allow_ui_fill_check.setChecked(
             bool(permissions.get("allow_ui_fill", False))
         )
@@ -1977,6 +2039,13 @@ class SettingsPanel(QDialog):
         permissions.update({
             "allow_browser_skill": bool(self.allow_browser_skill_check.isChecked()),
             "allow_browser": bool(self.allow_browser_check.isChecked()),
+            # v1.0.28：本机操作开关。
+            "allow_open_file": bool(self.allow_open_file_check.isChecked()),
+            "allow_file_write": bool(self.allow_file_write_check.isChecked()),
+            "allow_clipboard": bool(self.allow_clipboard_check.isChecked()),
+            "allow_start_menu_apps": bool(self.allow_start_menu_apps_check.isChecked()),
+            "allow_window_control": bool(self.allow_window_control_check.isChecked()),
+            "allow_media_control": bool(self.allow_media_control_check.isChecked()),
             "allow_temp_cleanup": bool(self.allow_temp_cleanup_check.isChecked()),
             "allow_end_process": bool(self.allow_end_process_check.isChecked()),
             "allow_toggle_startup": bool(self.allow_toggle_startup_check.isChecked()),
@@ -1998,6 +2067,10 @@ class SettingsPanel(QDialog):
             "allow_read_ui_tree": bool(self.allow_read_ui_tree_check.isChecked()),
             "allow_diagnose_uia": bool(self.allow_diagnose_uia_check.isChecked()),
             "allow_ui_read_control": bool(self.allow_ui_read_control_check.isChecked()),
+            "allow_ui_click": bool(self.allow_ui_click_check.isChecked()),
+            "allow_ui_select": bool(self.allow_ui_select_check.isChecked()),
+            "allow_send_hotkey": bool(self.allow_send_hotkey_check.isChecked()),
+            "allow_mouse_click": bool(self.allow_mouse_click_check.isChecked()),
             "allow_ui_fill": bool(self.allow_ui_fill_check.isChecked()),
             "allow_all_once": bool(self.allow_all_once_check.isChecked()),
             "allow_delegate_cli": bool(self.allow_delegate_cli_check.isChecked()),

@@ -1890,7 +1890,32 @@ def main():
     if sys.argv[1:]:
         QTimer.singleShot(0, lambda: handle_ipc(initial_payload))
     elif should_show(created_config):
-        QTimer.singleShot(150, lambda: FirstRunDialog(pet).exec())
+        def _first_run_audit(detail):
+            try:
+                chat.log_audit_event("permission_change", detail, True, "首次向导已应用")
+            except Exception:
+                _log_swallowed("first_run_audit")
+
+        def _show_first_run():
+            # v1.0.28：向导选的能力档案已经落盘，这里让各组件立刻用上新配置
+            # （照设置页保存后的做法），并给一句可以马上试的引导任务。
+            dialog = FirstRunDialog(pet, audit=_first_run_audit)
+            if dialog.exec() != QDialog.DialogCode.Accepted:
+                return
+            fresh = cfg.load()
+            chat.apply_config(fresh)
+            voice_bar.set_enabled(
+                bool((fresh.get("system") or {}).get("enable_voice_input", False)))
+            # 档案不含会话信任设置，但配置重读后按同一份重建，避免和后续保存不一致。
+            nonlocal trust_store
+            trust_store = trust.new_session_store(fresh)
+            task = dialog.suggested_task()
+            if task:
+                chat.prefill(task)
+                chat.show()
+                chat.raise_()
+
+        QTimer.singleShot(150, _show_first_run)
 
     if (
         not pet.hotkey_ok

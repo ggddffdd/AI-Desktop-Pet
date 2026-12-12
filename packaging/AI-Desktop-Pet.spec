@@ -111,6 +111,13 @@ hiddenimports = [
     "app.undo_prompt",
     "app.app_profiles",  # v0.58.0 软件档案（run_readonly_tool 内延迟导入）
     "app.text_utils",  # v0.90.0 无 Qt 拼音工具（voice/memory 都从它导入）
+    # v1.0.26～v1.0.28：新增的纯 Python 模块。name_resolver 由 run_readonly_tool /
+    # chat_panel 在函数内延迟导入，静态扫描扫不到；resample / speech_queue /
+    # capability_profiles 虽是静态导入，一并显式列出，防止包内静默缺模块。
+    "app.name_resolver",
+    "app.resample",
+    "app.speech_queue",
+    "app.capability_profiles",
     # v0.71.0 _pinyin_of 内延迟导入（from pypinyin import lazy_pinyin），
     # 静态扫描扫不到，显式收录确保进包；否则打包后 L2 拼音兜底静默失效。
     # v0.90.0 该实现从 voice.py 挪到无 Qt 的 app/text_utils.py，延迟导入方式不变。

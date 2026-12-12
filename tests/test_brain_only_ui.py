@@ -61,32 +61,29 @@ RETIRED_WIDGET_NAMES = (
     "web_domains_edit",
     # v0.50.1：allow_browser_check 已随受管 Edge 能力回归补回权限页，
     # 不再属于退休名单（受管 Edge 窗口通道默认关、逐项确认）。
-    "allow_clipboard_check",
-    "allow_start_menu_apps_check",
-    "allow_window_control_check",
-    "allow_media_control_check",
-    "allow_open_file_check",
-    "allow_file_write_check",
-    "allow_send_hotkey_check",
-    "allow_ui_click_check",
-    "allow_ui_select_check",
-    "allow_mouse_click_check",
+    # v1.0.28：剪贴板/开始菜单/窗口/媒体/打开文件/写文件/快捷键/点击/选择/坐标点击
+    # 九个开关也补回了权限页（能力早已回归，只是此前没有界面）。
 )
 RETIRED_UI_TEXT = (
     "允许打开/切换的应用",
     "允许的网站",
     # v0.50.1：「独立 Edge 浏览器」旧文案已随受管 Edge 开关回归更新，
     # 新文案见权限页「受管浏览器（独立 Edge 窗口）」段。
-    "允许读写剪贴板文本",
-    "允许查找并启动开始菜单应用",
-    "允许最小化/最大化/贴边当前窗口",
-    "允许播放/暂停/切歌当前媒体会话",
-    "允许打开本地文件",
-    "允许创建/写入/整理文件与编辑 Office 文档",
-    "允许向已绑定窗口发送快捷键",
-    "允许点击按钮类控件",
-    "允许选择菜单/树节点/表格行",
-    "允许坐标点击",
+    # v1.0.28：本机操作与软件操作写权限的文案回到权限页，见 RESTORED_* 断言。
+)
+
+# v1.0.28：从「退休」回归的 10 个开关（名字、缺省值、动作名）。
+RESTORED_SWITCHES = (
+    ("allow_open_file_check", "allow_open_file", True),
+    ("allow_file_write_check", "allow_file_write", True),
+    ("allow_clipboard_check", "allow_clipboard", True),
+    ("allow_start_menu_apps_check", "allow_start_menu_apps", True),
+    ("allow_window_control_check", "allow_window_control", True),
+    ("allow_media_control_check", "allow_media_control", True),
+    ("allow_send_hotkey_check", "allow_send_hotkey", False),
+    ("allow_ui_click_check", "allow_ui_click", False),
+    ("allow_ui_select_check", "allow_ui_select", False),
+    ("allow_mouse_click_check", "allow_mouse_click", False),
 )
 
 
@@ -158,6 +155,49 @@ class BrainOnlySettingsUiTests(unittest.TestCase):
         self.assertIn("GUI 派单", text)
         self.assertIn("人工发送", self.panel.allow_delegate_gui_check.text())
         self.assertIn("需同时开启", self.panel.allow_delegate_gui_check.toolTip())
+
+    def test_restored_switches_are_visible_and_default_to_the_config_values(self):
+        for name, _key, default in RESTORED_SWITCHES:
+            with self.subTest(name=name):
+                control = getattr(self.panel, name)
+                self.assertFalse(control.isHidden())
+                self.assertIs(control.isChecked(), default)
+
+    def test_restored_switches_roundtrip_both_directions(self):
+        for name, key, default in RESTORED_SWITCHES:
+            with self.subTest(name=name):
+                getattr(self.panel, name).setChecked(not default)
+        saved = self._save()["permissions"]
+        for name, key, default in RESTORED_SWITCHES:
+            self.assertIs(saved[key], not default, key)
+        # 再写回默认值也能落盘（不是只写一次就锁死）。
+        self.panel._load()
+        for name, key, default in RESTORED_SWITCHES:
+            self.assertIs(getattr(self.panel, name).isChecked(), not default)
+            getattr(self.panel, name).setChecked(default)
+        saved = self._save()["permissions"]
+        for name, key, default in RESTORED_SWITCHES:
+            self.assertIs(saved[key], default, key)
+
+    def test_restored_switches_really_gate_their_actions(self):
+        # 开关不是摆设：写进配置后，capabilities 的闸门必须据此拒绝或放行。
+        self.panel.allow_ui_click_check.setChecked(False)
+        self.panel.allow_start_menu_apps_check.setChecked(False)
+        self.panel.allow_open_file_check.setChecked(False)
+        saved = self._save()["permissions"]
+        policy = capabilities.policy_from_config({"permissions": saved})
+        for action in ("ui_click", "start_menu_open", "open_file"):
+            with self.subTest(action=action):
+                with self.assertRaises(capabilities.PermissionDenied):
+                    policy.check_toggle(action)
+        self.panel.allow_ui_click_check.setChecked(True)
+        self.panel.allow_start_menu_apps_check.setChecked(True)
+        self.panel.allow_open_file_check.setChecked(True)
+        saved = self._save()["permissions"]
+        policy = capabilities.policy_from_config({"permissions": saved})
+        for action in ("ui_click", "start_menu_open", "open_file"):
+            with self.subTest(action=action):
+                policy.check_toggle(action)   # 不抛异常即放行
 
     def test_permissions_tab_explains_retired_work_is_delegated(self):
         text = "\n".join(
