@@ -107,6 +107,10 @@ DEFAULTS = {
         # v1.0.29：用电池时是否自动暂停语音输入。默认关——省电不能反过来替用户
         # 关功能；想要更长续航再手动打开。
         "voice_pause_on_battery": False,
+        # v1.0.32：「打开某应用」本地直通。单一命令（打开/启动/把X打开）本机解析出
+        # 唯一应用时，直接走现有确认框，不经过模型；解析不确定的仍交给模型。
+        # 只省一次模型往返，权限与逐项确认完全不变。默认开。
+        "local_open_app": True,
         # DeepSeek TTS: stella=female, tide=male. Default to the male voice.
         "tts_voice": "tide",
         # 声纹确认：唤醒后只响应已录入的主人声音，挡掉旁人/电视干扰。

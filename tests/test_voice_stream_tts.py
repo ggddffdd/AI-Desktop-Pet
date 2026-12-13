@@ -80,7 +80,9 @@ class StreamFeedTests(unittest.TestCase):
         self.chat = ChatPanel({
             "ai": {},
             "agent": {"max_model_rounds": 2},
-            "system": {"enable_env_awareness": False},
+            # v1.0.32：这组测流式语音状态，关掉「打开应用」本地直通，
+            # 否则 send() 不会进到 worker / 流式路径。
+            "system": {"enable_env_awareness": False, "local_open_app": False},
         })
         self.sent = []
         self.done = []

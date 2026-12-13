@@ -31,7 +31,9 @@ class TypedNameCorrectionTests(unittest.TestCase):
         try:
             chat = cp.ChatPanel({
                 "ai": {"stream": False}, "agent": {},
-                "system": {"enable_env_awareness": False},
+                # v1.0.32：这里测的是「打字纠错后交给模型」，关掉本地直通，
+                # 否则「打开某应用」会被本地接走、走不到 build_messages。
+                "system": {"enable_env_awareness": False, "local_open_app": False},
             })
             chat.input.setText("打开小臭文AI")
 
@@ -41,10 +43,10 @@ class TypedNameCorrectionTests(unittest.TestCase):
 
             with patch("app.ai_client.build_messages", side_effect=fake_build), \
                  patch.object(cp.ai_client.ChatWorker, "start", lambda self: None), \
-                 patch("app.chat_panel.cfg.load", return_value={
-                     "ai": {"stream": False}, "agent": {},
-                     "system": {"enable_env_awareness": False},
-                 }):
+                patch("app.chat_panel.cfg.load", return_value={
+                    "ai": {"stream": False}, "agent": {},
+                    "system": {"enable_env_awareness": False, "local_open_app": False},
+                }):
                 chat.send()
             self.assertIn("打开小臭玩AI", captured.get("text", ""))
             self.assertNotIn("小臭文AI", captured.get("text", ""))

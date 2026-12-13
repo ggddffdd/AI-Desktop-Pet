@@ -42,6 +42,7 @@
     "asr_threads": 4,
     "asr_idle_unload_seconds": 600,
     "voice_pause_on_battery": false,
+    "local_open_app": true,
     "intent_confidence_threshold": 0.65,
     "tts_voice": "tide",
     "voiceprint_enabled": true,

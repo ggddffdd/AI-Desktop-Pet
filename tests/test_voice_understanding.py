@@ -170,6 +170,9 @@ class VoiceHintWiringTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def _send_and_capture(self, via_voice=False):
+        # v1.0.32：不能用「打开某应用」当试金石——那是本地直通命令，不会起模型 worker。
+        # 这里测的是语音提示的注入，用一句普通提问即可。
+        utterance = "帮我看看这台电脑的内存占用"
         captured = {}
 
         def fake_start_worker(messages, **kwargs):
@@ -179,9 +182,9 @@ class VoiceHintWiringTests(unittest.TestCase):
         with patch.object(self.chat, "_start_worker", side_effect=fake_start_worker), \
              patch.object(cfg, "load", return_value=self.chat.config):
             if via_voice:
-                self.chat.submit_transcript("打开质朴青言")
+                self.chat.submit_transcript(utterance)
             else:
-                self.chat.input.setText("打开质朴青言")
+                self.chat.input.setText(utterance)
                 self.chat.send()
         return captured
 

@@ -14,6 +14,7 @@ import hashlib
 import os
 import re
 import time
+import uuid
 
 from PySide6.QtCore import Qt, QThread, Signal, QTimer
 from PySide6.QtGui import QColor, QFont, QPixmap, QTextCharFormat, QTextCursor, QTextDocument
@@ -257,6 +258,9 @@ class ChatPanel(QWidget):
         self._stream_voice_feed_stopped = False
         self._stream_voice_buffer = ""
         self._stream_voice_chars = 0
+        # v1.0.32：本地直通的动作（request_id -> 任务号）。回复不再来自 worker，
+        # 结果由 resolve_action 直接落成一条 assistant 消息。
+        self._local_actions = {}
         # v1.0.30：环境快照里的活动摘要（60 秒缓存，只存进程名）。
         self._activity_line = ""
         self._activity_line_at = 0.0
@@ -1257,6 +1261,26 @@ class ChatPanel(QWidget):
                     self.append_status(f"已按本机应用名纠正：{text} → {corrected}")
             except Exception:
                 pass  # 扫描失败保留原文，与语音路径一致
+        # v1.0.32：本地直通——「打开某应用」这类单一命令本机能解析时，直接走现有
+        # 确认框，不经过模型（模型不参与，就不会出现「嘴上说打开、零工具调用」）。
+        # 解析不确定、带附件、网页/文件、复合句一律落回下面的模型路径。
+        if self._local_actions:
+            # 上一个本地动作的确认框还没处理完：不叠第二个确认框，也不偷偷改走模型。
+            self.append_status("上一个本机操作还在确认中，请先处理确认框。")
+            return
+        if (not image_url and not ocr_text and not file_blocks
+                and bool((self.config.get("system") or {}).get("local_open_app", True))):
+            local_action = None
+            try:
+                from . import local_commands
+                local_action = local_commands.resolve_open_app(text)
+                if local_action is None and user_content != text:
+                    # 原句的本机名纠错没接住时，用纠错后的文本再试一次。
+                    local_action = local_commands.resolve_open_app(user_content)
+            except Exception:
+                local_action = None
+            if local_action and self._run_local_open_app(local_action, text, user_content):
+                return
         if ocr_text:
             user_content += "\n\n" + screen_ocr.format_ocr_block(ocr_text, ocr_source)
         if file_blocks:
@@ -1502,6 +1526,46 @@ class ChatPanel(QWidget):
             "args_key": task_resume.action_key(name, arguments),
         })
 
+    def _run_local_open_app(self, action, display, content):
+        """本地直通：记消息、起任务、直接请求确认（不启动模型 worker）。
+
+        返回 True 表示已接管本轮；任何一步失败都返回 False，让调用方落回模型路径。
+        """
+        name = str(action.get("name") or "").strip()
+        if not name:
+            return False
+        # 和正常发送一致：上一轮任务如果还挂着任务号，先收尾，避免它永远停在 running。
+        if self.current_task_id:
+            self._finish_task("cancelled")
+        task_id = 0
+        if self.memory is not None:
+            try:
+                task_id = int(self.memory.start_task(display) or 0)
+                self.current_task_id = task_id
+                self._notify_task_changed()
+            except Exception:
+                task_id = 0
+                self.current_task_id = 0
+        self.input.clear()
+        self.append("user", display)
+        user_id = self._persist("user", content)
+        self.history.append({"role": "user", "content": content, "id": user_id})
+        request_id = uuid.uuid4().hex
+        self._local_actions[request_id] = task_id
+        note = str(action.get("note") or "")
+        self.append_status(
+            ("本机直接处理：" + note + "；正在请求确认打开「" + name + "」。")
+            if note else
+            ("本机直接处理：正在请求确认打开「" + name + "」。"))
+        try:
+            self._on_action_requested(request_id, "open_app", {"app": name})
+        except Exception as exc:
+            self._local_actions.pop(request_id, None)
+            self.append_status(f"本地直通失败，已取消：{exc}")
+            self._finish_task("failed", str(exc))
+            return True
+        return True
+
     def resolve_action(self, request_id, approved, message, status=None, image_url=None,
                        verification=None):
         """确认/执行结果回灌 worker。
@@ -1513,6 +1577,8 @@ class ChatPanel(QWidget):
         「执行了但没法验证」与「验证没通过」；旧调用方不传时按空处理。
         """
         self._action_batch.pop(request_id, None)
+        local_task = self._local_actions.pop(request_id, None) \
+            if request_id in self._local_actions else None
         if self.worker is not None:
             self.worker.resolve_action(
                 request_id, approved, message, status=status, image_url=image_url,
@@ -1523,6 +1589,25 @@ class ChatPanel(QWidget):
         else:
             prefix = "✅ " if approved else "⏹ "
         self.append_status(prefix + (message or ("已执行" if approved else "已取消")))
+        if local_task is not None:
+            # v1.0.32：本地直通没有模型收尾，这里把结果落成一条 assistant 消息并朗读。
+            self._finish_local_action(local_task, approved, message, status)
+
+    def _finish_local_action(self, task_id, approved, message, status):
+        text = str(message or ("已执行" if approved else "已取消")).strip() or "已执行"
+        self.append("assistant", text)
+        try:
+            assistant_id = self._persist("assistant", text)
+            self.history.append({"role": "assistant", "content": text, "id": assistant_id})
+        except Exception:
+            pass
+        if int(task_id or 0) > 0:
+            final = {
+                "completed": "completed", "unknown": "completed",
+                "cancelled": "cancelled", "failed": "failed", "timeout": "failed",
+            }.get(str(status or "").strip(), "completed" if approved else "cancelled")
+            self._finish_task(final, "" if approved else text)
+        self.reply_received.emit(voice_reply.speakable_reply(text))
 
     # ---------- 结果 ----------
     def _on_ok(self, answer):
