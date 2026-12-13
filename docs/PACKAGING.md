@@ -23,7 +23,7 @@ python -m PyInstaller --noconfirm --clean packaging\AI-Desktop-Pet.spec
 - `dist\AI-Desktop-Pet\_internal\`（PySide6、pywin32、PyMuPDF、sherpa-onnx、`pets/`、`models/`）
 - `dist\AI-Desktop-Pet-0.2.0-win64.zip`（由 `build.ps1` 生成）
 
-本次实测：onedir，445 个文件，约 306.7 MB；裁剪掉未使用的 torch/pandas/scipy/numba 等后从 1.4 GB 降下来。启动入口是窗口程序，不弹控制台。zip 约 129.2 MB，SHA256 以实际分发文件为准。
+本次实测（2026-12-13，v1.0.32）：onedir，**2538 个文件、约 844 MB**（含 229 MB 转写模型与 PySide6）；裁剪掉未使用的 torch/pandas/scipy/numba 等后从 1.4 GB 降下来。启动入口是窗口程序，不弹控制台。zip 用 7-Zip `-mx=1 -mmt=on` 生成，**约 450 MB**，压缩约 19 秒；SHA256 以实际分发文件为准。打包后首次启动实测约 4.3 秒（到界面可见），与源码方式接近。
 
 ## 运行布局
 
