@@ -1294,6 +1294,13 @@ class ChatPanel(QWidget):
         if ocr_text:
             display += "\n（已附加本地 OCR 文字）"
         self.append("user", display)
+        # v1.0.33：本轮之前最近一条消息的时间——判断是不是「隔了很久」再续话。
+        prev_at = 0.0
+        if self.memory is not None:
+            try:
+                prev_at = self.memory.last_message_at()
+            except Exception:
+                prev_at = 0.0
         user_id = self._persist("user", user_content)
         self.history.append({"role": "user", "content": user_content, "id": user_id})
 
@@ -1347,6 +1354,15 @@ class ChatPanel(QWidget):
             self.config, user_content, history_for_prompt, env_text,
             image_url=image_url, max_chars=budget,
         )
+        # v1.0.33：隔得久再续话时，旧对话里的软件/对象不能被当成本轮指代的答案
+        # （2026-12-18 实录：隔 5 天后「他是不是在更新」被绑到旧对话里的剪映）。
+        # 插在用户本轮输入之前；历史本身照旧保留（「继续上次那个」仍能用）。
+        try:
+            gap_notice = history_util.stale_gap_notice(prev_at, time.time())
+        except Exception:
+            gap_notice = ""
+        if gap_notice:
+            messages.insert(len(messages) - 1, {"role": "system", "content": gap_notice})
         # v0.41.0：语音关键信息复核提示注入 system 区；打字路径 voice_hint 为空。
         if voice_hint:
             messages.insert(1, {"role": "system", "content": voice_hint})

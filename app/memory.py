@@ -379,6 +379,22 @@ class MemoryStore:
             if row["role"] in ("user", "assistant")
         ]
 
+    def last_message_at(self):
+        """当前会话最近一条消息的 created_at；没有消息返回 0.0。
+
+        v1.0.33：只给「旧对话边界」判久隔用（见 brain.history.stale_gap_notice）。
+        """
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT created_at FROM messages WHERE session_id=? "
+                "ORDER BY id DESC LIMIT 1",
+                (self.session_id,),
+            ).fetchone()
+        try:
+            return float(row["created_at"]) if row is not None else 0.0
+        except (TypeError, ValueError):
+            return 0.0
+
     def message_count(self):
         with self._lock:
             row = self._conn.execute(

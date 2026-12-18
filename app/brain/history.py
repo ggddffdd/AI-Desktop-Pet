@@ -95,3 +95,38 @@ def build_messages(config, user_text, history=None, env_text=None, image_url=Non
         ]
     messages.append({"role": "user", "content": content})
     return messages
+
+
+# v1.0.33：旧对话时间边界。2026-12-18 实录（会话 s54 从 12-09 续到 12-18）：
+# 12-13 的「打开剪映」还在上下文里，12-18 说「帮我查一下他是不是在更新」被
+# 模型绑成 5 天前的剪映，还编出「剪映在运行 CPU 0.0%」的实测数字（任务 396
+# 零工具动作）。隔得久时历史仍保留（「继续上次那个」还能用），但要在本轮输入
+# 之前插一条 system 提示：旧对话不能当本轮指代的对象，要数值必须本轮真查。
+STALE_GAP_SECONDS = 6 * 3600
+
+
+def stale_gap_notice(prev_at, now, gap_seconds=STALE_GAP_SECONDS):
+    """两条消息相隔 ≥ gap_seconds 时返回「旧对话边界」提示，否则空串。纯函数。
+
+    时间戳缺失/非法/倒退（NaN、None、字符串、负数）一律返回空串——宁可不提，
+    也不能平白把正常对话打断。
+    """
+    try:
+        prev = float(prev_at)
+        gap = float(now) - prev
+        threshold = float(gap_seconds)
+    except (TypeError, ValueError):
+        return ""
+    if prev <= 0 or not (gap >= threshold):
+        return ""
+    days = int(gap // 86400)
+    hours = int((gap % 86400) // 3600)
+    span = ("%d 天" % days) if days >= 1 else ("%d 小时" % max(1, hours))
+    return (
+        "【旧对话边界】上一条消息距本轮已隔 %s：上面的历史是旧对话，只作背景。"
+        "除非用户本轮明确说「继续上次/之前那个」，否则按新话题处理，"
+        "不要把旧对话里出现过的软件、文件或对象当成本轮「他/它/这个」的指代对象；"
+        "指代不明就用一句自然的话反问，别自己挑一个旧对象去查。"
+        "本轮要报的状态、数值必须本轮真调工具拿到，旧对话里的数字不能当本轮实测。"
+        % span
+    )
