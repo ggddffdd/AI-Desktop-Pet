@@ -92,6 +92,43 @@ HOTKEY_CONFIG = {
 
 
 class ResolveLocalActionTests(unittest.TestCase):
+    def setUp(self):
+        local_commands.reset_foreground_memory()
+
+    def tearDown(self):
+        local_commands.reset_foreground_memory()
+
+    def test_own_window_foreground_uses_remembered_title(self):
+        import os
+        local_commands.remember_foreground("文档 - 记事本", 4242)
+        with patch("app.environment.foreground_app",
+                   return_value=("小伴 · AI 对话", "AI-Desktop-Pet.exe", os.getpid())), \
+             patch.object(local_commands, "_instant_valid", return_value=True) as valid:
+            action = local_commands.resolve_local_action("下一页", config=HOTKEY_CONFIG)
+        self.assertIsNotNone(action, "前台是小伴自己时用最近一个外部前台窗口作目标")
+        self.assertEqual(action["args"]["title"], "文档 - 记事本")
+        valid.assert_called_once()
+
+    def test_other_window_foreground_uses_live_title(self):
+        local_commands.remember_foreground("旧窗口 - 记事本", 4242)
+        with patch("app.environment.foreground_app",
+                   return_value=("新窗口 - 记事本", "notepad.exe", 999999)):
+            self.assertEqual(local_commands._foreground_title(), "新窗口 - 记事本")
+
+    def test_own_process_is_not_remembered(self):
+        import os
+        local_commands.remember_foreground("小伴 · AI 对话", os.getpid())
+        self.assertEqual(local_commands.remembered_foreground(), "")
+        local_commands.remember_foreground("文档 - 记事本", 4242)
+        local_commands.remember_foreground("", 0)
+        self.assertEqual(local_commands.remembered_foreground(), "文档 - 记事本")
+
+    def test_own_window_without_memory_has_no_title(self):
+        import os
+        with patch("app.environment.foreground_app",
+                   return_value=("小伴 · AI 对话", "AI-Desktop-Pet.exe", os.getpid())):
+            self.assertEqual(local_commands._foreground_title(), "")
+
     def test_open_app_takes_precedence(self):
         opened = {"name": "微信", "query": "维信", "note": "按读音把「维信」理解为「微信」"}
         with patch.object(local_commands, "resolve_open_app", return_value=opened):

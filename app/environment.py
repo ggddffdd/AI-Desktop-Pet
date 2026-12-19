@@ -351,6 +351,19 @@ def foreground_info():
     return title, proc_name
 
 
+def foreground_title_and_pid():
+    """轻量取 (前台窗口标题, 进程号)：不查进程名，供 800ms 轮询记住前台用。"""
+    if not _WIN:
+        return "", 0
+    try:
+        hwnd = win32gui.GetForegroundWindow()
+        title = win32gui.GetWindowText(hwnd) or ""
+        _, pid = win32process.GetWindowThreadProcessId(hwnd)
+        return title, int(pid or 0)
+    except Exception:
+        return "", 0
+
+
 def _capture_window_data_url(hwnd):
     """Capture the foreground client's visible pixels in memory, masking our overlays."""
     from PIL import ImageDraw, ImageGrab

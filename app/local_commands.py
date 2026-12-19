@@ -240,12 +240,55 @@ def _instant_valid(tool, args, config):
 
 
 def _foreground_title():
+    """快捷键类即时命令的目标窗口标题。
+
+    v1.0.35：在对话输入框打字发送时，前台就是小伴自己的窗口（会被既有护栏
+    「不操作本程序窗口」拒绝）。此时改用最近一个非小伴进程的前台窗口标题；
+    没有记录就返回空，照旧交回模型。
+    """
     try:
         from . import environment
-        title, _proc = environment.foreground_info()
+        title, _proc, pid = environment.foreground_app()
     except Exception:
-        return ""
+        title, pid = "", 0
+    try:
+        import os
+        if pid and int(pid) == os.getpid():
+            return remembered_foreground()
+    except Exception:
+        pass
     return str(title or "").strip()
+
+
+_MAX_FOREGROUND_TITLE = 200
+_remembered_foreground = {"title": ""}
+
+
+def remember_foreground(title, pid=0):
+    """记住最近一个非自身进程的前台窗口标题（只在内存，不落盘）。"""
+    try:
+        import os
+        text = str(title or "").strip()[:_MAX_FOREGROUND_TITLE]
+        if not text:
+            return False
+        try:
+            pid_value = int(pid or 0)
+        except Exception:
+            pid_value = 0
+        if pid_value and pid_value == os.getpid():
+            return False
+        _remembered_foreground["title"] = text
+        return True
+    except Exception:
+        return False
+
+
+def remembered_foreground():
+    return str(_remembered_foreground.get("title") or "")
+
+
+def reset_foreground_memory():
+    _remembered_foreground["title"] = ""
 
 
 def resolve_local_action(text, config=None, allow_open=True, allow_instant=True,

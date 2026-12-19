@@ -1085,7 +1085,7 @@ def _url_aware_label(name, label, value):
     )
     if not url or site_registry.is_known_url(url):
         return label
-    return f"{label}\n⚠ 该网址不在已核实站点表内（由模型提供，请核对）：{str(url)[:200]}"
+    return f"{label}\n⚠ 该网址不在已核实站点表内（请核对后再打开）：{str(url)[:200]}"
 _SYSTEM_ACTIONS = frozenset({
     "clipboard_write", "clipboard_write_files", "start_menu_open", "window_control", "media_control",
 })

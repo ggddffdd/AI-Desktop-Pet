@@ -149,6 +149,31 @@ class PetWindowActivityTests(unittest.TestCase):
             pet.deleteLater()
             self.app.processEvents()
 
+    def test_done_activity_returns_to_idle_after_hold(self):
+        pet = PetWindow({
+            "pet": {"size": 136, "opacity": 0.92, "always_on_top": False,
+                    "current": "xuegao", "activity_states": True},
+            "system": {"hotkey": "ctrl+alt+q"},
+        })
+        try:
+            pet.set_activity_state("done")
+            self.assertEqual(pet.activity_state, "done")
+            self.assertTrue(pet._activity_done_timer.isActive())
+            self.assertEqual(pet._activity_done_timer.interval(),
+                             pet_state.DONE_HOLD_MS)
+            pet._clear_done_activity()
+            self.assertEqual(pet.activity_state, "idle")
+            # 非 done 状态会停掉回落定时器
+            pet.set_activity_state("done")
+            pet.set_activity_state("thinking")
+            self.assertFalse(pet._activity_done_timer.isActive())
+            self.assertEqual(pet.activity_state, "thinking")
+        finally:
+            pet.timer.stop()
+            pet.hide()
+            pet.deleteLater()
+            self.app.processEvents()
+
 
 if __name__ == "__main__":
     unittest.main()

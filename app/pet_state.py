@@ -10,6 +10,9 @@ ACTIVITY_STATES = (
     "idle", "listening", "thinking", "working", "waiting_confirm", "error", "done",
 )
 
+# v1.0.35：「完成」状态绿环只保留这么久，随后自动回到 idle（避免长时间挂着完成色）。
+DONE_HOLD_MS = 3000
+
 # 进确认框的屏幕坐标动作（S3 瞄准环只接这些；click_text_in_window 确认期无坐标）。
 TARGET_POINT_ACTIONS = frozenset({
     "mouse_click", "mouse_double_click", "mouse_right_click",

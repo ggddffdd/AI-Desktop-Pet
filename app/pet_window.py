@@ -64,6 +64,10 @@ class PetWindow(QWidget):
         self.state = "idle"
         # v1.0.34：活动状态（独立于动画 state，用于徽标/边框色提示）。
         self.activity_state = "idle"
+        # v1.0.35：done 状态定时回落 idle（只在这一处定时，不改动画定时器）。
+        self._activity_done_timer = QTimer(self)
+        self._activity_done_timer.setSingleShot(True)
+        self._activity_done_timer.timeout.connect(self._clear_done_activity)
         self._happy_until = 0
         self._wave_until = 0
         self._last_active = 0
@@ -216,6 +220,12 @@ class PetWindow(QWidget):
             pass
         p.end()
 
+    def _clear_done_activity(self):
+        """v1.0.35：done 的绿环到点自动回 idle（其他状态不碰）。"""
+        if getattr(self, "activity_state", "idle") == "done":
+            self.activity_state = "idle"
+            self.update()
+
     def set_activity_state(self, state):
         """v1.0.34：设置桌宠活动状态（不改原有动画相位与降帧，只画徽标/边框色）。"""
         value = str(state or "idle")
@@ -224,6 +234,13 @@ class PetWindow(QWidget):
         if value == getattr(self, "activity_state", "idle"):
             return
         self.activity_state = value
+        try:
+            if value == "done":
+                self._activity_done_timer.start(pet_state.DONE_HOLD_MS)
+            else:
+                self._activity_done_timer.stop()
+        except Exception:
+            pass
         self.update()
 
     def _paint_activity_badge(self, p):

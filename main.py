@@ -699,6 +699,23 @@ def main():
     scheduled_timer = QTimer(app)
     scheduled_timer.timeout.connect(scheduled_tick)
 
+    # v1.0.35：记住最近一个非小伴进程的前台窗口标题（800ms 轮询，只读标题+pid，
+    # 只在内存不落盘）。对话输入框打字发送快捷键口令时用它作目标窗口，避免前台
+    # 永远是小伴自己、被「不操作本程序窗口」护栏拒绝后每次都落回模型。
+    fg_memory_timer = QTimer(app)
+    fg_memory_timer.setInterval(800)
+
+    def remember_non_self_foreground():
+        try:
+            from app import environment, local_commands
+            title, pid_value = environment.foreground_title_and_pid()
+            local_commands.remember_foreground(title, pid_value)
+        except Exception:
+            _log_swallowed("remember_non_self_foreground")
+
+    fg_memory_timer.timeout.connect(remember_non_self_foreground)
+    fg_memory_timer.start()
+
     # v0.88.1：事件日志清理。任务事件日志（journal/*.jsonl）是崩溃续跑的依据，
     # 但写完就没人收——单个文件几 KB，日积月累会把用户目录撑满。
     # 策略：启动先清一次；之后每 24h 清一次（防「一直开着不关」的情况）；

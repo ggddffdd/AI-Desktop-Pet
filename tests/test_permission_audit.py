@@ -9,6 +9,29 @@ from PySide6.QtWidgets import QApplication
 from app import capabilities, config as cfg, permission_audit
 from app.chat_panel import ChatPanel
 
+_TIMING_TMP = None
+_OLD_TIMING_ENV = None
+
+
+def setUpModule():
+    """v1.0.35：本模块会触发 _on_action_requested 的拒绝路径 → resolve_action 收尾计时；
+    把 PET_TIMINGS_DIR 指到临时目录，避免往真实 %LOCALAPPDATA% 写计时记录。"""
+    global _TIMING_TMP, _OLD_TIMING_ENV
+    _OLD_TIMING_ENV = os.environ.get("PET_TIMINGS_DIR")
+    _TIMING_TMP = tempfile.TemporaryDirectory(prefix="pet_timing_test_")
+    os.environ["PET_TIMINGS_DIR"] = _TIMING_TMP.name
+
+
+def tearDownModule():
+    global _TIMING_TMP, _OLD_TIMING_ENV
+    if _OLD_TIMING_ENV is None:
+        os.environ.pop("PET_TIMINGS_DIR", None)
+    else:
+        os.environ["PET_TIMINGS_DIR"] = _OLD_TIMING_ENV
+    if _TIMING_TMP is not None:
+        _TIMING_TMP.cleanup()
+        _TIMING_TMP = None
+
 
 class PermissionAuditHelperTests(unittest.TestCase):
     def test_diff_reports_scope_changes(self):

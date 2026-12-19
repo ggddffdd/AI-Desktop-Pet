@@ -1,5 +1,27 @@
 # 更新日志
 
+## v1.0.35 — 2026-12-19 — 真机验收小修（完成态回落 / 打字快捷键目标记忆 / 本地提示文案 / 测试计时隔离）
+
+v1.0.34 真机验收发现四处小问题，这一版只做小修，不改权限与确认链路：
+
+- **桌宠 done 状态自动回落**（`app/pet_state.py::DONE_HOLD_MS=3000` + `app/pet_window.py`）：
+  执行完成的绿色外环保留 3 秒后自动回 `idle`；切到其他活动状态会停掉回落定时器。
+- **打字发送快捷键口令的目标记忆**（`app/local_commands.py`、`app/environment.py::foreground_title_and_pid`、
+  `main.py` 800ms 轮询）：在对话输入框打字发送「下一页」「按 Ctrl+S」时，前台窗口是小伴自己，
+  会被「不操作本程序窗口」护栏拒绝、每次落回模型。现在轮询把最近一个非小伴进程的前台窗口
+  标题记在内存（不落盘、最长 200 字符），前台是小伴自己时用它当目标；窗口已关闭或标题不唯一
+  仍由 `capabilities.validate` 拒绝后交回模型。
+- **本地即时命令的网址提示文案**（`app/capabilities.py::_url_aware_label`）：
+  「⚠ 该网址不在已核实站点表内（由模型提供，请核对）」改为「⚠ 该网址不在已核实站点表内
+  （请核对后再打开）」——本地白名单口令不是模型提供的，不再误导。
+- **测试计时隔离**（`tests/test_permission_audit.py`）：该模块经 `_on_action_requested` 拒绝路径
+  写入真实 `%LOCALAPPDATA%\AI-Desktop-Pet\timings` 的 2 条 0ms 测试记录已清掉；模块级
+  `setUpModule` 把 `PET_TIMINGS_DIR` 指向临时目录，全量测试不再污染真机计时。
+
+判据：新增 5 条单测（`test_pet_state` 1 条 done 回落、`test_local_instant_commands` 4 条前台记忆），
+全量 `3562 passed / 4 skipped`；锚点体检 733 条、失效 0；新增变异脚本
+`tools/mutation_check_v135.py` 4/4 变红且还原全绿。
+
 ## v1.0.34 — 2026-12-19 — Freefall 借鉴优化（S1–S6，决策试点默认关）
 
 对齐《小伴优化方案（Freefall 借鉴）》，并按可行性核实修正了四处前提：
