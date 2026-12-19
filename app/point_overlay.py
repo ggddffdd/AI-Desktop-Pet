@@ -62,6 +62,65 @@ def _screen_logical_coords(x, y, w, h, specs):
     return lx, ly, int(round(w / dpr)), int(round(h / dpr))
 
 
+def _map_on_monitor(x, y, w, h, monitor_origin, screen_origin, dpr):
+    """把某块显示器物理矩形内的物理坐标映射为 Qt 逻辑坐标（纯函数）。
+
+    v1.0.41：多屏混合 DPI 时各屏缩放不同，不能全局 x/dpr；先按所属显示器的物理
+    起点与 Qt 逻辑起点做偏移，再按该屏 dpr 换算。
+    monitor_origin = (left, top) 物理像素；screen_origin = (left, top) Qt 逻辑像素。
+    """
+    try:
+        dpr = float(dpr or 1.0)
+    except Exception:
+        dpr = 1.0
+    if dpr <= 0:
+        dpr = 1.0
+    mleft, mtop = int(monitor_origin[0]), int(monitor_origin[1])
+    sleft, stop = int(screen_origin[0]), int(screen_origin[1])
+    lx = sleft + int(round((x - mleft) / dpr))
+    ly = stop + int(round((y - mtop) / dpr))
+    lw = int(round(w / dpr))
+    lh = int(round(h / dpr))
+    return lx, ly, lw, lh
+
+
+def _physical_to_logical(x, y, w=0, h=0):
+    """物理屏幕像素 → Qt 逻辑坐标：优先 Win32 显示器物理矩形 + Qt 屏名匹配。
+
+    失败（非 Windows / 匹配不到）时退回 `_screen_logical_coords` 的按屏 dpr 估计。
+    """
+    try:
+        import win32api
+
+        monitor = win32api.MonitorFromPoint((int(x), int(y)), 2)  # 最近显示器
+        info = win32api.GetMonitorInfo(monitor)
+        phys = info.get("Monitor")
+        device = str(info.get("Device") or "").lower()
+        screens = list(QGuiApplication.screens())
+        target = None
+        for screen in screens:
+            try:
+                if str(screen.name()).lower() == device:
+                    target = screen
+                    break
+            except Exception:
+                pass
+        if target is None and screens:
+            target = QGuiApplication.primaryScreen() or screens[0]
+        if target is not None and phys:
+            geo = target.geometry()
+            return _map_on_monitor(
+                int(x), int(y), max(0, int(w or 0)), max(0, int(h or 0)),
+                (phys[0], phys[1]), (geo.left(), geo.top()),
+                float(target.devicePixelRatio() or 1.0),
+            )
+    except Exception:
+        pass
+    return _screen_logical_coords(
+        int(x), int(y), max(0, int(w or 0)), max(0, int(h or 0)), _screen_specs()
+    )
+
+
 class PointOverlay(QWidget):
     """透明置顶的瞄准环：``show_target(x, y, w=0, h=0, label, duration_ms)``。"""
 
@@ -92,10 +151,12 @@ class PointOverlay(QWidget):
 
         v1.0.36：传入的是 Win32 物理像素（动作参数），Qt 窗口/绘制坐标是设备
         无关像素；先换算再定位，否则 125% 缩放下环会画偏（真机补验发现）。
+        v1.0.41：多屏混合 DPI 改由 `_physical_to_logical` 按所属显示器物理矩形 +
+        Qt 逻辑起点/该屏 dpr 映射。
         """
         try:
             x, y, w, h = int(x), int(y), max(0, int(w or 0)), max(0, int(h or 0))
-            x, y, w, h = _screen_logical_coords(x, y, w, h, _screen_specs())
+            x, y, w, h = _physical_to_logical(x, y, w, h)
             box, target = self._target_geometry(x, y, w, h)
             screen = QGuiApplication.screenAt(QPoint(x, y)) or QGuiApplication.primaryScreen()
             if screen is not None:

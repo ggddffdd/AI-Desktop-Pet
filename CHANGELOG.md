@@ -1,5 +1,20 @@
 # 更新日志
 
+## v1.0.41 — 2026-12-19 — 瞄准环多屏混合 DPI 映射（Win32 显示器物理矩形 + Qt 逻辑起点）
+
+v1.0.36 的物理→逻辑换算按「全局 x/dpr」猜屏，多屏混合 DPI（如主屏 125% + 副屏 100%）下会偏。
+本机只有一块显示器（逻辑 1536×960 / 物理 1920×1200 / dpr 1.25），无法做硬件多屏实测；改为
+确定性的按显示器映射并补合成用例：
+
+- `app/point_overlay.py` 新增 `_map_on_monitor()`（纯函数：所属显示器物理起点 + Qt 屏幕逻辑
+  起点 + 该屏 dpr 换算坐标与拖拽矩形）与 `_physical_to_logical()`（`MonitorFromPoint` /
+  `GetMonitorInfoW` 取物理显示器与设备名，按 `QScreen.name()` 匹配；失败退回原
+  `_screen_logical_coords` 估计）。
+- `tests/test_pet_state.py` 新增混合 DPI 合成用例（125% 主屏、右侧 100% 副屏、左侧负坐标
+  副屏、拖拽宽高）；新增 `tools/mutation_check_v141.py`。
+
+判据：全量 `3575 passed / 4 skipped`；变异 1/1 变红且还原全绿；锚点体检 741 条、失效 0。
+
 ## v1.0.40 — 2026-12-19 — S5 决策超时默认值按实测调大（1500 → 4500ms）
 
 S5 试点评估实测（`agnes:agnes-3.0-flash`，当前已配 Key）：1500ms 下 `plan_stale` /

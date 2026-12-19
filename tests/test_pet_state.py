@@ -109,6 +109,24 @@ class PointOverlayTests(unittest.TestCase):
         # 没有屏幕信息按 1.0
         self.assertEqual(coords(100, 50, 10, 10, []), (100, 50, 10, 10))
 
+    def test_map_on_monitor_handles_mixed_dpi(self):
+        # v1.0.41 多屏混合 DPI：按显示器物理起点 + Qt 逻辑起点 + 该屏 dpr 映射
+        fn = point_overlay._map_on_monitor
+        self.assertEqual(fn(959, 538, 0, 0, (0, 0), (0, 0), 1.25), (767, 430, 0, 0))
+        # 副屏 100% 在主屏右侧：物理从 x=1920 起，Qt 逻辑从 x=1536 起
+        self.assertEqual(
+            fn(2500, 500, 200, 100, (1920, 0), (1536, 0), 1.0),
+            (2116, 500, 200, 100),
+        )
+        # 副屏在左侧负坐标（物理 -1920 起、逻辑 -1536 起、125%）：-100 → -80
+        self.assertEqual(
+            fn(-100, 200, 0, 0, (-1920, 0), (-1536, 0), 1.25),
+            (-80, 160, 0, 0),
+        )
+        # 拖拽矩形宽高随所在屏 dpr 缩放
+        self.assertEqual(fn(800, 400, 250, 125, (0, 0), (0, 0), 1.25),
+                         (640, 320, 200, 100))
+
     def test_show_target_then_hide(self):
         overlay = PointOverlay()
         try:
