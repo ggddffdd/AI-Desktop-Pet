@@ -15,7 +15,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 
-from app import pet_state
+from app import pet_state, point_overlay
 from app.pet_window import PetWindow
 from app.point_overlay import PointOverlay
 
@@ -92,6 +92,22 @@ class PointOverlayTests(unittest.TestCase):
             overlay.hide_overlay()
             overlay.deleteLater()
             self.app.processEvents()
+
+    def test_physical_coords_are_converted_to_qt_logical(self):
+        coords = point_overlay._screen_logical_coords
+        # 1920×1200、125% 缩放：物理 (959,538) → 逻辑 (767,430)
+        specs = [(0, 0, 1536, 960, 1.25)]
+        self.assertEqual(coords(959, 538, 0, 0, specs), (767, 430, 0, 0))
+        # 拖拽矩形的宽高一起换算
+        self.assertEqual(coords(800, 400, 250, 125, specs), (640, 320, 200, 100))
+        # 双屏同缩放：右屏物理 2000 → 逻辑 1600
+        specs = [(0, 0, 1536, 960, 1.25), (1536, 0, 1536, 960, 1.25)]
+        self.assertEqual(coords(2000, 500, 0, 0, specs), (1600, 400, 0, 0))
+        # 100% 缩放原样
+        self.assertEqual(coords(959, 538, 80, 30, [(0, 0, 1920, 1200, 1.0)]),
+                         (959, 538, 80, 30))
+        # 没有屏幕信息按 1.0
+        self.assertEqual(coords(100, 50, 10, 10, []), (100, 50, 10, 10))
 
     def test_show_target_then_hide(self):
         overlay = PointOverlay()

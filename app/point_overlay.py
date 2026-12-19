@@ -18,6 +18,50 @@ _AMBER = (255, 176, 32)
 _DEFAULT_DURATION_MS = 2500
 
 
+def _screen_specs(screens=None):
+    """[(left, top, width, height, dpr), ...]：各屏的 Qt 逻辑矩形与缩放。"""
+    try:
+        source = QGuiApplication.screens() if screens is None else screens
+        specs = []
+        for screen in source:
+            geo = screen.geometry()
+            specs.append((geo.left(), geo.top(), geo.width(), geo.height(),
+                          float(screen.devicePixelRatio() or 1.0)))
+        return specs
+    except Exception:
+        return []
+
+
+def _screen_logical_coords(x, y, w, h, specs):
+    """物理屏幕像素 → Qt 逻辑像素（纯函数）。
+
+    specs 为 ``_screen_specs()`` 的返回值。按 x/dpr、y/dpr 落在哪块屏的逻辑
+    矩形里选屏；都不在时退回第一块屏的 dpr（缺省 1.0）。宽高按同一 dpr 换算。
+    """
+    chosen = None
+    for left, top, width, height, dpr in specs or []:
+        try:
+            dpr = float(dpr or 1.0)
+        except Exception:
+            dpr = 1.0
+        if dpr <= 0:
+            dpr = 1.0
+        lx, ly = int(round(x / dpr)), int(round(y / dpr))
+        if left <= lx < left + width and top <= ly < top + height:
+            chosen = (lx, ly, dpr)
+            break
+    if chosen is None:
+        dpr = 1.0
+        if specs:
+            try:
+                dpr = float(specs[0][4] or 1.0) or 1.0
+            except Exception:
+                dpr = 1.0
+        chosen = (int(round(x / dpr)), int(round(y / dpr)), dpr)
+    lx, ly, dpr = chosen
+    return lx, ly, int(round(w / dpr)), int(round(h / dpr))
+
+
 class PointOverlay(QWidget):
     """透明置顶的瞄准环：``show_target(x, y, w=0, h=0, label, duration_ms)``。"""
 
@@ -44,9 +88,14 @@ class PointOverlay(QWidget):
 
     # ---------- 对外接口 ----------
     def show_target(self, x, y, w=0, h=0, label="将要点这里", duration_ms=_DEFAULT_DURATION_MS):
-        """在屏幕坐标 (x, y) 处显示瞄准环；w/h>0 画矩形框，否则画圆环。"""
+        """在屏幕坐标 (x, y) 处显示瞄准环；w/h>0 画矩形框，否则画圆环。
+
+        v1.0.36：传入的是 Win32 物理像素（动作参数），Qt 窗口/绘制坐标是设备
+        无关像素；先换算再定位，否则 125% 缩放下环会画偏（真机补验发现）。
+        """
         try:
             x, y, w, h = int(x), int(y), max(0, int(w or 0)), max(0, int(h or 0))
+            x, y, w, h = _screen_logical_coords(x, y, w, h, _screen_specs())
             box, target = self._target_geometry(x, y, w, h)
             screen = QGuiApplication.screenAt(QPoint(x, y)) or QGuiApplication.primaryScreen()
             if screen is not None:
