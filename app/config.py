@@ -61,12 +61,19 @@ DEFAULTS = {
         },
         "request_budget": 0.0,
         "session_budget": 0.0,
+        # v1.0.34：有界「是/否/未知」判断用的结构化决策模型（试点，默认空=关闭）。
+        # 非空才启用，模型名或 "provider:model"；失败/超时一律回退 unknown。
+        "decider_model": "",
+        "decider_timeout_ms": 1500,
     },
     "pet": {
         "current": "xuegao",
         "size": 136,
         "opacity": 0.92,
         "always_on_top": True,
+        # v1.0.34：桌宠活动状态徽标 / 动作确认时的瞄准环（都是桌宠自身的提示层）。
+        "show_point_overlay": True,
+        "activity_states": True,
     },
     "system": {
         "autostart": False,
@@ -111,6 +118,12 @@ DEFAULTS = {
         # 唯一应用时，直接走现有确认框，不经过模型；解析不确定的仍交给模型。
         # 只省一次模型往返，权限与逐项确认完全不变。默认开。
         "local_open_app": True,
+        # v1.0.34：本地即时命令（不止「打开应用」）：下一页/上一页、放大/缩小、
+        # 按回车/按 Esc/按 Ctrl+S、打开网址等整句白名单口令直接进确认框；
+        # 权限预检不过、拿不准、带附件一律交回模型。默认开。
+        "local_instant_commands": True,
+        # v1.0.34：动作分段计时（独立 JSONL，不含参数与内容，保留 7 天）。
+        "timing_record": True,
         # DeepSeek TTS: stella=female, tide=male. Default to the male voice.
         "tts_voice": "tide",
         # 声纹确认：唤醒后只响应已录入的主人声音，挡掉旁人/电视干扰。

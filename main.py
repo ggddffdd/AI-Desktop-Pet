@@ -136,6 +136,7 @@ from PySide6.QtGui import QFont, QFontDatabase, QGuiApplication
 
 from app import config as cfg
 from app import agent_register, agent_registry, delegate_cli, delegate_gui
+from app import timing as timing_mod
 from app import mcp_client
 from app.pet_window import PetWindow
 from app.chat_panel import ChatPanel
@@ -202,13 +203,15 @@ class ActionWorker(QThread):
     timed_out = Signal(str, int, bool)        # label, seconds, batch
 
     def __init__(self, name, details, policy, executor, batch=False, parent=None,
-                 timeout_seconds=0):
+                 timeout_seconds=0, request_id=""):
         super().__init__(parent)
         self.name = name
         self.details = dict(details or {})
         self.policy = policy
         self.executor = executor
         self.batch = bool(batch)
+        # v1.0.34：分段计时的 request_id（空 = 不计时，行为与旧版一致）。
+        self.request_id = str(request_id or "")
         self._cancelled = False
         # v0.55.0（自检 B8）：动作级看门狗。timeout_seconds<=0 表示禁用。
         self._watchdog = action_timeout.Watchdog(timeout_seconds)
@@ -303,10 +306,22 @@ class ActionWorker(QThread):
             # P2-16：紧急刹车在 revalidate 之后、execute 之前置位 → 拦下，不执行副作用。
             self.failed.emit(label, "操作已被叫停，未执行。", False, self.batch)
             return
+        # v1.0.34：分段计时（旁路，异常静默）。绑定到本线程，execute_verified 里
+        # 盖 exec_done/verify_done；这里盖 exec_start 并做缺失时的兜底。
+        try:
+            timing_mod.bind_current(self.request_id)
+            timing_mod.stamp(self.request_id, "exec_start_at")
+        except Exception:
+            pass
         try:
             # v0.12.0：executor 返回 4 元组，第 4 项是 undo 凭据（备份路径），
             # 供工作流回滚 / 紧急刹车恢复写入类动作的原文件。
             outcome = self.executor(self.name, value)
+            try:
+                timing_mod.stamp(self.request_id, "exec_done_at")
+                timing_mod.stamp(self.request_id, "verify_done_at")
+            except Exception:
+                pass
             result, status, image_url = outcome[0], outcome[1], outcome[2]
             undo_backup = outcome[3] if len(outcome) > 3 else None
             # v0.44.0：验证结论（verified/unverifiable/failed）暂存在 worker 上，
@@ -330,6 +345,10 @@ class ActionWorker(QThread):
             # v0.55.0（自检 B8）：无论成功/失败/授权拒绝，都停止看门狗轮询。
             # 超时后 executor 才返回时 ok 照常 emit（如实记账），这里只停计时。
             self._finished = True
+            try:
+                timing_mod.unbind_current()
+            except Exception:
+                pass
 
 
 def _confirmation_exempt(name):
@@ -693,7 +712,12 @@ def main():
             removed = agent_runtime.prune_journals(keep_days=7)
         except Exception:
             _log_swallowed("prune_journal_logs")
-            return
+            removed = 0
+        try:
+            # v1.0.34：动作分段计时文件同日数清理（旁路，失败不影响）。
+            timing_mod.prune_timings(keep_days=7)
+        except Exception:
+            _log_swallowed("prune_timing_logs")
         if removed:
             _swallow_logger.info("已清理 %d 个过期事件日志", removed)
 
@@ -1327,9 +1351,17 @@ def main():
         started_at = time.time()
         raw_result = capabilities.execute(name, value)
         try:
+            timing_mod.stamp_current("exec_done_at")
+        except Exception:
+            pass
+        try:
             verified, note = capabilities.verify(name, value)
         except Exception as exc:
             verified, note = False, f"验证异常：{exc}"
+        try:
+            timing_mod.stamp_current("verify_done_at")
+        except Exception:
+            pass
         action_result = normalize_action_result(
             name, raw_result,
             verified=verified, verification_note=note,
@@ -1513,6 +1545,49 @@ def main():
                 "已紧急刹车。" + ("本批已执行的动作已撤销。" if plan else "")
             )
 
+    # v1.0.34：S3 桌宠活动状态 + 确认阶段瞄准环。都是提示层：不改权限/确认闸门，
+    # 不改 ActionWorker，任何异常只吞掉、不影响动作执行。
+    _point_overlay_holder = {"widget": None}
+
+    def _pet_activity(state):
+        try:
+            pet.set_activity_state(state)
+        except Exception:
+            _log_swallowed("pet_activity")
+
+    def _overlay_enabled():
+        try:
+            loaded = cfg.load()
+            return bool((loaded.get("pet") or {}).get("show_point_overlay", True))
+        except Exception:
+            return False
+
+    def _preview_action_target(action_name, value):
+        """确认框显示时在屏幕坐标动作的目标处画瞄准环（坐标缺失/异常都吞掉）。"""
+        try:
+            if not _overlay_enabled():
+                return
+            from app import pet_state
+            point = pet_state.target_point_from_value(action_name, value)
+            if not point:
+                return
+            widget = _point_overlay_holder.get("widget")
+            if widget is None:
+                from app.point_overlay import PointOverlay
+                widget = PointOverlay()
+                _point_overlay_holder["widget"] = widget
+            widget.show_target(point[0], point[1], point[2], point[3])
+        except Exception:
+            _log_swallowed("preview_action_target")
+
+    def _hide_action_target():
+        try:
+            widget = _point_overlay_holder.get("widget")
+            if widget is not None:
+                widget.hide_overlay()
+        except Exception:
+            _log_swallowed("hide_action_target")
+
     def confirm_action(request_id, name, details):
         # Read the policy at the confirmation/execution boundary so a Settings
         # change cannot leave a stale allowlist in a long-running process.
@@ -1542,7 +1617,7 @@ def main():
             )
             worker = ActionWorker(
                 name, details, policy, execute_verified, batch=batch_approved,
-                timeout_seconds=action_timeout_seconds,
+                timeout_seconds=action_timeout_seconds, request_id=request_id,
             )
             # v0.48.0（自检 B14）：把「工具名#参数指纹」一起落盘，续跑按「工具 + 参数」封禁。
             action_id = chat.begin_action(
@@ -1577,6 +1652,7 @@ def main():
                 )
                 if late:
                     return
+                _pet_activity("done")
                 # v0.44.0：第 2 个参数的真实含义是「这个动作确实执行了」。
                 # status=unknown 也代表已执行（只是没法自动验证），旧代码把它当成
                 # 没执行（approved=False），大脑一侧会记成「未执行、可重来」，
@@ -1617,6 +1693,7 @@ def main():
                 )
                 if late:
                     return
+                _pet_activity("error")
                 chat.resolve_action(request_id, False, text, status="failed")
                 voice_bar.show_status(text)
 
@@ -1654,6 +1731,7 @@ def main():
                     action_id=action_id, plan_step=plan_step,
                 )
                 chat.resolve_action(request_id, False, text, status="cancelled")
+                _pet_activity("idle")
                 voice_bar.show_status(text)
 
             def on_timeout(label, seconds, was_batch):
@@ -1674,6 +1752,7 @@ def main():
                     action_id=action_id, plan_step=plan_step,
                 )
                 chat.resolve_action(request_id, False, text, status="timeout")
+                _pet_activity("error")
                 voice_bar.show_status(text)
                 tray.showMessage("小伴", f"「{label}」执行超时，已恢复响应", msecs=5000)
 
@@ -1705,6 +1784,7 @@ def main():
 
             worker.finished.connect(_on_worker_finished)
             _active_action_workers.append(worker)
+            _pet_activity("working")
             report_action(f"正在执行：{action_label}…")
             if action_timeout_seconds:
                 watchdog_timer.start()
@@ -1828,6 +1908,12 @@ def main():
                     chat.eval.inc_confirm(chat.current_task_id)
             except Exception:
                 _log_swallowed("ask_confirmation")
+            try:
+                timing_mod.stamp(request_id, "confirm_shown_at")
+            except Exception:
+                pass
+            _pet_activity("waiting_confirm")
+            _preview_action_target(name, details.get("value"))
             elevation_hint = (
                 "\n\n⚠ 这一步需要管理员权限：确认后 Windows 会弹出授权窗口，请点「是」。"
                 if needs_elevation else ""
@@ -1894,8 +1980,14 @@ def main():
                 confirm_token = _arm_confirmation(box, spoken, False)
                 answer = box.exec()
                 box_reason = _settle_confirmation(confirm_token)
+            try:
+                timing_mod.stamp(request_id, "confirm_decided_at")
+            except Exception:
+                pass
+            _hide_action_target()
             if answer != QMessageBox.StandardButton.Yes:
                 # 取消/拒绝不计数，只有真正点过「允许」才累计会话信任。
+                _pet_activity("idle")
                 refused = _confirmation_refusal(box_reason)
                 chat.log_action(
                     name, action_label, False, refused, status="cancelled",
@@ -1920,6 +2012,8 @@ def main():
             ask_confirmation()
         except Exception as exc:
             message = f"确认窗口打开失败：{exc}"
+            _hide_action_target()
+            _pet_activity("error")
             report_action(message)
             chat.resolve_action(request_id, False, message, status="failed")
             voice_bar.show_status(message)
@@ -1934,6 +2028,13 @@ def main():
     # 回滚链路（停止执行 + 逆序撤销本批已执行动作）。
     chat.emergency_interrupt.connect(_interrupt_all)
     chat.stop_requested.connect(_stop_current)
+    # v1.0.34：桌宠活动状态跟随对话信号（思考 / 完成 / 出错）。
+    try:
+        chat.message_started.connect(lambda *_a: _pet_activity("thinking"))
+        chat.reply_finished.connect(lambda *_a: _pet_activity("done"))
+        chat.reply_failed.connect(lambda *_a: _pet_activity("error"))
+    except Exception:
+        _log_swallowed("pet_activity_signals")
 
     def toggle_autostart():
         if autostart.is_enabled():

@@ -15,7 +15,7 @@ from PySide6.QtCore import Qt, QTimer, Signal, QSettings
 from PySide6.QtGui import QCursor, QPainter
 from PySide6.QtWidgets import QWidget, QMenu, QApplication
 
-from . import hotkey, idle_gate, pet_timing, pet_sprite, power
+from . import hotkey, idle_gate, pet_timing, pet_sprite, pet_state, power
 from .pet_sprite import draw, supports_animation
 from .pet_sprite import reload_artwork as _reload_artwork
 from . import skins
@@ -62,6 +62,8 @@ class PetWindow(QWidget):
         self.always_on_top = bool(pet_cfg.get("always_on_top", True))
         self.pet_name = pet_cfg.get("current", "xuegao")
         self.state = "idle"
+        # v1.0.34：活动状态（独立于动画 state，用于徽标/边框色提示）。
+        self.activity_state = "idle"
         self._happy_until = 0
         self._wave_until = 0
         self._last_active = 0
@@ -208,7 +210,46 @@ class PetWindow(QWidget):
     def paintEvent(self, event):
         p = QPainter(self)
         draw(p, self.pet_size, self.state, self.blink, self.t, self.pet_name)
+        try:
+            self._paint_activity_badge(p)
+        except Exception:
+            pass
         p.end()
+
+    def set_activity_state(self, state):
+        """v1.0.34：设置桌宠活动状态（不改原有动画相位与降帧，只画徽标/边框色）。"""
+        value = str(state or "idle")
+        if value not in pet_state.ACTIVITY_STATES:
+            value = "idle"
+        if value == getattr(self, "activity_state", "idle"):
+            return
+        self.activity_state = value
+        self.update()
+
+    def _paint_activity_badge(self, p):
+        state = str(getattr(self, "activity_state", "idle") or "idle")
+        if state == "idle":
+            return
+        pet_cfg = self.config.get("pet", {}) if isinstance(self.config, dict) else {}
+        if not bool(pet_cfg.get("activity_states", True)):
+            return
+        color = pet_state.ACTIVITY_COLORS.get(state)
+        if not color:
+            return
+        from PySide6.QtGui import QColor, QPen
+
+        size = int(self.pet_size)
+        p.save()
+        pen = QPen(QColor(color[0], color[1], color[2], 220))
+        pen.setWidth(3)
+        p.setPen(pen)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawEllipse(3, 3, max(1, size - 6), max(1, size - 6))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(color[0], color[1], color[2], 235))
+        dot = max(10, size // 9)
+        p.drawEllipse(size - dot - 6, size - dot - 6, dot, dot)
+        p.restore()
 
     # ---------- 拖动 / 点击 ----------
     def mousePressEvent(self, event):

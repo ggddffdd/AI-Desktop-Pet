@@ -1,5 +1,53 @@
 # 更新日志
 
+## v1.0.34 — 2026-12-19 — Freefall 借鉴优化（S1–S6，决策试点默认关）
+
+对齐《小伴优化方案（Freefall 借鉴）》，并按可行性核实修正了四处前提：
+`wait_for_stable` 判稳本来就是字符串相等（不动）；`click_text_in_window` 确认期
+无坐标（不接瞄准环）；`provider_adapter` 不是聊天客户端（决策器改走
+`brain.transport`）；本地即时命令先过权限与前台窗口标题预检。
+
+- **S1 本地即时命令（`app/local_commands.py::parse_instant` / `resolve_local_action`，纯函数）**：
+  整句白名单——下一页/上一页（Ctrl+Tab / Ctrl+Shift+Tab）、放大/缩小（Ctrl+= / Ctrl+-）、
+  按回车/按 Esc/按 Ctrl+S 等固定键名表、打开 example.com 等网址（自动补 https://）。
+  疑问/否定/改名/复合句/多目标一律 None 交回模型。快捷键类先做权限预检
+  （`allow_send_hotkey` 且 `ui_mode != "off"`）+ 前台窗口标题 + `capabilities.validate`
+  校验（标题全桌面唯一），任一不过交回模型。`ChatPanel._run_local_open_app` 泛化为
+  `_run_local_action`（旧函数保留转发），`send()` 统一走 `resolve_local_action`。
+  开关 `system.local_instant_commands` 默认开。
+- **S2 采样网格变化检测（`app/frame_stability.py`）**：新增 `GRID_COLS=256 / GRID_ROWS=160 /
+  GRID_THRESHOLD=6`、`luma_grid()`、`compare_grid()`（纯 PIL；返回差异格包围框，可按原图
+  尺寸映射）。旧 `changed_ratio / compare_frames / wait_for_stable` 契约原样保留。实测
+  1080p 1px 变化会漏检（阈值 6 下最大差 3），文字级区域可检出——验收按文字级口径。
+- **S3 桌宠活动状态 + 瞄准环**：新增 `app/pet_state.py`（`activity_state` 纯函数：
+  error > waiting_confirm > working > thinking > listening > done > idle）、
+  `PetWindow.set_activity_state`（不改动画 state/降帧，只画边框色环+底部圆点徽标）、
+  `app/point_overlay.py::PointOverlay`（透明置顶/鼠标穿透/不抢焦点的顶层窗口，`show_target`
+  120ms 淡入、停留 2.5s、300ms 淡出）。`main.py` 在确认框显示时对坐标型动作
+  （mouse_click / mouse_double_click / mouse_right_click / mouse_scroll / mouse_drag）
+  画瞄准环，确认/取消/异常后隐藏；`click_text_in_window` 确认期无坐标不接。开关
+  `pet.show_point_overlay`、`pet.activity_states` 默认开。
+- **S4 六段计时 + 回放**：新增 `app/timing.py`（纯标准库；request / confirm_shown /
+  confirm_decided / exec_start / exec_done / verify_done / reply_done 毫秒时间戳，独立 JSONL
+  `%LOCALAPPDATA%\AI-Desktop-Pet\timings\YYYY-MM-DD.jsonl`，保留 7 天，可由
+  `PET_TIMINGS_DIR` 覆盖）；写点：`chat_panel._on_action_requested` / `resolve_action`、
+  `main.confirm_action` 确认框显示与决定、`ActionWorker.run` 与 `execute_verified`；
+  全部旁路静默。新工具 `tools/replay_timings.py --last/--file/--since` 按动作输出各阶段
+  p50/p95 表。开关 `system.timing_record` 默认开。
+- **S5 有界决策试点（默认关闭）**：新增 `app/decide.py`（`decide(kind, payload)`，kind 仅
+  plan_stale / target_present / step_done；走 `brain.transport` 的 `_request_parts` +
+  `_post_json`，temperature 0、max_tokens ≤ 80、硬超时线程包装；失败/超时/无 key/非法
+  JSON/非预期值一律 `unknown`）。试点调用点：`task_resume.load_journal_advice` 对
+  reobserve 步骤问一次 step_done，仅明确 yes 才改 skip。配置 `ai.decider_model` 默认空（关）、
+  `ai.decider_timeout_ms` 默认 1500。
+- **S6 可选**：新增 `tools/fixture_app.py`（1 输入框 + 1 按钮 + 1 结果标签的确定性 E2E 夹具）。
+
+判据：新增 7 个测试文件 57 条（`test_local_instant_commands` / `test_local_action_flow` /
+`test_timing` / `test_frame_grid` / `test_pet_state` / `test_decide` / `test_fixture_app`）；
+全量 `3557 passed / 4 skipped`；锚点体检 729 条、失效 0；`tools/mutation_check_v134.py`
+8/8 变红且还原全绿；`tools/bench_app.py` 实测启动 7.09s（源码启动）、常驻 RSS 256MB、
+空闲 CPU 0.0%。
+
 ## v1.0.33 — 2026-12-18 — 不串台（旧对话不替本轮指代）
 
 2026-12-18 真机实录：会话 s54 从 12-09 一直续到 12-18，12-13 的「打开剪映」还在上下文里。

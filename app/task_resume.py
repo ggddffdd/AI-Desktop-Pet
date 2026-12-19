@@ -132,7 +132,7 @@ _JOURNAL_STATE_LABELS = {
 }
 
 
-def load_journal_advice(task_id, plan=None, journal_path=""):
+def load_journal_advice(task_id, plan=None, journal_path="", config=None, decider=None):
     """读该任务最近一次运行的事件日志，算出每步的恢复建议（v0.88.0）。
 
     这是「崩溃后精确续跑」的入口：日志是每条同步 fsync 落盘的，进程被强杀/
@@ -165,6 +165,14 @@ def load_journal_advice(task_id, plan=None, journal_path=""):
         plan_steps = [step for step in plan["steps"] if isinstance(step, dict)]
     # 日志里的 plan 事件带步骤数；计划体本身以 SQLite 存的为准（更完整）。
     steps = agent_runtime.recover_advice(plan_steps, events)
+    # v1.0.34（试点，默认关）：ai.decider_model 非空时，对「结果不确定」的步骤
+    # 问一次有界 step_done；只有明确 yes 才改 skip，其余原样保留 reobserve。
+    if config and any(isinstance(s, dict) and s.get("action") == "reobserve" for s in steps):
+        try:
+            from . import decide as decide_mod
+            steps = decide_mod.refine_step_advice(steps, config=config, provider=decider)
+        except Exception:
+            pass
     crashed = not any(str(e.get("kind", "")) == "journal_closed" for e in events)
     return {"path": path, "crashed": crashed, "steps": steps, "reason": ""}
 

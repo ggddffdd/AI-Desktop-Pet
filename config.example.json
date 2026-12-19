@@ -16,13 +16,17 @@
     },
     "request_budget": 0.0,
     "session_budget": 0.0,
+    "decider_model": "",
+    "decider_timeout_ms": 1500,
     "_api_key_note": "Key 不写在这里：用 set_key.py 加密存到 %LOCALAPPDATA%\\AI-Desktop-Pet\\key.dat（DPAPI，仅本账户可解）"
   },
   "pet": {
     "current": "xuegao",
     "size": 136,
     "opacity": 0.92,
-    "always_on_top": true
+    "always_on_top": true,
+    "show_point_overlay": true,
+    "activity_states": true
   },
   "system": {
     "autostart": false,
@@ -43,6 +47,8 @@
     "asr_idle_unload_seconds": 600,
     "voice_pause_on_battery": false,
     "local_open_app": true,
+    "local_instant_commands": true,
+    "timing_record": true,
     "intent_confidence_threshold": 0.65,
     "tts_voice": "tide",
     "voiceprint_enabled": true,

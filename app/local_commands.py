@@ -130,3 +130,167 @@ def resolve_open_app(text, roster=None, openable=None):
         "query": query,
         "note": f"按读音把「{query}」理解为「{real}」",
     }
+
+
+# ---- v1.0.34：本地即时命令（不止「打开某应用」） --------------------------
+# 只认整句白名单；疑问句、否定句、改名、复合句、多目标一律返回 None 交回模型。
+_INSTANT_PREFIX = re.compile(r"^(?:(?:帮我|帮忙|请|麻烦|给我|替我)\s*)+")
+_INSTANT_PAGES = {
+    "下一页": ("ctrl+tab", "翻到下一页（Ctrl+Tab）"),
+    "上一页": ("ctrl+shift+tab", "翻到上一页（Ctrl+Shift+Tab）"),
+    "放大": ("ctrl+=", "放大（Ctrl+=）"),
+    "放大一点": ("ctrl+=", "放大（Ctrl+=）"),
+    "缩小": ("ctrl+-", "缩小（Ctrl+-）"),
+    "缩小一点": ("ctrl+-", "缩小（Ctrl+-）"),
+}
+_PRESS_RE = re.compile(r"^(?:按一下|按下|敲一下|按|敲)\s*(.+?)\s*(?:一下|键)?$")
+_INSTANT_KEYS = {
+    "enter": "enter", "回车": "enter",
+    "escape": "escape", "esc": "escape",
+    "tab": "tab", "space": "space", "空格": "space",
+    "backspace": "backspace", "退格": "backspace",
+    "del": "del", "delete": "del",
+    "pageup": "pageup", "pagedown": "pagedown", "pgup": "pageup", "pgdn": "pagedown",
+    "home": "home", "end": "end",
+    "up": "up", "down": "down", "left": "left", "right": "right",
+}
+# 组合键整表（只认这些；不在表里的一律交回模型）。
+_INSTANT_COMBOS = frozenset({
+    "ctrl+a", "ctrl+c", "ctrl+v", "ctrl+x", "ctrl+z", "ctrl+y", "ctrl+s",
+    "ctrl+f", "ctrl+p", "ctrl+n", "ctrl+o", "ctrl+w", "ctrl+t", "ctrl+r",
+    "ctrl+d", "ctrl+=", "ctrl+-", "ctrl+0", "ctrl+tab", "ctrl+shift+tab",
+    "ctrl+shift+z", "ctrl+home", "ctrl+end",
+})
+_FUNCTION_KEY_RE = re.compile(r"^f(?:[1-9]|1[0-2])$")
+_SITE_RE = re.compile(r"^(?:打开|访问|进入|open)\s*(?:网站|网页|网址)?\s*(.+)$", re.I)
+_DOMAIN_RE = re.compile(
+    r"^(?:https?://)?(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+"
+    r"[A-Za-z]{2,24}(?::\d{1,5})?(?:[/?#][^\s]*)?$"
+)
+
+
+def _instant_key(spec):
+    value = str(spec or "").strip().strip(_QUOTES)
+    value = value.replace("＋", "+").replace("\u3000", " ").replace(" ", "").lower()
+    if value in _INSTANT_KEYS:
+        return _INSTANT_KEYS[value]
+    if value in _INSTANT_COMBOS:
+        return value
+    if _FUNCTION_KEY_RE.match(value):
+        return value
+    return None
+
+
+def parse_instant(text):
+    """解析整句零歧义本地口令；返回 ``{"tool","args","label","note"}`` 或 None（纯函数）。
+
+    白名单整句：下一页/上一页、放大/缩小、按回车/按 Esc/按 Ctrl+S 等固定键名、
+    打开 example.com 这类网址。拿不准一律 None，交回模型。
+    """
+    raw = str(text or "").strip().strip("。.!！~～ ")
+    value = _INSTANT_PREFIX.sub("", raw)
+    value = _clean_name(value)
+    if not value or len(value) > 80:
+        return None
+    if value.endswith(("?", "？")):
+        return None
+    # 网址口令先匹配：URL 的 ?query 不能被疑问句规则误杀；其余拒绝规则照样查。
+    site = _SITE_RE.match(value)
+    if site is not None:
+        target = site.group(1).strip()
+        if _DOMAIN_RE.match(target) and not any(
+                pattern.search(value) for pattern in (_NEGATION, _RENAME, _EXTRA, _MULTI)):
+            url = target if re.match(r"^https?://", target, re.I) else "https://" + target
+            return {"tool": "open_website", "args": {"url": url},
+                    "label": "打开网站：" + url, "note": ""}
+    if any(pattern.search(value) for pattern in (_QUESTION, _NEGATION, _RENAME, _EXTRA, _MULTI)):
+        return None
+    if value in _INSTANT_PAGES:
+        keys, label = _INSTANT_PAGES[value]
+        return {"tool": "send_hotkey", "args": {"keys": keys}, "label": label, "note": ""}
+    match = _PRESS_RE.match(value)
+    if match is not None:
+        key = _instant_key(match.group(1))
+        if key:
+            return {"tool": "send_hotkey", "args": {"keys": key},
+                    "label": "按键 " + key, "note": ""}
+    return None
+
+
+def _policy_hotkey_allowed(config):
+    """快捷键类即时命令的权限预检：开关没开或 ui_mode=off 就不接管（交回模型）。"""
+    try:
+        from . import capabilities
+        policy = capabilities.policy_from_config(config or {})
+    except Exception:
+        return False
+    if not bool(getattr(policy, "allow_send_hotkey", False)):
+        return False
+    return str(getattr(policy, "ui_mode", "confirmed") or "confirmed") != "off"
+
+
+def _instant_valid(tool, args, config):
+    """用既有确认前校验兜一遍（键名/标题唯一/网址合法性）；失败就交回模型。"""
+    try:
+        from . import capabilities
+        capabilities.validate(tool, args, policy=capabilities.policy_from_config(config or {}))
+        return True
+    except Exception:
+        return False
+
+
+def _foreground_title():
+    try:
+        from . import environment
+        title, _proc = environment.foreground_info()
+    except Exception:
+        return ""
+    return str(title or "").strip()
+
+
+def resolve_local_action(text, config=None, allow_open=True, allow_instant=True,
+                         roster=None, openable=None):
+    """本地直通统一入口（v1.0.34）：先「打开应用」，再「即时命令」（纯逻辑）。
+
+    返回 ``{"tool","args","label","note"}`` 或 None（交回模型）。拿不准、权限
+    没开、读不到前台窗口、标题不唯一、键名不合法都返回 None——不在本地直通里
+    制造一条权限拒绝，也不放宽任何确认/权限规则。
+    """
+    if allow_open:
+        opened = resolve_open_app(text, roster=roster, openable=openable)
+        if opened is not None:
+            name = str(opened.get("name") or "").strip()
+            if name:
+                return {
+                    "tool": "open_app",
+                    "args": {"app": name},
+                    "label": "打开应用：" + name,
+                    "note": str(opened.get("note") or ""),
+                    "name": name,
+                    "query": str(opened.get("query") or ""),
+                }
+    if not allow_instant:
+        return None
+    action = parse_instant(text)
+    if action is None:
+        return None
+    tool = action.get("tool")
+    args = dict(action.get("args") or {})
+    if tool == "send_hotkey":
+        if not _policy_hotkey_allowed(config):
+            return None
+        title = _foreground_title()
+        if not title:
+            return None
+        args["title"] = title
+        if not _instant_valid(tool, args, config):
+            return None
+        action = dict(action)
+        action["args"] = args
+        action["label"] = "向窗口【" + title + "】发送快捷键 " + str(args.get("keys") or "")
+        return action
+    if tool == "open_website":
+        if not _instant_valid(tool, args, config):
+            return None
+        return action
+    return None

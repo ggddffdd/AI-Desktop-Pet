@@ -1145,7 +1145,7 @@ class ChatPanel(QWidget):
         # v0.88.0：读该任务最近一次运行的事件日志（每条同步落盘，崩溃也不丢），
         # 按日志逐步对账——哪些步骤已完成、哪些结果不确定、哪些还没做都是确定的，
         # 不再靠模型从动作摘要里猜进度。
-        journal_advice = task_resume.load_journal_advice(task_id, plan)
+        journal_advice = task_resume.load_journal_advice(task_id, plan, config=self.config)
         prompt = task_resume.build_resume_prompt(
             task, actions, plan, journal_advice=journal_advice
         )
@@ -1268,18 +1268,27 @@ class ChatPanel(QWidget):
             # 上一个本地动作的确认框还没处理完：不叠第二个确认框，也不偷偷改走模型。
             self.append_status("上一个本机操作还在确认中，请先处理确认框。")
             return
+        system_cfg = self.config.get("system") or {}
+        allow_local_open = bool(system_cfg.get("local_open_app", True))
+        allow_instant = bool(system_cfg.get("local_instant_commands", True))
         if (not image_url and not ocr_text and not file_blocks
-                and bool((self.config.get("system") or {}).get("local_open_app", True))):
+                and (allow_local_open or allow_instant)):
             local_action = None
             try:
                 from . import local_commands
-                local_action = local_commands.resolve_open_app(text)
+                local_action = local_commands.resolve_local_action(
+                    text, config=self.config, allow_open=allow_local_open,
+                    allow_instant=allow_instant,
+                )
                 if local_action is None and user_content != text:
                     # 原句的本机名纠错没接住时，用纠错后的文本再试一次。
-                    local_action = local_commands.resolve_open_app(user_content)
+                    local_action = local_commands.resolve_local_action(
+                        user_content, config=self.config, allow_open=allow_local_open,
+                        allow_instant=allow_instant,
+                    )
             except Exception:
                 local_action = None
-            if local_action and self._run_local_open_app(local_action, text, user_content):
+            if local_action and self._run_local_action(local_action, text, user_content):
                 return
         if ocr_text:
             user_content += "\n\n" + screen_ocr.format_ocr_block(ocr_text, ocr_source)
@@ -1464,6 +1473,16 @@ class ChatPanel(QWidget):
 
     def _on_action_requested(self, request_id, name, arguments):
         from . import capabilities, name_resolver
+        # v1.0.34：分段计时起点（旁路，异常静默，不影响动作流程）。
+        try:
+            from . import timing as timing_mod
+            if timing_mod.enabled(self.config):
+                timing_mod.begin(
+                    request_id, name,
+                    source="local" if request_id in self._local_actions else "model",
+                )
+        except Exception:
+            pass
         self._finalize_stream()
         self._stream_buffer = ""
         batch_info = self._action_batch.pop(request_id, {})
@@ -1543,12 +1562,35 @@ class ChatPanel(QWidget):
         })
 
     def _run_local_open_app(self, action, display, content):
-        """本地直通：记消息、起任务、直接请求确认（不启动模型 worker）。
-
-        返回 True 表示已接管本轮；任何一步失败都返回 False，让调用方落回模型路径。
-        """
+        """保留 v1.0.32 的旧入口：转给 _run_local_action（不删旧函数）。"""
+        action = action if isinstance(action, dict) else {}
         name = str(action.get("name") or "").strip()
         if not name:
+            return False
+        return self._run_local_action({
+            "tool": "open_app",
+            "args": {"app": name},
+            "label": "打开应用：" + name,
+            "note": str(action.get("note") or ""),
+        }, display, content)
+
+    def _run_local_action(self, action, display, content):
+        """本地直通：记消息、起任务、直接请求确认（不启动模型 worker）。
+
+        v1.0.34：从只支持 open_app 泛化到本地即时命令（send_hotkey/open_website）。
+        返回 True 表示已接管本轮；任何一步失败都返回 False，让调用方落回模型路径。
+        """
+        if not isinstance(action, dict):
+            return False
+        tool = str(action.get("tool") or "open_app").strip()
+        args = action.get("args")
+        args = dict(args) if isinstance(args, dict) else {}
+        if tool == "open_app":
+            name = str(action.get("name") or args.get("app") or "").strip()
+            if not name:
+                return False
+            args = {"app": name}
+        elif not tool or not args:
             return False
         # 和正常发送一致：上一轮任务如果还挂着任务号，先收尾，避免它永远停在 running。
         if self.current_task_id:
@@ -1569,12 +1611,16 @@ class ChatPanel(QWidget):
         request_id = uuid.uuid4().hex
         self._local_actions[request_id] = task_id
         note = str(action.get("note") or "")
-        self.append_status(
-            ("本机直接处理：" + note + "；正在请求确认打开「" + name + "」。")
-            if note else
-            ("本机直接处理：正在请求确认打开「" + name + "」。"))
+        label = str(action.get("label") or tool).strip()
+        if tool == "open_app":
+            self.append_status(
+                ("本机直接处理：" + note + "；正在请求确认打开「" + args["app"] + "」。")
+                if note else
+                ("本机直接处理：正在请求确认打开「" + args["app"] + "」。"))
+        else:
+            self.append_status("本机直接处理：正在请求确认「" + label + "」。")
         try:
-            self._on_action_requested(request_id, "open_app", {"app": name})
+            self._on_action_requested(request_id, tool, args)
         except Exception as exc:
             self._local_actions.pop(request_id, None)
             self.append_status(f"本地直通失败，已取消：{exc}")
@@ -1592,6 +1638,18 @@ class ChatPanel(QWidget):
         ``verification``（v0.44.0）：verified / unverifiable / failed，让大脑区分
         「执行了但没法验证」与「验证没通过」；旧调用方不传时按空处理。
         """
+        # v1.0.34：收到结果即收尾一条分段计时记录（旁路，异常静默）。
+        try:
+            from . import timing as timing_mod
+            if timing_mod.enabled(self.config):
+                timing_mod.stamp(request_id, "reply_done_at")
+                timing_mod.finish(
+                    request_id,
+                    outcome="approved" if approved else "declined",
+                    status=str(status or ("completed" if approved else "cancelled")),
+                )
+        except Exception:
+            pass
         self._action_batch.pop(request_id, None)
         local_task = self._local_actions.pop(request_id, None) \
             if request_id in self._local_actions else None

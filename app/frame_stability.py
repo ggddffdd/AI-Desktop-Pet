@@ -28,6 +28,13 @@ DEFAULT_STABLE_FRAMES = 2
 # 像素差值超过它才算「变了」，用来吃掉 JPEG 有损压缩的噪声。
 DEFAULT_PIXEL_THRESHOLD = 8
 
+# v1.0.34：采样网格变化检测（固定栅格，纯 PIL，不新增依赖）。
+# 阈值 6 在 1080p 下能检出「文字级（数像素）」区域变化；1 像素级微差会漏，
+# 需要更细的检测时把网格调大或阈值调低（见 tests/test_frame_grid.py）。
+GRID_COLS = 256
+GRID_ROWS = 160
+GRID_THRESHOLD = 6
+
 
 def frames_identical(before: Any, after: Any) -> bool:
     """两帧是否完全一致。
@@ -39,11 +46,78 @@ def frames_identical(before: Any, after: Any) -> bool:
     return bool(before) and bool(after) and before == after
 
 
-def _decode(data_url: str):
+def _decode(data_url: str, mode: str = "RGB"):
     from PIL import Image
 
     raw = base64.b64decode(str(data_url).split(",", 1)[-1])
-    return Image.open(io.BytesIO(raw)).convert("RGB")
+    return Image.open(io.BytesIO(raw)).convert(mode)
+
+
+def luma_grid(data_url: Any) -> Optional[bytes]:
+    """把截图缩成 GRID_COLS×GRID_ROWS 的灰度网格 bytes；失败返回 None（不抛）。
+
+    只做亮度采样，不保留色彩；用来替代「全图解码 + 全图差分」做变化快判。
+    """
+    if not data_url:
+        return None
+    try:
+        from PIL import Image
+
+        image = _decode(data_url, "L").resize((GRID_COLS, GRID_ROWS), Image.BILINEAR)
+        return image.tobytes()
+    except Exception:
+        return None
+
+
+def compare_grid(before: Any, after: Any, threshold: int = GRID_THRESHOLD,
+                 size: Optional[tuple] = None) -> Optional[Dict[str, Any]]:
+    """两个 luma_grid 的逐格亮度对比（纯函数）。
+
+    任一采样格亮度差 > threshold 即判变化；``rect`` 是差异格的包围框
+    ``[x, y, w, h]``。传 ``size=(宽, 高)`` 时按比例映射回原图坐标，否则返回
+    网格坐标。输入缺失、长度不符或非法时返回 None（不猜）。
+    """
+    if not before or not after:
+        return None
+    expected = GRID_COLS * GRID_ROWS
+    if len(before) != expected or len(after) != expected:
+        return None
+    try:
+        threshold = int(threshold)
+    except Exception:
+        return None
+    min_x, min_y = GRID_COLS, GRID_ROWS
+    max_x = max_y = -1
+    for index, (a, b) in enumerate(zip(before, after)):
+        diff = a - b
+        if diff > threshold or -diff > threshold:
+            y, x = divmod(index, GRID_COLS)
+            if x < min_x:
+                min_x = x
+            if x > max_x:
+                max_x = x
+            if y < min_y:
+                min_y = y
+            if y > max_y:
+                max_y = y
+    if max_x < 0:
+        return {"changed": False, "rect": None}
+    grid_w = max_x - min_x + 1
+    grid_h = max_y - min_y + 1
+    if isinstance(size, (tuple, list)) and len(size) == 2:
+        try:
+            width, height = int(size[0]), int(size[1])
+        except Exception:
+            width = height = 0
+        if width > 0 and height > 0:
+            scale_x = width / float(GRID_COLS)
+            scale_y = height / float(GRID_ROWS)
+            return {"changed": True, "rect": [
+                int(min_x * scale_x), int(min_y * scale_y),
+                max(1, int(round(grid_w * scale_x))),
+                max(1, int(round(grid_h * scale_y))),
+            ]}
+    return {"changed": True, "rect": [min_x, min_y, grid_w, grid_h]}
 
 
 def changed_ratio(
