@@ -23,7 +23,7 @@ python -m PyInstaller --noconfirm --clean packaging\AI-Desktop-Pet.spec
 - `dist\AI-Desktop-Pet\_internal\`（PySide6、pywin32、PyMuPDF、sherpa-onnx、`pets/`、`models/`）
 - `dist\AI-Desktop-Pet-0.2.0-win64.zip`（由 `build.ps1` 生成）
 
-本次实测（2026-12-19，v1.0.40）：onedir，**2538 个文件、约 839 MB**（含 229 MB 转写模型与 PySide6；`app.timing` / `app.pet_state` / `app.point_overlay` / `app.decide` / `app.demo_mode` / `app.data_notice` 均在 PYZ 归档内，不新增独立文件）；裁剪掉未使用的 torch/pandas/scipy/numba 等后从 1.4 GB 降下来。启动入口是窗口程序，不弹控制台。zip 用 7-Zip `-mx=1 -mmt=on` 生成，**约 450 MB**（471,865,972 字节，压缩 6.9 秒）；EXE sha256 `e30b180ea2087aa922523db43d8a46debac6717515faa15464ab0d3225399e8c`。打包后启动实测两次 2.23 秒 / 2.48 秒（到界面可见，临时 LOCALAPPDATA），窗口级真启动冒烟 PASS（主窗口「小伴语音对话」「AI Desktop Pet」出现、无错误对话框）；包内 config 继承上一版且 `api_key` 为空。
+本次实测（2026-12-20，v1.0.41）：onedir，**2538 个文件、约 839 MB**（含 229 MB 转写模型与 PySide6；`app.timing` / `app.pet_state` / `app.point_overlay` / `app.decide` / `app.demo_mode` / `app.data_notice` 均在 PYZ 归档内，不新增独立文件）；裁剪掉未使用的 torch/pandas/scipy/numba 等后从 1.4 GB 降下来。启动入口是窗口程序，不弹控制台。zip 用 7-Zip `-mx=1 -mmt=on` 生成，**约 450 MB**（471,869,578 字节，压缩 6.5 秒）；EXE sha256 `e232978818ab8be95c4f61e747bd162b41cd9fb6de6abc994e249ee3c7c8bbdf`。打包后启动实测两次 2.79 秒 / 2.18 秒（到界面可见，临时 LOCALAPPDATA），窗口级真启动冒烟 PASS（主窗口「小伴语音对话」「AI Desktop Pet」出现、无错误对话框）；包内 config 继承上一版且 `api_key` 为空。
 
 ## 运行布局
 
