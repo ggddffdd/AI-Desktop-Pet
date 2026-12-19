@@ -133,6 +133,9 @@ hiddenimports = [
     "app.pet_state",
     "app.point_overlay",
     "app.decide",
+    # v1.0.37：离线演示 / 数据去向说明（首启、设置页与 ChatWorker 函数内延迟导入）。
+    "app.demo_mode",
+    "app.data_notice",
     # v0.71.0 _pinyin_of 内延迟导入（from pypinyin import lazy_pinyin），
     # 静态扫描扫不到，显式收录确保进包；否则打包后 L2 拼音兜底静默失效。
     # v0.90.0 该实现从 voice.py 挪到无 Qt 的 app/text_utils.py，延迟导入方式不变。
