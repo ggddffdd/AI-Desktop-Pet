@@ -1,5 +1,20 @@
 # 更新日志
 
+## v1.0.40 — 2026-12-19 — S5 决策超时默认值按实测调大（1500 → 4500ms）
+
+S5 试点评估实测（`agnes:agnes-3.0-flash`，当前已配 Key）：1500ms 下 `plan_stale` /
+`target_present` / `step_done` 三类判断全部超时回 `unknown`；放宽到 5000ms 后分别
+2781 / 2500 / 2781ms 全部给出正确 yes/no。逻辑可用，但默认超时对常见云模型偏紧。
+
+- `app/decide.py::DEFAULT_TIMEOUT_MS` 与 `app/config.py` / `config.example.json` 的
+  `ai.decider_timeout_ms` 默认值 1500 → 4500；`ai.decider_model` 仍默认空（关闭），
+  未启用者行为不变。
+- `tests/test_decide.py` 新增回归用例：默认超时下 1.6s 的慢决策返回 yes（旧默认 1500ms
+  会超时成 `unknown`）。
+
+判据：全量 `3574 passed / 4 skipped`；新增变异脚本 `tools/mutation_check_v140.py` 1/1
+变红且还原全绿；锚点体检 740 条、失效 0。
+
 ## v1.0.39 — 2026-12-19 — 数据去向说明框置顶置前（真机实点）
 
 v1.0.38 真机实点：说明框已弹出（标题/文案/按钮「继续」「取消」都正确），但 parent=None 的

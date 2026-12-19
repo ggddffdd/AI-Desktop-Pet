@@ -87,6 +87,19 @@ class DecideTests(unittest.TestCase):
         self.assertEqual(leftover["answer"], "unknown")
         self.assertIn("API Key", leftover["reason"])
 
+    def test_default_timeout_covers_slow_decider(self):
+        # v1.0.40：默认超时 1500 → 4500ms（实测 agnes 2.5–2.8s，1.6s 的慢 provider
+        # 在旧默认 1500ms 下必超时成 unknown）。
+        from app import config as cfg
+        self.assertEqual(decide.DEFAULT_TIMEOUT_MS, 4500)
+        self.assertEqual(cfg.DEFAULTS["ai"]["decider_timeout_ms"], 4500)
+        out = decide.decide(
+            "plan_stale", {},
+            config={"ai": {"decider_model": "m"}},
+            provider=_provider({"answer": "yes", "reason": "ok"}, delay=1.6),
+        )
+        self.assertEqual(out["answer"], "yes")
+
     def test_unknown_kind(self):
         out = decide.decide("free_form", {}, provider=_provider({"answer": "yes"}))
         self.assertEqual(out["answer"], "unknown")

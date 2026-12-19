@@ -67,8 +67,9 @@ DEFAULTS = {
         "demo_mode": False,
         # v1.0.34：有界「是/否/未知」判断用的结构化决策模型（试点，默认空=关闭）。
         # 非空才启用，模型名或 "provider:model"；失败/超时一律回退 unknown。
+        # v1.0.40：默认超时 1500 → 4500ms（实测 agnes-3.0-flash 2.5–2.8s，1500ms 必超时）。
         "decider_model": "",
-        "decider_timeout_ms": 1500,
+        "decider_timeout_ms": 4500,
     },
     "pet": {
         "current": "xuegao",

@@ -19,7 +19,7 @@
     "data_notice_ack": "",
     "demo_mode": false,
     "decider_model": "",
-    "decider_timeout_ms": 1500,
+    "decider_timeout_ms": 4500,
     "_api_key_note": "Key 不写在这里：用 set_key.py 加密存到 %LOCALAPPDATA%\\AI-Desktop-Pet\\key.dat（DPAPI，仅本账户可解）"
   },
   "pet": {

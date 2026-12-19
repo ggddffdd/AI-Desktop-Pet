@@ -7,7 +7,8 @@
 
 配置（config["ai"]）：
 - ``decider_model``：默认空 = 关闭；模型名或 "provider:model"；
-- ``decider_timeout_ms``：默认 1500（硬超时由本模块自己掐，含底层重试时间）。
+- ``decider_timeout_ms``：默认 4500（v1.0.40 按真机评估从 1500 调到 4500：
+  agnes-3.0-flash 实测 2.5–2.8s，1500ms 必超时；硬超时由本模块自己掐，含底层重试时间）。
 """
 from __future__ import annotations
 
@@ -16,7 +17,7 @@ import re
 import threading
 
 KINDS = ("plan_stale", "target_present", "step_done")
-DEFAULT_TIMEOUT_MS = 1500
+DEFAULT_TIMEOUT_MS = 4500
 MAX_ANSWER_TOKENS = 80
 
 _REASONS = {
