@@ -127,6 +127,12 @@ hiddenimports = [
     "app.brain.memory_candidates",
     # v1.0.32：本地直通（chat_panel 函数内延迟导入）。
     "app.local_commands",
+    # v1.0.34：分段计时 / 桌宠活动状态 / 瞄准环 / 有界决策（多为函数内延迟导入，
+    # 显式收录防漏收：打包后静默退回无计时/无徽标/无瞄准环/无决策）。
+    "app.timing",
+    "app.pet_state",
+    "app.point_overlay",
+    "app.decide",
     # v0.71.0 _pinyin_of 内延迟导入（from pypinyin import lazy_pinyin），
     # 静态扫描扫不到，显式收录确保进包；否则打包后 L2 拼音兜底静默失效。
     # v0.90.0 该实现从 voice.py 挪到无 Qt 的 app/text_utils.py，延迟导入方式不变。
