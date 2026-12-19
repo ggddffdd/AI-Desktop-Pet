@@ -68,7 +68,9 @@ def needs_notice(config) -> bool:
         from . import config as cfg
         provider = provider_of(config)
         _source, state = cfg.api_key_status(provider)
-        return state == "已配置" and not is_acknowledged(config, provider)
+        # v1.0.38：api_key_status 的已配置状态带后缀（「已配置（51 字符）」），
+        # 不能用 == "已配置" 判等（真机实点发现老配置升级后永远不弹说明框）。
+        return str(state).startswith("已配置") and not is_acknowledged(config, provider)
     except Exception:
         return False
 

@@ -1,5 +1,17 @@
 # 更新日志
 
+## v1.0.38 — 2026-12-19 — 数据去向说明触发判据修正（真机实点）
+
+v1.0.37 真机实点发现：`cfg.api_key_status()` 的已配置状态带后缀（「已配置（51 字符）」），
+而 `data_notice.needs_notice()` 用 `state == "已配置"` 判等 → 已配置 Key 的机器（老配置升级后）
+启动时永远不弹「数据去向说明」。
+
+- `app/data_notice.py::needs_notice` 改为 `str(state).startswith("已配置")`。
+- `tests/test_demo_and_notice.py` 改用真实状态串「已配置（51 字符）」加回归用例；
+  新增 `tools/mutation_check_v138.py`（退回精确判等必红）。
+
+判据：全量 `3572 passed / 4 skipped`；变异 1/1 变红且还原全绿；锚点 738 条、失效 0。
+
 ## v1.0.37 — 2026-12-19 — S6：离线演示模式 + 首次启用云模型的数据去向说明
 
 方案里 S6 剩余的两项可选能力落地（默认不改变原有行为）：

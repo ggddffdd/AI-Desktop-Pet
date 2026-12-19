@@ -96,9 +96,12 @@ class DataNoticeTests(unittest.TestCase):
 
     def test_needs_notice_only_when_key_configured_and_unacked(self):
         config = {"ai": {"provider": "deepseek"}}
-        with patch("app.config.api_key_status", return_value=("Windows DPAPI 加密文件", "已配置")):
-            self.assertTrue(data_notice.needs_notice(config))
-            self.assertFalse(data_notice.needs_notice(data_notice.ack_config(config)))
+        # 真实状态串带后缀（「已配置（51 字符）」）——v1.0.38 回归用例
+        for state in ("已配置", "已配置（51 字符）"):
+            with patch("app.config.api_key_status",
+                       return_value=("Windows DPAPI 加密文件", state)):
+                self.assertTrue(data_notice.needs_notice(config), state)
+                self.assertFalse(data_notice.needs_notice(data_notice.ack_config(config)))
         with patch("app.config.api_key_status", return_value=("未配置", "未配置")):
             self.assertFalse(data_notice.needs_notice(config))
 
