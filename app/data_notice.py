@@ -99,22 +99,44 @@ def mark_ack(config, provider=None) -> bool:
         return False
 
 
+def _build_notice_box(parent, config):
+    """构造数据去向说明框（不分 Qt 事件循环地配置好置顶/模态/按钮文字）。
+
+    v1.0.39：真机实点发现 parent=None 的 QMessageBox 会落在用户其它应用窗口
+    后面（用户看不见）；这里钉成 ApplicationModal + WindowStaysOnTopHint，
+    并在 exec 前显式 raise_/activateWindow。
+    """
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QMessageBox
+
+    box = QMessageBox(parent)
+    box.setWindowTitle("数据去向说明")
+    box.setText(notice_text(config))
+    box.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+    yes = box.button(QMessageBox.StandardButton.Yes)
+    no = box.button(QMessageBox.StandardButton.No)
+    if yes is not None:
+        yes.setText("继续")
+    if no is not None:
+        no.setText("取消")
+    box.setDefaultButton(QMessageBox.StandardButton.No)
+    box.setWindowModality(Qt.WindowModality.ApplicationModal)
+    box.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
+    return box
+
+
 def confirm_notice(parent, config, provider=None) -> bool:
     """弹「数据去向说明」框；点「继续」返回 True，取消或异常返回 False。"""
     try:
+        from PySide6.QtCore import QTimer
         from PySide6.QtWidgets import QMessageBox
 
-        box = QMessageBox(parent)
-        box.setWindowTitle("数据去向说明")
-        box.setText(notice_text(config))
-        box.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
-        yes = box.button(QMessageBox.StandardButton.Yes)
-        no = box.button(QMessageBox.StandardButton.No)
-        if yes is not None:
-            yes.setText("继续")
-        if no is not None:
-            no.setText("取消")
-        box.setDefaultButton(QMessageBox.StandardButton.No)
+        box = _build_notice_box(parent, config)
+        box.show()
+        box.raise_()
+        box.activateWindow()
+        QTimer.singleShot(100, box.raise_)
+        QTimer.singleShot(100, box.activateWindow)
         return box.exec() == QMessageBox.StandardButton.Yes
     except Exception:
         return False

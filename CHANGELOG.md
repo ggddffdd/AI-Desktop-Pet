@@ -1,5 +1,18 @@
 # 更新日志
 
+## v1.0.39 — 2026-12-19 — 数据去向说明框置顶置前（真机实点）
+
+v1.0.38 真机实点：说明框已弹出（标题/文案/按钮「继续」「取消」都正确），但 parent=None 的
+QMessageBox 落在用户其它应用窗口后面（截图里只看得到别的应用），鼠标点不到、用户看不见。
+
+- `app/data_notice.py` 拆出 `_build_notice_box()`：`ApplicationModal` + `WindowStaysOnTopHint`，
+  按钮文字「继续」/「取消」、默认「取消」；`confirm_notice()` 在 `exec()` 前显式
+  `show()/raise_()/activateWindow()` 并 100ms 后再 raise/activate。
+- `tests/test_demo_and_notice.py` 新增弹框属性用例（模态、置顶、按钮文字、默认按钮）；
+  新增 `tools/mutation_check_v139.py`（去掉置顶必红）。
+
+判据：全量 `3573 passed / 4 skipped`；变异 1/1 变红且还原全绿；锚点 739 条、失效 0。
+
 ## v1.0.38 — 2026-12-19 — 数据去向说明触发判据修正（真机实点）
 
 v1.0.37 真机实点发现：`cfg.api_key_status()` 的已配置状态带后缀（「已配置（51 字符）」），

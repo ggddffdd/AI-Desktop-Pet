@@ -109,6 +109,23 @@ class DataNoticeTests(unittest.TestCase):
         self.assertIs(cfg.DEFAULTS["ai"]["demo_mode"], False)
         self.assertEqual(cfg.DEFAULTS["ai"]["data_notice_ack"], "")
 
+    def test_notice_box_is_modal_topmost_with_continue_button(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QApplication
+        app = QApplication.instance() or QApplication([])
+        box = data_notice._build_notice_box(None, {"ai": {"provider": "deepseek"}})
+        try:
+            self.assertEqual(box.windowTitle(), "数据去向说明")
+            self.assertEqual(box.windowModality(), Qt.WindowModality.ApplicationModal)
+            self.assertTrue(box.windowFlags() & Qt.WindowType.WindowStaysOnTopHint)
+            self.assertIn("DeepSeek", box.text())
+            self.assertEqual(box.button(box.StandardButton.Yes).text(), "继续")
+            self.assertEqual(box.button(box.StandardButton.No).text(), "取消")
+            self.assertEqual(box.defaultButton(), box.button(box.StandardButton.No))
+        finally:
+            box.deleteLater()
+            app.processEvents()
+
 
 if __name__ == "__main__":
     unittest.main()
