@@ -331,7 +331,14 @@ class ChatWorker(QThread):
         抽成方法只为让评测器能接管（录制/回放），生产路径与抽出前逐字等价：
         stream 走 SSE 并透传增量；否则一次性请求。两种情况都返回完整
         assistant 消息（含 tool_calls），调用方逻辑不变。
+
+        v1.0.37：离线演示模式（ai.demo_mode）直接返回本地假模型消息——不联网、
+        不产生 tool_calls，任何动作仍走确认闸门。
         """
+        from . import demo_mode
+        demo = demo_mode.demo_message(messages, self.config)
+        if demo is not None:
+            return demo
         if use_stream:
             message = call_api_stream(
                 self.config,
@@ -781,7 +788,10 @@ class ChatWorker(QThread):
                         )
                     except Exception:
                         pass
-            if system_cfg.get("enable_intent_recognition", False):
+            # v1.0.37：离线演示模式不跑意图分类（分类器也要联网、要 Key）。
+            from . import demo_mode
+            demo_on = demo_mode.is_enabled(self.config)
+            if system_cfg.get("enable_intent_recognition", False) and not demo_on:
                 user_text = _latest_user_text(messages)
                 if user_text:
                     history = messages[:-1]

@@ -539,6 +539,9 @@ class SettingsPanel(QDialog):
 
         self.stream_check = QCheckBox("流式输出（SSE，逐字显示）")
         form.addRow("", self.stream_check)
+        self.demo_check = QCheckBox("离线演示模式（不配 Key，用本地假模型 + 本地只读信息回一轮）")
+        self.demo_check.setToolTip("开启后不连接任何云模型；任何动作仍走现有确认框。")
+        form.addRow("", self.demo_check)
 
         key_widget = QWidget()
         key_row = QHBoxLayout(key_widget)
@@ -1492,6 +1495,7 @@ class SettingsPanel(QDialog):
         self.proxy_edit.setText(str(ai.get("proxy", "")))
         self.timeout_spin.setValue(int(ai.get("timeout", 60) or 60))
         self.stream_check.setChecked(bool(ai.get("stream", True)))
+        self.demo_check.setChecked(bool(ai.get("demo_mode", False)))
 
         pricing = ai.get("pricing", {}) if isinstance(ai.get("pricing"), dict) else {}
         self.currency_combo.setCurrentText(str(pricing.get("currency", "CNY")))
@@ -1800,10 +1804,23 @@ class SettingsPanel(QDialog):
             QMessageBox.warning(self, "API Key", "Key 不能为空。")
             return
         try:
+            from . import data_notice
+            if not data_notice.is_acknowledged(self.config, provider):
+                if not data_notice.confirm_notice(self, self.config, provider):
+                    return
+        except Exception:
+            pass
+        try:
             cfg.save_provider_key(provider, key)
         except Exception as exc:
             QMessageBox.critical(self, "保存失败", f"无法加密保存 Key：{exc}")
             return
+        try:
+            from . import data_notice
+            data_notice.mark_ack(self.config, provider)
+            cfg.save(data_notice.ack_config(cfg.load(), provider))
+        except Exception:
+            pass
         self._refresh_key_status()
         note = f"已加密保存 {label} 的 Key，下一条消息生效。"
         env_name = providers.env_name(provider)
@@ -1989,6 +2006,7 @@ class SettingsPanel(QDialog):
                 "proxy": proxy,
                 "timeout": int(self.timeout_spin.value()),
                 "stream": bool(self.stream_check.isChecked()),
+                "demo_mode": bool(self.demo_check.isChecked()),
                 "pricing": {
                     "currency": self.currency_combo.currentText(),
                     "input_cache_hit": float(self.price_hit_spin.value()),

@@ -126,19 +126,33 @@ class FirstRunDialogTests(unittest.TestCase):
         dialog.key_edit.setText("sk-test")
         with patch(
             "app.first_run.cfg.save_protected_key", return_value="key.dat"
-        ) as save:
+        ) as save, patch("app.data_notice.confirm_notice", return_value=True) as notice:
             dialog._start()
+            notice.assert_called_once()
             save.assert_called_once_with("sk-test")
         self.assertEqual(dialog.result(), QDialog.DialogCode.Accepted)
         self.assertEqual(dialog.key_edit.text(), "")
         self.assertIn("DPAPI", dialog.status.text())
+        # v1.0.37：确认后写入数据去向确认标记
+        self.assertEqual(self._saved_config()["ai"]["data_notice_ack"], "deepseek")
+
+    def test_key_not_saved_when_data_notice_declined(self):
+        dialog = self._dialog()
+        dialog.key_edit.setText("sk-test")
+        with patch("app.first_run.cfg.save_protected_key") as save, \
+             patch("app.data_notice.confirm_notice", return_value=False):
+            dialog._start()
+            save.assert_not_called()
+        self.assertNotEqual(dialog.result(), QDialog.DialogCode.Accepted)
+        self.assertIn("未确认数据去向", dialog.status.text())
 
     def test_key_save_failure_keeps_dialog_open(self):
         dialog = self._dialog()
         dialog.key_edit.setText("sk-test")
         with patch(
             "app.first_run.cfg.save_protected_key", side_effect=OSError("denied")
-        ), patch("app.first_run.QMessageBox.warning") as warning:
+        ), patch("app.data_notice.confirm_notice", return_value=True), \
+             patch("app.first_run.QMessageBox.warning") as warning:
             dialog._start()
             warning.assert_called_once()
         self.assertNotEqual(dialog.result(), QDialog.DialogCode.Accepted)

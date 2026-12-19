@@ -89,7 +89,7 @@ class FirstRunDialog(QDialog):
 
         hint = QLabel(
             "没有 Key 也可以先使用本地窗口、文件搜索、OCR、提醒和任务记录；"
-            "需要模型回答时再到「设置 → AI」填写。"
+            "需要模型回答时再到「设置 → AI」填写，或勾选「离线演示模式」用本地假模型看一轮。"
         )
         hint.setWordWrap(True)
         hint.setStyleSheet(ui_theme.muted_label_style())
@@ -150,9 +150,19 @@ class FirstRunDialog(QDialog):
             except Exception:
                 # 审计写不进去不能反过来把已经落盘的档案说成失败。
                 pass
-        # 2) Key（可选）。
+        # 2) Key（可选）。v1.0.37：首次启用云模型先看数据去向说明，需明确点「继续」。
         key = self.key_edit.text().strip()
         if key:
+            try:
+                from . import data_notice
+                if not data_notice.confirm_notice(self, after):
+                    self.status.setText("未确认数据去向，Key 没有保存。")
+                    return
+                after = data_notice.ack_config(after)
+                cfg.save(after)
+            except Exception as exc:
+                QMessageBox.warning(self, "数据去向说明", f"未保存：{exc}")
+                return
             try:
                 cfg.save_protected_key(key)
             except Exception as exc:

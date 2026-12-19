@@ -421,6 +421,16 @@ def main():
     if not primary:
         return 0
 
+    # v1.0.37：已有云模型 Key 但还没确认过数据去向（老配置/升级后）→ 启动先展示一次；
+    # 点「继续」写入确认标记，点「取消」则不写（下次启动再提醒）。
+    try:
+        from app import data_notice
+        if data_notice.needs_notice(conf) and data_notice.confirm_notice(None, conf):
+            conf = data_notice.ack_config(conf)
+            cfg.save(conf)
+    except Exception:
+        _log_swallowed("data_notice_startup")
+
     # A persisted opt-in should survive a missing menu key (for example after
     # a profile migration). The default is off, so no registry write happens
     # unless the user enabled the Explorer integration in Settings.

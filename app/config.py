@@ -61,6 +61,10 @@ DEFAULTS = {
         },
         "request_budget": 0.0,
         "session_budget": 0.0,
+        # v1.0.37：首次启用云模型时的数据去向确认（存已确认的 provider 名，空=未确认）。
+        "data_notice_ack": "",
+        # v1.0.37：离线演示模式（不配 Key、不联网，本地假模型 + 本地只读观察回一轮）。
+        "demo_mode": False,
         # v1.0.34：有界「是/否/未知」判断用的结构化决策模型（试点，默认空=关闭）。
         # 非空才启用，模型名或 "provider:model"；失败/超时一律回退 unknown。
         "decider_model": "",

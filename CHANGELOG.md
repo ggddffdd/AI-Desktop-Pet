@@ -1,5 +1,25 @@
 # 更新日志
 
+## v1.0.37 — 2026-12-19 — S6：离线演示模式 + 首次启用云模型的数据去向说明
+
+方案里 S6 剩余的两项可选能力落地（默认不改变原有行为）：
+
+- **离线演示模式**（`app/demo_mode.py` + `ChatWorker._call_model` 接线 + 设置页开关）：
+  `ai.demo_mode=true` 时 `_call_model` 返回本地假模型消息（`{"role":"assistant","content":...}`，
+  无 `tool_calls`），不联网、不读 Key，也不跑意图分类；回复里带一段本地只读观察（时间/系统/内存/前台窗口）。
+  因为不产生 `tool_calls`，任何动作仍走现有确认闸门。设置页「AI」新增「离线演示模式」勾选框
+  （保存字段 `ai.demo_mode`，默认关）。
+- **数据去向说明**（`app/data_notice.py` + 首启 / 设置页 / 启动接线）：
+  - 文案列出内容会发给哪个服务商（取 `ai.provider` 与 `ai.base_url`）以及发送的五类内容
+    （对话文字、附加文件、选区截图/OCR、语音转写、窗口标题/进程名），并注明 Key 走 DPAPI、不写 config.json。
+  - 确认标记 `ai.data_notice_ack`（存已确认的 provider，换服务商要重新确认，默认空）。
+  - 首启向导填 Key 时、设置页「设置/更换 Key」时先弹说明框，「继续」才保存 Key 并写标记，
+    「取消」不保存；启动时若已有 Key 但未确认（老配置/升级后）展示一次，点「继续」后落盘。
+
+判据：新增 `tests/test_demo_and_notice.py`（9 条）并改 `tests/test_config_first_run.py`
+（新增「未确认数据去向不保存 Key」用例）；全量 `3572 passed / 4 skipped`；新增变异脚本
+`tools/mutation_check_v137.py` 3/3 变红且还原全绿；锚点体检 737 条、失效 0。
+
 ## v1.0.36 — 2026-12-19 — 瞄准环高 DPI 坐标修正（真机视觉补验）
 
 v1.0.35 真机视觉补验：桌宠 done 绿环 3 秒自动回落 idle 目视通过（0.6 秒在、4.6 秒已消失）；
