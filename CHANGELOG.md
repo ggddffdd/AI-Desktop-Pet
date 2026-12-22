@@ -1,5 +1,15 @@
 # 更新日志
 
+## v1.0.46 — 2026-12-23 — P5 本地 VLM 定位评估记录（未接入）
+
+Opensky 借鉴最后一项（研究项）：探测本机无 Ollama / LM Studio 运行器、`%USERPROFILE%\.ollama\models`
+0 个模型文件，缺少本地 VLM 运行前提；记录现状本地定位基线（UIA `read_ui_tree`、OCR
+`find_text_on_screen`、执行期 `click_text_in_window`）与再评估条件，**不引入新依赖、不改代码**。
+详见 `docs/EVALUATION.md`「2026-12-23 P5 本地 VLM 定位评估」。
+
+判据：无代码改动（仅文档）；锚点体检 753 条、失效 0；全量测试同 v1.0.45（除 1 条环境性联网
+SSLError 的 `test_web_tools…live_search_and_fetch` 外全通过，skipped=4）。
+
 ## v1.0.45 — 2026-12-23 — P2 高危动作确认框不认语音批准（Opensky 借鉴）
 
 - `app/voice_control.py`：`voice_allowed_for_action(action_name, config)`（高危默认不认语音，

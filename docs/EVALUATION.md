@@ -207,3 +207,15 @@ Chromium 真诊断给四条退路。#30（页面元素点击+填写）在**工�
 3. 副作用失败后先记录结果，再决定是否撤销，不自动重试；
 4. 将结果回填本表，并把关键证据追加到 `BASELINE.md`；
 5. 50 条全部完成前，不报告“50/50 通过”；当前 41 PASS / 7 PARTIAL / 0 FAIL / 2 BLOCKED。
+
+## 2026-12-23 P5 本地 VLM 定位评估（Opensky 借鉴；未接入）
+
+- **目标**：评估 Opensky 式「Ollama + 本地小 VLM」做截图/控件定位，是否值得给小伴加一条不传屏幕的本地视觉通道。
+- **探测结果（本机，2026-12-23）**：`ollama` / `lmstudio` 不在 PATH；`%USERPROFILE%\.ollama\models` 下 0 个模型文件
+  （`manifests-v2` 为空），本机未安装本地 VLM 运行器；项目内也无本地 VLM 依赖（`provider_adapter.vision_model_for`
+  只做云端视觉模型名解析，本地定位只有 OCR rapid/windows + UIA）。
+- **现状基线（已有的本地定位能力）**：`read_ui_tree` UIA 控件树（含 rect）、`find_text_on_screen` 多倍 OCR 定位
+  （`screen_text.scan/locate`）、`click_text_in_window` 执行期 OCR 定位；云端视觉走当前 provider。
+- **结论**：前置条件不满足（缺本地 VLM 运行器与模型，需另装 Ollama 并下载约 1.9GB 模型），本轮**不接入**、
+  不改代码、不加依赖；保留为后续可选研究项。**再评估条件**：本机装有 Ollama / LM Studio 且缓存了视觉小模型，
+  或用户明确要求下载模型做准确率/耗时对比评测（对照 UIA、OCR、云端视觉三条基线）。
