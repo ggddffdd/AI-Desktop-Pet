@@ -96,6 +96,9 @@ DEFAULTS = {
         # v0.45.0 语音控制面：启动后自动打开麦克风（需先启用语音输入）；
         # 确认框等待多少秒没有回应就按拒绝处理（0 = 一直等）。
         "voice_autostart": False,
+        # v1.0.45（Opensky 借鉴）：高危动作的确认框默认不认语音批准（需鼠标点击或按键）；
+        # 置 true 可恢复旧行为（语音「可以/不行」对高危也生效）。
+        "voice_approve_high_risk": False,
         "confirm_timeout_seconds": 90,
         # 免费朗读通道（edge-tts）多少秒没出音频就回退 DeepSeek 朗读；0 = 一直等。
         "edge_tts_timeout_seconds": 8,

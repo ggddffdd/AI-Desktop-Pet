@@ -207,6 +207,26 @@ _ALERT_MARKERS = (
 )
 
 
+def voice_allowed_for_action(action_name, config=None):
+    """v1.0.45（Opensky 借鉴）：高危动作的确认框默认不认语音批准，必须鼠标点击或按键。
+
+    低风险动作保持语音可用；``system.voice_approve_high_risk=true`` 可放宽为允许
+    （默认 False）。拿不准风险级别时按高危保守处理。
+    """
+    try:
+        from . import capabilities
+        high = bool(capabilities.is_high_risk(action_name))
+    except Exception:
+        high = True
+    if not high:
+        return True
+    try:
+        system = (config or {}).get("system", {}) if isinstance(config, dict) else {}
+        return bool(system.get("voice_approve_high_risk", False))
+    except Exception:
+        return False
+
+
 class ConfirmGate:
     """当前打开的确认框登记簿。
 
@@ -222,15 +242,23 @@ class ConfirmGate:
         self._reasons = {}
         self._counter = 0
 
-    def begin(self, spoken_text, closer=None):
+    def begin(self, spoken_text, closer=None, voice_allowed=True):
         self._counter += 1
         token = self._counter
         self._active[token] = {
             "spoken": str(spoken_text or ""),
             "closer": closer,
+            "voice_allowed": bool(voice_allowed),
         }
         self._order.append(token)
         return token
+
+    def voice_allowed(self, token):
+        """该确认框是否允许语音应答（默认 True，兼容旧调用）。"""
+        entry = self._active.get(token)
+        if not entry:
+            return True
+        return bool(entry.get("voice_allowed", True))
 
     @property
     def latest(self):

@@ -33,7 +33,7 @@ MUTATIONS = [
     {
         "name": "B. 确认框弹出不登记（语音/超时/停止都关不了框）",
         "file": "main.py",
-        "old": '        token = confirm_gate.begin(spoken, _confirmation_closer(box, is_dialog))\n',
+        "old": '        token = confirm_gate.begin(\n            spoken, _confirmation_closer(box, is_dialog), voice_allowed=voice_allowed\n        )\n',
         "new": '        token = 0  # MUTATION\n',
         "tests": [f"{T}.ConfirmArmTests.test_dialog_variant_uses_accept_reject",
                   f"{T}.ConfirmArmTests.test_voice_yes_closes_as_approved"],

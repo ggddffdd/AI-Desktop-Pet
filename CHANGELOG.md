@@ -1,5 +1,19 @@
 # 更新日志
 
+## v1.0.45 — 2026-12-23 — P2 高危动作确认框不认语音批准（Opensky 借鉴）
+
+- `app/voice_control.py`：`voice_allowed_for_action(action_name, config)`（高危默认不认语音，
+  `system.voice_approve_high_risk=true` 可放宽；取不到风险信息按高危保守）；`ConfirmGate.begin(..., voice_allowed=True)`
+  记录标记、`ConfirmGate.voice_allowed(token)` 查询（默认 True 兼容旧调用）。
+- `main.py`：`_arm_confirmation(..., voice_allowed=True)` 透传；`on_voice_transcript` 在 token
+  不允许语音时只提示「这一项风险较高，需要你亲手用鼠标点「允许」或按键盘确认，语音应答不生效。」
+  且不关框；`ask_confirmation` 计算 `voice_ok`，高危弹框（含 4 个文本输入确认分支）的文案与登记同步；
+  低风险动作保持语音可用；计划确认框不变。
+- 开关 `system.voice_approve_high_risk` 默认 False（收紧；置 true 恢复旧行为）。
+- 判据：新增 `tests/test_voice_high_risk_confirm.py` 8 条、`tools/mutation_check_v145.py` 3/3
+  变红还原全绿；锚点体检 753 条、失效 0；全量 3608 条里 3607 通过 + 1 条环境相关联网测试失败
+  （`test_web_tools…live_search_and_fetch` SSLError，与改动无关），skipped=4。
+
 ## v1.0.44 — 2026-12-23 — P3 本地快捷口令扩充（Opensky 内置命令对照）
 
 - `app/local_commands.py`：`_INSTANT_COMBOS` 增加 `alt+left` / `alt+right` / `ctrl+b` / `ctrl+l`；

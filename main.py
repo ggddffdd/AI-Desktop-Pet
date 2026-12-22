@@ -480,9 +480,11 @@ def main():
         tail = f"{seconds} 秒内没有回应按「不允许」处理。" if seconds > 0 else ""
         return f"\n\n语音：直接说「可以」或「不行」。{tail}"
 
-    def _arm_confirmation(box, spoken, is_dialog):
+    def _arm_confirmation(box, spoken, is_dialog, voice_allowed=True):
         """弹框前登记：朗读待确认内容 + 启动超时（到点默认拒绝）。返回登记号。"""
-        token = confirm_gate.begin(spoken, _confirmation_closer(box, is_dialog))
+        token = confirm_gate.begin(
+            spoken, _confirmation_closer(box, is_dialog), voice_allowed=voice_allowed
+        )
         if voice_bar.listening_mode:
             voice_bar.speak_confirmation(spoken)
         seconds = voice_control.confirmation_timeout_seconds(cfg.load())
@@ -1026,6 +1028,12 @@ def main():
             # 由它自己的停止判定处理；停止链路会把确认框一并关掉。
             answer = voice_control.classify_confirm_answer(text)
             if answer:
+                # v1.0.45（Opensky 借鉴）：高危动作的确认框不认语音批准，只认亲手点击/按键。
+                if not confirm_gate.voice_allowed(token):
+                    deny = "这一项风险较高，需要你亲手用鼠标点「允许」或按键盘确认，语音应答不生效。"
+                    chat.append_status("🎙 " + deny)
+                    voice_bar.show_status(deny)
+                    return
                 approved = answer == "yes"
                 confirm_gate.resolve(token, approved, "voice")
                 verdict = "允许" if approved else "不允许"
@@ -1979,7 +1987,8 @@ def main():
             worker.start()
             worker.start_timeout()
 
-        def confirm_text_entry(action_label, text, title, instruction, confirm_label):
+        def confirm_text_entry(action_label, text, title, instruction, confirm_label,
+                               voice_allowed=True):
             dialog = QDialog(None if voice_bar.listening_mode else chat)
             dialog.setWindowTitle(title)
             dialog.setWindowModality(Qt.WindowModality.ApplicationModal)
@@ -2013,8 +2022,14 @@ def main():
             dialog.activateWindow()
             QTimer.singleShot(100, dialog.raise_)
             QTimer.singleShot(100, dialog.activateWindow)
-            spoken = f"小伴请求{title}：{action_label}。内容显示在窗口里。可以说「可以」或「不行」。"
-            entry_token = _arm_confirmation(dialog, spoken, True)
+            if voice_allowed:
+                spoken = f"小伴请求{title}：{action_label}。内容显示在窗口里。可以说「可以」或「不行」。"
+            else:
+                spoken = (
+                    f"小伴请求{title}：{action_label}。这一步风险较高，内容显示在窗口里；"
+                    "请用鼠标点确认按钮或按键盘确认，语音应答不生效。"
+                )
+            entry_token = _arm_confirmation(dialog, spoken, True, voice_allowed=voice_allowed)
             try:
                 accepted = dialog.exec() == QDialog.DialogCode.Accepted
             finally:
@@ -2111,29 +2126,33 @@ def main():
             )
             value = details.get("value")
             box_reason = ""
+            # v1.0.45：高危动作确认框不认语音批准（可在 config 用 voice_approve_high_risk 放开）。
+            voice_ok = voice_control.voice_allowed_for_action(name, cfg.load())
             if name == "type_text" and isinstance(value, dict):
                 answer = QMessageBox.StandardButton.Yes if confirm_text_entry(
                     action_label, value.get("text", ""), "确认输入到记事本",
                     "请核对目标和完整文字；只有确认后才会输入。" + plan_note, "确认输入",
+                    voice_allowed=voice_ok,
                 ) else QMessageBox.StandardButton.No
             elif name == "create_text_file" and isinstance(value, dict):
                 answer = QMessageBox.StandardButton.Yes if confirm_text_entry(
                     action_label, value.get("content", ""), "确认创建文档",
                     "请核对文件名和完整内容；只有确认后才会创建文件。" + plan_note, "创建文件",
+                    voice_allowed=voice_ok,
                 ) else QMessageBox.StandardButton.No
             elif name == "browser_fill" and isinstance(value, dict):
                 answer = QMessageBox.StandardButton.Yes if confirm_text_entry(
                     action_label, value.get("text", ""), "确认填写网页表单",
                     "请核对目标控件和完整填写内容；只有确认后才会填入。"
                     "不会自动提交表单；密码、文件、隐藏控件会被拒绝。" + plan_note,
-                    "确认填写",
+                    "确认填写", voice_allowed=voice_ok,
                 ) else QMessageBox.StandardButton.No
             elif name == "clipboard_write" and isinstance(value, dict):
                 answer = QMessageBox.StandardButton.Yes if confirm_text_entry(
                     action_label, value.get("text", ""), "确认写入剪贴板",
                     "请核对完整文字。确认后会覆盖当前剪贴板文本；"
                     "不会读取或上传剪贴板原有内容。" + plan_note,
-                    "覆盖剪贴板",
+                    "覆盖剪贴板", voice_allowed=voice_ok,
                 ) else QMessageBox.StandardButton.No
             else:
                 box = QMessageBox(None if voice_bar.listening_mode else chat)
@@ -2163,9 +2182,10 @@ def main():
                     f"小伴请求执行：{action_label}。"
                     + ("这一步风险较高。" if high_risk_step else "")
                     + elevation_spoken
-                    + "可以说「可以」或「不行」。"
+                    + ("可以说「可以」或「不行」。" if voice_ok else
+                       "这一步需要你亲手用鼠标点允许或按键盘确认，语音应答不生效。")
                 )
-                confirm_token = _arm_confirmation(box, spoken, False)
+                confirm_token = _arm_confirmation(box, spoken, False, voice_allowed=voice_ok)
                 answer = box.exec()
                 box_reason = _settle_confirmation(confirm_token)
             try:

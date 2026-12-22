@@ -40,6 +40,7 @@
     "enable_continuous_voice": true,
     "continuous_listen_seconds": 15,
     "voice_autostart": false,
+    "voice_approve_high_risk": false,
     "confirm_timeout_seconds": 90,
     "edge_tts_timeout_seconds": 8,
     "enable_intent_recognition": true,
