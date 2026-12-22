@@ -140,6 +140,8 @@ class PointOverlay(QWidget):
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self._label = ""
         self._target = QRect()
+        self._mode = "target"
+        self._numbers = []
         self._fade = None
         self._hide_timer = QTimer(self)
         self._hide_timer.setSingleShot(True)
@@ -174,6 +176,8 @@ class PointOverlay(QWidget):
             self.setGeometry(box)
             self._label = str(label or "")
             self._target = target
+            self._mode = "target"
+            self._numbers = []
             self.setWindowOpacity(0.0)
             self.show()
             self.raise_()
@@ -183,11 +187,57 @@ class PointOverlay(QWidget):
         except Exception:
             return False
 
+    def show_numbers(self, items, duration_ms=20000):
+        """v1.0.43：给多个控件画编号徽标（items：``[{"n": 1, "rect": [l,t,r,b]}, ...]`` 物理像素）。"""
+        try:
+            entries = []
+            for item in items or []:
+                if not isinstance(item, dict):
+                    continue
+                rect = item.get("rect")
+                if not (isinstance(rect, (list, tuple)) and len(rect) == 4):
+                    continue
+                left, top, right, bottom = (int(v) for v in rect)
+                if right <= left or bottom <= top:
+                    continue
+                lx, ly, lw, lh = _physical_to_logical(left, top, right - left, bottom - top)
+                entries.append((int(item.get("n") or 0), QRect(lx, ly, max(1, lw), max(1, lh))))
+            if not entries:
+                return False
+            union = QRect(entries[0][1])
+            for _n, rect in entries[1:]:
+                union = union.united(rect)
+            self.setGeometry(union.adjusted(-10, -10, 10, 10))
+            self._mode = "numbers"
+            self._numbers = entries
+            self._label = ""
+            self.setWindowOpacity(0.0)
+            self.show()
+            self.raise_()
+            self._fade_to(1.0, 120)
+            self._hide_timer.start(max(50, int(duration_ms or 20000)))
+            return True
+        except Exception:
+            return False
+
+    def hide_numbers(self):
+        """v1.0.43：立即收起编号（「隐藏编号」/ 切窗口失效）。"""
+        try:
+            self._hide_timer.stop()
+            self._stop_fade()
+            self._numbers = []
+            self._mode = "target"
+            self.hide()
+        except Exception:
+            pass
+
     def hide_overlay(self):
         """立即收起（确认/取消/超时/异常都走这里；幂等）。"""
         try:
             self._hide_timer.stop()
             self._stop_fade()
+            self._numbers = []
+            self._mode = "target"
             self.hide()
         except Exception:
             pass
@@ -232,12 +282,46 @@ class PointOverlay(QWidget):
 
     def _begin_hide(self):
         # 停留结束：300ms 淡出后隐藏（不抢焦点、不影响确认框）。
-        self._fade_to(0.0, 300, lambda: self.hide())
+        self._fade_to(0.0, 300, self._finish_hide)
+
+    def _finish_hide(self):
+        self._numbers = []
+        self._mode = "target"
+        self.hide()
+
+    def _paint_numbers(self, painter):
+        pen = QPen(QColor(_AMBER[0], _AMBER[1], _AMBER[2], 200))
+        pen.setWidth(2)
+        fill = QColor(_AMBER[0], _AMBER[1], _AMBER[2], 28)
+        font = painter.font()
+        font.setBold(True)
+        font.setPixelSize(13)
+        painter.setFont(font)
+        for number, rect in self._numbers:
+            local = rect.translated(-self.x(), -self.y())
+            painter.setPen(pen)
+            painter.setBrush(fill)
+            painter.drawRoundedRect(local, 6, 6)
+            badge = 20
+            bx = local.left()
+            by = local.top() - badge - 2
+            if by < 0:
+                by = local.top() + 2
+            badge_rect = QRect(bx, by, badge, badge)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(_AMBER[0], _AMBER[1], _AMBER[2], 245))
+            painter.drawEllipse(badge_rect)
+            painter.setPen(QColor(30, 24, 10, 255))
+            painter.drawText(badge_rect, Qt.AlignmentFlag.AlignCenter, str(number))
 
     def paintEvent(self, event):
         try:
             painter = QPainter(self)
             painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            if self._mode == "numbers" and self._numbers:
+                self._paint_numbers(painter)
+                painter.end()
+                return
             pen = QPen(QColor(_AMBER[0], _AMBER[1], _AMBER[2], 235))
             pen.setWidth(3)
             painter.setPen(pen)

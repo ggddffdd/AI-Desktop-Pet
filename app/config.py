@@ -131,6 +131,8 @@ DEFAULTS = {
         "timing_record": True,
         # v1.0.42（Opensky point-to 借鉴）：只读「指出 / 标出 X」高亮控件位置（不点击）。
         "local_point_command": True,
+        # v1.0.43（Opensky show numbers 借鉴）：显示编号 / 隐藏编号 / 点击编号 N（点击走 ui_click 确认）。
+        "local_ui_numbers": True,
         # DeepSeek TTS: stella=female, tide=male. Default to the male voice.
         "tts_voice": "tide",
         # 声纹确认：唤醒后只响应已录入的主人声音，挡掉旁人/电视干扰。

@@ -1615,16 +1615,19 @@ def main():
         except Exception:
             _log_swallowed("hide_action_target")
 
-    def _show_point_overlay(x, y, w=0, h=0, label="将要点这里", duration_ms=2500):
-        """v1.0.42：显示只读高亮（与确认瞄准环共用覆盖层；受 show_point_overlay 开关约束）。"""
-        if not _overlay_enabled():
-            return False
+    def _overlay_widget():
         widget = _point_overlay_holder.get("widget")
         if widget is None:
             from app.point_overlay import PointOverlay
             widget = PointOverlay()
             _point_overlay_holder["widget"] = widget
-        return bool(widget.show_target(x, y, w, h, label=label, duration_ms=duration_ms))
+        return widget
+
+    def _show_point_overlay(x, y, w=0, h=0, label="将要点这里", duration_ms=2500):
+        """v1.0.42：显示只读高亮（与确认瞄准环共用覆盖层；受 show_point_overlay 开关约束）。"""
+        if not _overlay_enabled():
+            return False
+        return bool(_overlay_widget().show_target(x, y, w, h, label=label, duration_ms=duration_ms))
 
     def _on_point_requested(request_id, name):
         """v1.0.42：只读「指出 / 标出 X」——前台窗口里找唯一同名控件并高亮 2.5 秒，不点击。"""
@@ -1673,6 +1676,103 @@ def main():
         except Exception as exc:
             try:
                 chat.resolve_action(request_id, False, f"指出控件失败：{exc}", status="failed")
+            except Exception:
+                pass
+
+    _ui_numbers_state = {"table": None}
+
+    def _on_ui_numbers_requested(request_id, kind, arg):
+        """v1.0.43（P1）：显示编号 / 隐藏编号（只读）/ 点击编号 N（映射回 ui_click 确认链）。"""
+        try:
+            from app import environment, ui_numbers, ui_snapshot
+            import win32gui
+            fg_title, _proc, fg_pid = environment.foreground_app()
+            own = bool(fg_pid and int(fg_pid) == os.getpid())
+            try:
+                fg_hwnd = int(win32gui.GetForegroundWindow() or 0)
+            except Exception:
+                fg_hwnd = 0
+            if kind == "hide":
+                widget = _point_overlay_holder.get("widget")
+                if widget is not None:
+                    widget.hide_numbers()
+                _ui_numbers_state["table"] = None
+                chat.resolve_action(request_id, True, "已隐藏编号。", status="completed")
+                return
+            if kind == "show":
+                if own:
+                    chat.resolve_action(request_id, False,
+                                       "当前前台是小伴自己的窗口；请先切到目标应用再「显示编号」。",
+                                       status="failed")
+                    return
+                controls, error = ui_snapshot.read_controls(fg_hwnd)
+                if error:
+                    chat.resolve_action(request_id, False,
+                                       f"读不到这个窗口的控件（{error}）；没有编号。", status="failed")
+                    return
+                items = ui_numbers.number_controls(controls)
+                if not items:
+                    chat.resolve_action(request_id, False, "没有找到可编号的可见控件。", status="failed")
+                    return
+                if not _overlay_enabled() or not _overlay_widget().show_numbers(
+                        items, duration_ms=ui_numbers.TTL_MS):
+                    chat.resolve_action(request_id, False,
+                                       "编号覆盖层不可用（pet.show_point_overlay=false 或没有可见控件）。",
+                                       status="failed")
+                    return
+                _ui_numbers_state["table"] = {
+                    "hwnd": fg_hwnd, "title": fg_title, "items": items,
+                    "created": time.monotonic(),
+                }
+                chat.resolve_action(
+                    request_id, True,
+                    f"已给窗口【{fg_title}】的 {len(items)} 个控件编号（20 秒内有效）；"
+                    "说/输入「点击编号 N」选择，或「隐藏编号」。",
+                    status="completed",
+                )
+                return
+            if kind == "click":
+                table = _ui_numbers_state.get("table")
+                if not isinstance(table, dict):
+                    chat.resolve_action(request_id, False, "还没有编号；请先说/输入「显示编号」。",
+                                       status="failed")
+                    return
+                try:
+                    number = int(arg)
+                except Exception:
+                    number = 0
+                if own or not ui_numbers.table_valid(table, fg_hwnd, time.monotonic()):
+                    widget = _point_overlay_holder.get("widget")
+                    if widget is not None:
+                        widget.hide_numbers()
+                    _ui_numbers_state["table"] = None
+                    chat.resolve_action(request_id, False, "编号已过期或窗口已切换；请重新「显示编号」。",
+                                       status="failed")
+                    return
+                item = ui_numbers.resolve_number(table, number)
+                if item is None:
+                    count = len(table.get("items") or [])
+                    chat.resolve_action(request_id, False, f"没有编号 {number}（当前有 1–{count}）。",
+                                       status="failed")
+                    return
+                locator = ui_numbers.locator_for(item, table.get("items") or [])
+                _ui_numbers_state["table"] = None
+                widget = _point_overlay_holder.get("widget")
+                if widget is not None:
+                    widget.hide_numbers()
+                try:
+                    chat._on_action_requested(
+                        request_id, "ui_click",
+                        {"title": table.get("title") or "", "locator": locator},
+                    )
+                except Exception as exc:
+                    chat.resolve_action(request_id, False, f"点击编号 {number} 失败：{exc}",
+                                       status="failed")
+                return
+            chat.resolve_action(request_id, False, f"未知编号命令：{kind}", status="failed")
+        except Exception as exc:
+            try:
+                chat.resolve_action(request_id, False, f"编号命令失败：{exc}", status="failed")
             except Exception:
                 pass
 
@@ -2110,6 +2210,7 @@ def main():
 
     chat.action_proposed.connect(confirm_action)
     chat.point_requested.connect(_on_point_requested)
+    chat.ui_numbers_requested.connect(_on_ui_numbers_requested)
     chat.plan_proposed.connect(confirm_plan)
     chat.session_reset.connect(_reset_session_trust)
     pet.interrupt_hotkey_pressed.connect(_interrupt_all)

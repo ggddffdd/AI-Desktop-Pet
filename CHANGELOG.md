@@ -1,5 +1,20 @@
 # 更新日志
 
+## v1.0.43 — 2026-12-23 — P1 控件编号显示 + 按编号点击（Opensky show numbers / click N 借鉴）
+
+- `app/ui_numbers.py`（新，纯函数）：整句口令「显示编号 / 隐藏编号 / 点击编号 N（1–48）」、
+  `number_controls`（可见+可用+有效矩形+有名字，最多 48 个）、`locator_for`（auto_id → 唯一名称 →
+  index）、`table_valid`（20 秒 + 同一窗口句柄）、`resolve_number`。
+- `PointOverlay` 新增 `show_numbers()/hide_numbers()`：编号徽标 + 控件框，复用物理→逻辑/多屏混合
+  DPI 映射（target/numbers 两种模式互斥）。
+- `ChatPanel` 新增 `ui_numbers_requested` 信号与 `_run_local_ui_numbers`；`main.py` 新增
+  `_on_ui_numbers_requested`：显示/隐藏只读；`点击编号 N` 查表 → 组装 `ui_click {title, locator}` →
+  走现有 `_on_action_requested → 确认框 → ActionWorker` 链；编号用掉即失效，窗口切换/过期拒绝。
+- 开关 `system.local_ui_numbers` 默认开。
+- 判据：新增 `tests/test_ui_numbers.py` 13 条、`tools/mutation_check_v143.py` 4/4 变红还原全绿；
+  锚点体检 748 条、失效 0；全量 3597 条里 3596 通过 + 1 条环境相关联网测试失败
+  （`tests/test_web_tools.py::test_live_search_and_fetch` SSLError，复跑仍失败，与改动无关），skipped=4。
+
 ## v1.0.42 — 2026-12-20 — P4 只读「指出 / 标出」控件高亮（Opensky point-to 借鉴）
 
 - `app/ui_snapshot.py`（新，只读）：`read_controls` 复用 `ui_actions` 的 UIA 读取返回控件摘要；
@@ -12,7 +27,8 @@
   开关）；找不到/重名/读不到如实说明、不猜；不移动真实鼠标、不产生 `action_proposed`。
 - 开关 `system.local_point_command` 默认开。
 - 判据：新增 `tests/test_point_command.py` 9 条、`tools/mutation_check_v142.py` 3/3 变红还原全绿；
-  全量 `3584 passed / 4 skipped`；锚点体检 744 条、失效 0。
+  全量 3584 条里 3583 通过 + 1 条环境相关联网测试失败（`test_web_tools…live_search_and_fetch`
+  SSLError，与改动无关），skipped=4；锚点体检 744 条、失效 0。
 
 ## v1.0.41 — 2026-12-19 — 瞄准环多屏混合 DPI 映射（Win32 显示器物理矩形 + Qt 逻辑起点）
 

@@ -195,6 +195,7 @@ def classify_voice_interrupt(text):
 class ChatPanel(QWidget):
     action_proposed = Signal(str, str, dict)  # request_id, name, details
     point_requested = Signal(str, str)  # v1.0.42：request_id, 控件名（只读「指出/标出」高亮）
+    ui_numbers_requested = Signal(str, str, str)  # v1.0.43：request_id, kind(show/hide/click), arg
     plan_proposed = Signal(str, dict)  # request_id, public plan preview
     reply_finished = Signal()
     reply_received = Signal(str)
@@ -1304,6 +1305,19 @@ class ChatPanel(QWidget):
                 point_name = None
             if point_name and self._run_local_point(point_name, text, user_content):
                 return
+        # v1.0.43（P1）：控件编号口令——显示编号 / 隐藏编号 / 点击编号 N。
+        if (not image_url and not ocr_text and not file_blocks
+                and bool(system_cfg.get("local_ui_numbers", True))):
+            number_cmd = None
+            try:
+                from . import ui_numbers
+                number_cmd = ui_numbers.parse_numbers_command(text)
+                if number_cmd is None and user_content != text:
+                    number_cmd = ui_numbers.parse_numbers_command(user_content)
+            except Exception:
+                number_cmd = None
+            if number_cmd and self._run_local_ui_numbers(number_cmd[0], number_cmd[1], text, user_content):
+                return
         if ocr_text:
             user_content += "\n\n" + screen_ocr.format_ocr_block(ocr_text, ocr_source)
         if file_blocks:
@@ -1667,6 +1681,38 @@ class ChatPanel(QWidget):
         self.append_status("本机直接处理：正在定位控件「" + name + "」（只读，不点击）。")
         try:
             self.point_requested.emit(request_id, name)
+        except Exception as exc:
+            self._local_actions.pop(request_id, None)
+            self.append_status(f"本地直通失败，已取消：{exc}")
+            self._finish_task("failed", str(exc))
+        return True
+
+    def _run_local_ui_numbers(self, kind, arg, display, content):
+        """v1.0.43：控件编号口令的本地直通（显示/隐藏只读；点击编号走 ui_click 确认链）。"""
+        kind = str(kind or "").strip()
+        if kind not in ("show", "hide", "click"):
+            return False
+        labels = {"show": "显示编号", "hide": "隐藏编号", "click": "点击编号"}
+        if self.current_task_id:
+            self._finish_task("cancelled")
+        task_id = 0
+        if self.memory is not None:
+            try:
+                task_id = int(self.memory.start_task(display) or 0)
+                self.current_task_id = task_id
+                self._notify_task_changed()
+            except Exception:
+                task_id = 0
+                self.current_task_id = 0
+        self.input.clear()
+        self.append("user", display)
+        user_id = self._persist("user", content)
+        self.history.append({"role": "user", "content": content, "id": user_id})
+        request_id = uuid.uuid4().hex
+        self._local_actions[request_id] = task_id
+        self.append_status("本机直接处理：" + labels.get(kind, "编号命令") + "…")
+        try:
+            self.ui_numbers_requested.emit(request_id, kind, "" if arg is None else str(arg))
         except Exception as exc:
             self._local_actions.pop(request_id, None)
             self.append_status(f"本地直通失败，已取消：{exc}")
