@@ -194,6 +194,7 @@ def classify_voice_interrupt(text):
 
 class ChatPanel(QWidget):
     action_proposed = Signal(str, str, dict)  # request_id, name, details
+    point_requested = Signal(str, str)  # v1.0.42：request_id, 控件名（只读「指出/标出」高亮）
     plan_proposed = Signal(str, dict)  # request_id, public plan preview
     reply_finished = Signal()
     reply_received = Signal(str)
@@ -1290,6 +1291,19 @@ class ChatPanel(QWidget):
                 local_action = None
             if local_action and self._run_local_action(local_action, text, user_content):
                 return
+        # v1.0.42（Opensky point-to 借鉴）：只读「指出 / 标出 X」——只高亮控件位置，不点击。
+        if (not image_url and not ocr_text and not file_blocks
+                and bool(system_cfg.get("local_point_command", True))):
+            point_name = None
+            try:
+                from . import local_commands
+                point_name = local_commands.parse_point(text)
+                if point_name is None and user_content != text:
+                    point_name = local_commands.parse_point(user_content)
+            except Exception:
+                point_name = None
+            if point_name and self._run_local_point(point_name, text, user_content):
+                return
         if ocr_text:
             user_content += "\n\n" + screen_ocr.format_ocr_block(ocr_text, ocr_source)
         if file_blocks:
@@ -1626,6 +1640,37 @@ class ChatPanel(QWidget):
             self.append_status(f"本地直通失败，已取消：{exc}")
             self._finish_task("failed", str(exc))
             return True
+        return True
+
+    def _run_local_point(self, name, display, content):
+        """v1.0.42：只读「指出 X」——不起模型、不弹确认框，交给 main 高亮控件位置。"""
+        name = str(name or "").strip()
+        if not name:
+            return False
+        if self.current_task_id:
+            self._finish_task("cancelled")
+        task_id = 0
+        if self.memory is not None:
+            try:
+                task_id = int(self.memory.start_task(display) or 0)
+                self.current_task_id = task_id
+                self._notify_task_changed()
+            except Exception:
+                task_id = 0
+                self.current_task_id = 0
+        self.input.clear()
+        self.append("user", display)
+        user_id = self._persist("user", content)
+        self.history.append({"role": "user", "content": content, "id": user_id})
+        request_id = uuid.uuid4().hex
+        self._local_actions[request_id] = task_id
+        self.append_status("本机直接处理：正在定位控件「" + name + "」（只读，不点击）。")
+        try:
+            self.point_requested.emit(request_id, name)
+        except Exception as exc:
+            self._local_actions.pop(request_id, None)
+            self.append_status(f"本地直通失败，已取消：{exc}")
+            self._finish_task("failed", str(exc))
         return True
 
     def resolve_action(self, request_id, approved, message, status=None, image_url=None,

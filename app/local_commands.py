@@ -217,6 +217,35 @@ def parse_instant(text):
     return None
 
 
+_POINT_RE = re.compile(r"^(?:指出|标出|指给我看)\s*(.+)$")
+# 控件名常叫「关闭/退出/卸载」，所以「指出 关闭」不应被当成否定句；
+# 这里只拦真正的否定词（别/不要/不用…）。
+_POINT_NEGATION = re.compile(r"别|不要|不用|不需要|先别|先不")
+
+
+def parse_point(text):
+    """v1.0.42：解析只读「指出 / 标出 X」口令，返回控件名或 None（纯函数）。
+
+    整句锚定；疑问句、否定句、改名、复合句、多目标一律 None（交回模型）。
+    """
+    raw = str(text or "").strip().strip("。.!！~～ ")
+    value = _INSTANT_PREFIX.sub("", raw)
+    value = _clean_name(value)
+    if not value or len(value) > 80:
+        return None
+    match = _POINT_RE.match(value)
+    if match is None:
+        return None
+    name = _clean_name(match.group(1))
+    if not name or len(name) > 40:
+        return None
+    if any(pattern.search(name) for pattern in (_QUESTION, _RENAME, _EXTRA, _MULTI)):
+        return None
+    if _POINT_NEGATION.search(name):
+        return None
+    return name
+
+
 def _policy_hotkey_allowed(config):
     """快捷键类即时命令的权限预检：开关没开或 ui_mode=off 就不接管（交回模型）。"""
     try:

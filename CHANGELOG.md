@@ -1,5 +1,19 @@
 # 更新日志
 
+## v1.0.42 — 2026-12-20 — P4 只读「指出 / 标出」控件高亮（Opensky point-to 借鉴）
+
+- `app/ui_snapshot.py`（新，只读）：`read_controls` 复用 `ui_actions` 的 UIA 读取返回控件摘要；
+  `match_by_name`（可见+可用+有效矩形的名称精确匹配，忽略大小写）与 `rect_center` 纯函数。
+- `local_commands.parse_point`：整句口令「指出 X / 标出 X / 指给我看 X」；疑问/否定
+  （只拦 别/不要/不用…，不误拦叫「关闭」的按钮）/复合/多目标一律 None 交回模型。
+- `ChatPanel` 新增 `point_requested` 信号与 `_run_local_point`（沿用本地直通记账，不起模型、
+  不弹确认框）；`main.py` 新增 `_on_point_requested`：前台非小伴自身 → 读控件 → 唯一同名 →
+  `PointOverlay.show_target` 高亮 2.5 秒（复用物理→逻辑/多屏映射与 `pet.show_point_overlay`
+  开关）；找不到/重名/读不到如实说明、不猜；不移动真实鼠标、不产生 `action_proposed`。
+- 开关 `system.local_point_command` 默认开。
+- 判据：新增 `tests/test_point_command.py` 9 条、`tools/mutation_check_v142.py` 3/3 变红还原全绿；
+  全量 `3584 passed / 4 skipped`；锚点体检 744 条、失效 0。
+
 ## v1.0.41 — 2026-12-19 — 瞄准环多屏混合 DPI 映射（Win32 显示器物理矩形 + Qt 逻辑起点）
 
 v1.0.36 的物理→逻辑换算按「全局 x/dpr」猜屏，多屏混合 DPI（如主屏 125% + 副屏 100%）下会偏。

@@ -129,6 +129,8 @@ DEFAULTS = {
         "local_instant_commands": True,
         # v1.0.34：动作分段计时（独立 JSONL，不含参数与内容，保留 7 天）。
         "timing_record": True,
+        # v1.0.42（Opensky point-to 借鉴）：只读「指出 / 标出 X」高亮控件位置（不点击）。
+        "local_point_command": True,
         # DeepSeek TTS: stella=female, tide=male. Default to the male voice.
         "tts_voice": "tide",
         # 声纹确认：唤醒后只响应已录入的主人声音，挡掉旁人/电视干扰。

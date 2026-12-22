@@ -1615,6 +1615,67 @@ def main():
         except Exception:
             _log_swallowed("hide_action_target")
 
+    def _show_point_overlay(x, y, w=0, h=0, label="将要点这里", duration_ms=2500):
+        """v1.0.42：显示只读高亮（与确认瞄准环共用覆盖层；受 show_point_overlay 开关约束）。"""
+        if not _overlay_enabled():
+            return False
+        widget = _point_overlay_holder.get("widget")
+        if widget is None:
+            from app.point_overlay import PointOverlay
+            widget = PointOverlay()
+            _point_overlay_holder["widget"] = widget
+        return bool(widget.show_target(x, y, w, h, label=label, duration_ms=duration_ms))
+
+    def _on_point_requested(request_id, name):
+        """v1.0.42：只读「指出 / 标出 X」——前台窗口里找唯一同名控件并高亮 2.5 秒，不点击。"""
+        try:
+            from app import environment, ui_snapshot
+            title, _proc, fg_pid = environment.foreground_app()
+            if fg_pid and int(fg_pid) == os.getpid():
+                chat.resolve_action(
+                    request_id, False, "当前前台是小伴自己的窗口；请先切到目标应用再「指出」。",
+                    status="failed",
+                )
+                return
+            import win32gui
+            hwnd = win32gui.GetForegroundWindow()
+            controls, error = ui_snapshot.read_controls(hwnd)
+            if error:
+                chat.resolve_action(
+                    request_id, False, f"读不到这个窗口的控件（{error}）；没有标出任何位置。",
+                    status="failed",
+                )
+                return
+            matches = ui_snapshot.match_by_name(controls, name)
+            if len(matches) != 1:
+                found = "没有找到" if not matches else f"找到 {len(matches)} 个同名控件"
+                chat.resolve_action(
+                    request_id, False, f"{found}「{name}」；没有标出位置（不猜）。", status="failed",
+                )
+                return
+            center = ui_snapshot.rect_center(matches[0])
+            if not center:
+                chat.resolve_action(
+                    request_id, False, f"控件「{name}」没有可见矩形；没有标出位置。", status="failed",
+                )
+                return
+            if not _show_point_overlay(center[0], center[1], center[2], center[3],
+                                       label=name, duration_ms=2500):
+                chat.resolve_action(
+                    request_id, False, "瞄准环覆盖层被关闭（pet.show_point_overlay=false）；没有标出位置。",
+                    status="failed",
+                )
+                return
+            chat.resolve_action(
+                request_id, True, f"已标出窗口【{title}】里的控件「{name}」（只读，未点击）。",
+                status="completed",
+            )
+        except Exception as exc:
+            try:
+                chat.resolve_action(request_id, False, f"指出控件失败：{exc}", status="failed")
+            except Exception:
+                pass
+
     def confirm_action(request_id, name, details):
         # Read the policy at the confirmation/execution boundary so a Settings
         # change cannot leave a stale allowlist in a long-running process.
@@ -2048,6 +2109,7 @@ def main():
                 voice_bar.speak_reply("确认窗口没有打开，请检查桌面上的小伴窗口。")
 
     chat.action_proposed.connect(confirm_action)
+    chat.point_requested.connect(_on_point_requested)
     chat.plan_proposed.connect(confirm_plan)
     chat.session_reset.connect(_reset_session_trust)
     pet.interrupt_hotkey_pressed.connect(_interrupt_all)
