@@ -159,8 +159,28 @@ _INSTANT_COMBOS = frozenset({
     "ctrl+a", "ctrl+c", "ctrl+v", "ctrl+x", "ctrl+z", "ctrl+y", "ctrl+s",
     "ctrl+f", "ctrl+p", "ctrl+n", "ctrl+o", "ctrl+w", "ctrl+t", "ctrl+r",
     "ctrl+d", "ctrl+=", "ctrl+-", "ctrl+0", "ctrl+tab", "ctrl+shift+tab",
-    "ctrl+shift+z", "ctrl+home", "ctrl+end",
+    "ctrl+shift+z", "ctrl+home", "ctrl+end", "alt+left", "alt+right",
+    "ctrl+b", "ctrl+l",
 })
+# v1.0.44（Opensky 内置命令对照）：常用浏览器/文本快捷键的中文整句别名。
+_INSTANT_ALIASES = {
+    "新建标签页": ("ctrl+t", "新建标签页（Ctrl+T）"),
+    "关闭标签页": ("ctrl+w", "关闭标签页（Ctrl+W）"),
+    "后退": ("alt+left", "后退（Alt+←）"),
+    "返回上一页": ("alt+left", "后退（Alt+←）"),
+    "前进": ("alt+right", "前进（Alt+→）"),
+    "重置缩放": ("ctrl+0", "重置缩放（Ctrl+0）"),
+    "地址栏": ("ctrl+l", "聚焦地址栏（Ctrl+L）"),
+    "全选": ("ctrl+a", "全选（Ctrl+A）"),
+    "复制": ("ctrl+c", "复制（Ctrl+C）"),
+    "粘贴": ("ctrl+v", "粘贴（Ctrl+V）"),
+    "撤销": ("ctrl+z", "撤销（Ctrl+Z）"),
+    "重做": ("ctrl+shift+z", "重做（Ctrl+Shift+Z）"),
+    "保存": ("ctrl+s", "保存（Ctrl+S）"),
+    "查找": ("ctrl+f", "查找（Ctrl+F）"),
+    "页内查找": ("ctrl+f", "页内查找（Ctrl+F）"),
+    "加粗": ("ctrl+b", "加粗（Ctrl+B）"),
+}
 _FUNCTION_KEY_RE = re.compile(r"^f(?:[1-9]|1[0-2])$")
 _SITE_RE = re.compile(r"^(?:打开|访问|进入|open)\s*(?:网站|网页|网址)?\s*(.+)$", re.I)
 _DOMAIN_RE = re.compile(
@@ -203,10 +223,14 @@ def parse_instant(text):
             url = target if re.match(r"^https?://", target, re.I) else "https://" + target
             return {"tool": "open_website", "args": {"url": url},
                     "label": "打开网站：" + url, "note": ""}
-    if any(pattern.search(value) for pattern in (_QUESTION, _NEGATION, _RENAME, _EXTRA, _MULTI)):
+    if (any(pattern.search(value) for pattern in (_QUESTION, _NEGATION, _RENAME, _EXTRA, _MULTI))
+            and value not in _INSTANT_ALIASES):
         return None
     if value in _INSTANT_PAGES:
         keys, label = _INSTANT_PAGES[value]
+        return {"tool": "send_hotkey", "args": {"keys": keys}, "label": label, "note": ""}
+    if value in _INSTANT_ALIASES:
+        keys, label = _INSTANT_ALIASES[value]
         return {"tool": "send_hotkey", "args": {"keys": keys}, "label": label, "note": ""}
     match = _PRESS_RE.match(value)
     if match is not None:

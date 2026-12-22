@@ -76,6 +76,37 @@ class ParseInstantTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertIsNone(local_commands.parse_instant(text))
 
+    def test_alias_commands(self):
+        cases = [
+            ("新建标签页", "ctrl+t"), ("关闭标签页", "ctrl+w"), ("后退", "alt+left"),
+            ("返回上一页", "alt+left"), ("前进", "alt+right"), ("重置缩放", "ctrl+0"),
+            ("地址栏", "ctrl+l"), ("全选", "ctrl+a"), ("复制", "ctrl+c"),
+            ("粘贴", "ctrl+v"), ("撤销", "ctrl+z"), ("重做", "ctrl+shift+z"),
+            ("保存", "ctrl+s"), ("查找", "ctrl+f"), ("页内查找", "ctrl+f"),
+            ("加粗", "ctrl+b"), ("帮我保存", "ctrl+s"),
+        ]
+        for text, keys in cases:
+            with self.subTest(text=text):
+                action = local_commands.parse_instant(text)
+                self.assertIsNotNone(action, text)
+                self.assertEqual(action["tool"], "send_hotkey")
+                self.assertEqual(action["args"]["keys"], keys)
+
+    def test_alias_boundaries_are_none(self):
+        for text in ("复制这个文件", "保存到桌面", "后退一步", "前进吗",
+                     "全选和删除", "新建标签页然后保存"):
+            with self.subTest(text=text):
+                self.assertIsNone(local_commands.parse_instant(text))
+
+    def test_new_combos_are_valid_for_hotkey_sequence(self):
+        from app import ui_actions
+        for keys in ("alt+left", "alt+right", "ctrl+b", "ctrl+l"):
+            with self.subTest(keys=keys):
+                self.assertEqual(local_commands._instant_key(keys), keys)
+                normalized, sequence = ui_actions._hotkey_sequence(keys)
+                self.assertTrue(normalized)
+                self.assertTrue(sequence)
+
     def test_parse_is_fast(self):
         start = time.perf_counter()
         for _ in range(500):

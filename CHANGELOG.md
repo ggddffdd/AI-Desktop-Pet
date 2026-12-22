@@ -1,5 +1,18 @@
 # 更新日志
 
+## v1.0.44 — 2026-12-23 — P3 本地快捷口令扩充（Opensky 内置命令对照）
+
+- `app/local_commands.py`：`_INSTANT_COMBOS` 增加 `alt+left` / `alt+right` / `ctrl+b` / `ctrl+l`；
+  新增 `_INSTANT_ALIASES`（16 个中文整句别名：新建标签页、关闭标签页、后退、返回上一页、前进、
+  重置缩放、地址栏、全选、复制、粘贴、撤销、重做、保存、查找、页内查找、加粗）。
+- 整句精确匹配：含「关闭」二字的合法别名「关闭标签页」不被否定词误拦；「复制这个文件」
+  「保存到桌面」「后退一步」「新建标签页然后保存」等带宾语/复合句仍返回 None 交回模型；
+  快捷键权限预检（`allow_send_hotkey` + `ui_mode` + 前台标题 + 标题唯一校验）原样。
+- 判据：`tests/test_local_instant_commands.py` 新增 3 个用例（17 正例、6 反例、组合键序列校验）；
+  新增 `tools/mutation_check_v144.py` 2/2 变红还原全绿；锚点体检 750 条、失效 0；
+  全量 3600 条里 3599 通过 + 1 条环境相关联网测试失败（`test_web_tools…live_search_and_fetch`
+  SSLError，与改动无关），skipped=4。
+
 ## v1.0.43 — 2026-12-23 — P1 控件编号显示 + 按编号点击（Opensky show numbers / click N 借鉴）
 
 - `app/ui_numbers.py`（新，纯函数）：整句口令「显示编号 / 隐藏编号 / 点击编号 N（1–48）」、
