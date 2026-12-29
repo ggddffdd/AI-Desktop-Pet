@@ -920,7 +920,13 @@ class ChatWorker(QThread):
                     # 再一轮仍空转 → 收尾文本强制改为如实「我没有发起任何操作」，
                     # 绝不把嘴炮当完成。不强制 tool_choice，安全闸门一条不放宽。
                     hollow_blocked = False
-                    if _looks_like_hollow_promise(content):
+                    # v1.0.47：本轮已真实执行过动作时，收尾引用「已请求默认浏览器打开…」
+                    # 是工具结果不是嘴炮；跳过谎称判定，避免多吐一条「没有。我没有发起…」。
+                    did_execute = bool(
+                        int(self._run_counts.get("executed", 0) or 0)
+                        + int(self._run_counts.get("unverified", 0) or 0)
+                    )
+                    if _looks_like_hollow_promise(content, after_action=did_execute):
                         if not self._hollow_nudge_used and _step < self.max_steps - 1:
                             self._hollow_nudge_used = True
                             messages.append({

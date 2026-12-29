@@ -159,8 +159,18 @@ _HOLLOW_ACTION_WORDS_V0561 = (
 )
 
 
+# v1.0.47（2026-12-29 真机实录）：用户说「帮我打开deeps的官网」，模型零工具调用
+# 只回「会先查官方入口再打开；确认后我就发起。我没有发起任何操作。我现在可以真实
+# 调用工具：先用只读网址库查…再打开它。」——旧词表没有「确认后我就/我就发起/
+# 我现在可以/可以真实调用/先用只读」，整段漏网。单独成表，旧表一字不动。
+_HOLLOW_PROMISE_WORDS_V1129 = (
+    "确认后我就", "我就发起", "我现在可以", "可以真实调用", "先用只读",
+    "会先查官方", "会先查入口",
+)
+
+
 def _is_promise(text):
-    return (any(p in text for p in _HOLLOW_PROMISE_WORDS)
+    return (any(p in text for p in _HOLLOW_PROMISE_WORDS + _HOLLOW_PROMISE_WORDS_V1129)
             and any(a in text for a in _HOLLOW_ACTION_WORDS + _HOLLOW_ACTION_WORDS_V0561))
 
 
@@ -210,14 +220,57 @@ def _is_third_person_promise(text):
     return any(word in tail for word in _LAUNCH_WORDS_V1031)
 
 
-def _looks_like_hollow_promise(text):
+# v1.0.47（2026-12-29 实录）：用户已说「打开deepse的官网」，模型没调工具却说
+# 「我会直接调用打开网页工具…你确认一下：打开…可以吗？」——带问号+「你确认」会被
+# _defers_to_user 当正常澄清放行。这里把「声称要调工具 + 反问可不可以」单独判为空转。
+_PERMISSION_ASK_RE = re.compile(
+    r"确认一下.{0,40}(?:可以吗|行吗|好吗|吗)|(?:可以吗|行吗|好吗)[？?]"
+)
+_FIRST_PERSON_TOOL_INTENT_RE = re.compile(
+    r"(?:我会|我这就|我现在|马上|这就|接下来我)(?:直接|马上|立刻|再)?(?:真实)?"
+    r"(?:调用|执行|发起|打开|用).{0,16}(?:工具|网页|网站|操作|请求)"
+)
+
+
+def _asks_permission_for_tool_call(text):
+    """声称要调用工具却用文字问「可以吗」→ 是把确认框该做的事写成了空话（纯函数）。"""
+    t = text or ""
+    return bool(_FIRST_PERSON_TOOL_INTENT_RE.search(t) and _PERMISSION_ASK_RE.search(t))
+
+
+def _promise_style_hollow(t):
+    """动作已经真实执行过之后的收尾：只看计划口吻，不再按「已请求」等词判谎话。"""
+    if _defers_to_user(t):
+        return False
+    if len(t) > 400:
+        return False
+    if _is_bare_promise(t) or _is_third_person_promise(t):
+        return True
+    low = t.lower()
+    if any(m in low for m in _HOLLOW_RESULT_MARKERS):
+        last = _last_sentence(t)
+        return (_is_promise(last)
+                and not any(m in last.lower() for m in _HOLLOW_RESULT_MARKERS))
+    return _is_promise(t)
+
+
+def _looks_like_hollow_promise(text, after_action=False):
     """识别「零工具调用却承诺/谎称已发起」的空转口吻（纯函数，供收尾分支用）。
 
     只在模型本轮没有任何 tool_calls 时调用；正常长回答/带成果交付一律放行。
+
+    ``after_action=True``（v1.0.47）：本轮已真实执行过动作时，收尾文字引用
+    「已请求默认浏览器打开网页」这类工具结果不是嘴炮，跳过「已请求/已发起」
+    谎称判定（否则会误触发催办，模型多吐一条「没有。我没有发起任何新操作…」）。
     """
     t = (text or "").strip()
     if not t:
         return False
+    if after_action:
+        return _promise_style_hollow(t)
+    # v1.0.47：声称要调工具却反问「可以吗」也算空转（先于澄清放行）。
+    if _asks_permission_for_tool_call(t):
+        return True
     # v1.0.26：「会弹出一次确认框」这类预告同样最先判（下面的原表一行不动，变异脚本的
     # 锚点在那里）。
     if _HOLLOW_CLAIM_RE_V1026.search(t):

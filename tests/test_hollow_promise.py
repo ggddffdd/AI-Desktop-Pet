@@ -187,7 +187,7 @@ class HollowFallbackNotDeadCodeTests(unittest.TestCase):
     def test_detector_and_flag_wired_in_finish_branch(self):
         import inspect
         src = inspect.getsource(ai_client.ChatWorker.run)
-        self.assertIn("_looks_like_hollow_promise(content)", src)
+        self.assertIn("_looks_like_hollow_promise(content", src)
         self.assertIn("self._hollow_nudge_used", src)
         self.assertIn("_HOLLOW_FALLBACK_TEXT", src)
         self.assertIn("hollow_blocked", src)

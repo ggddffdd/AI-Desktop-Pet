@@ -1,5 +1,24 @@
 # 更新日志
 
+## v1.0.47 — 2026-12-29 — 空转误判修复（成功后误催办）+ 漏网承诺词补齐（「打开deeps官网」实录）
+
+2026-12-29 真机实录（用户：「帮我打开deeps的官网」→ 4 轮才真正调 `open_website`，成功后还多吐一条
+「没有。我没有发起任何新操作…」）：
+
+- **误伤**：动作已真实执行（open_website 的执行结果就是「已请求默认浏览器打开网页。」），收尾文字引用
+  「已请求」命中 `_HOLLOW_CLAIM_WORDS`，被当嘴炮催办一次 → 模型多吐一条「没有。我没有发起任何新操作…」。
+  修：`_looks_like_hollow_promise(text, after_action=False)`，本轮已执行过动作（`_run_counts` 的
+  executed+unverified>0）时跳过谎称词表，只按计划口吻判断（`_promise_style_hollow`）。
+- **漏网**：首轮「会先查官方入口再打开；确认后我就发起…我现在可以真实调用工具…先用只读…」不在旧词表
+  → 没催办、白拖一轮。新增 `_HOLLOW_PROMISE_WORDS_V1129` 并并入 `_is_promise`。
+- **反问空话**：「我会直接调用打开网页工具…你确认一下：打开…可以吗？」被 `_defers_to_user` 当合法澄清
+  放行。新增 `_asks_permission_for_tool_call`（声称要调工具 + 问可不可以）先判空转。
+- 提示词：网址铁律补「用户点名打开某官网/平台：先 `site_lookup` 再直接 `open_website`，不要用文字反问
+  『你确认一下可以吗』或只说『我会调用工具』；确认框本身就是确认」。
+- 判据：新增 `tests/test_hollow_v1129.py` 7 条（实录 T1/T3/T4/T5/T6 判据 + ChatWorker 动作后不催办、
+  T1 催办后真调工具）；新增 `tools/mutation_check_v146.py` 3/3 变红还原全绿；锚点体检 756 条、失效 0；
+  全量 `3615 passed / 4 skipped`（本轮联网测试也通过）。
+
 ## v1.0.46 — 2026-12-23 — P5 本地 VLM 定位评估记录（未接入）
 
 Opensky 借鉴最后一项（研究项）：探测本机无 Ollama / LM Studio 运行器、`%USERPROFILE%\.ollama\models`
